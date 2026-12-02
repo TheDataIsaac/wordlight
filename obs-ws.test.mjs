@@ -1,0 +1,230 @@
+// OBS scene sync against a small stand-in for OBS: a real WebSocket server (node:http + RFC 6455 framing) that speaks
+// the parts of the OBS v5 protocol Wordlight uses. No real OBS is touched.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {createHash,randomBytes} from 'node:crypto';
+import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {validateObsUrl,cleanObsConfig,sceneForLive,obsAuth,createObsWs,DEFAULT_OBS_URL} from './obs-ws.mjs';
+
+const GUID='258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+function frame(opcode,payload){
+ const body=Buffer.from(payload),head=body.length<126?Buffer.from([0x80|opcode,body.length]):Buffer.from([0x80|opcode,126,body.length>>8,body.length&255]);
+ return Buffer.concat([head,body]);
+}
+// Client frames are always masked. Returns the frames found and what is left over.
+function readFrames(buffer){
+ const frames=[];
+ while(buffer.length>=2){
+  const opcode=buffer[0]&15;let length=buffer[1]&127,offset=2;
+  if(length===126){if(buffer.length<4)break;length=buffer.readUInt16BE(2);offset=4;}
+  else if(length===127){if(buffer.length<10)break;length=Number(buffer.readBigUInt64BE(2));offset=10;}
+  if(buffer.length<offset+4+length)break;
+  const mask=buffer.subarray(offset,offset+4),payload=Buffer.from(buffer.subarray(offset+4,offset+4+length));
+  for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];
+  frames.push({opcode,payload});buffer=buffer.subarray(offset+4+length);
+ }
+ return {frames,rest:buffer};
+}
+
+// Scenes as OBS lists them in GetSceneList: index 0 is the bottom scene in the OBS window.
+async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']}={}){
+ const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes};
+ const server=http.createServer((req,res)=>{res.writeHead(404);res.end();});
+ server.on('upgrade',(req,socket)=>{
+  obs.connections++;obs.sockets.add(socket);socket.on('close',()=>obs.sockets.delete(socket));socket.on('error',()=>{});
+  const accept=createHash('sha1').update(req.headers['sec-websocket-key']+GUID).digest('base64');
+  const protocol=String(req.headers['sec-websocket-protocol']||'').split(',')[0].trim();
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n'+(protocol?'Sec-WebSocket-Protocol: '+protocol+'\r\n':'')+'\r\n');
+  const send=message=>socket.write(frame(1,JSON.stringify(message)));
+  obs.senders.add(send);socket.on('close',()=>obs.senders.delete(send));
+  const closeWith=code=>{const body=Buffer.alloc(2);body.writeUInt16BE(code);socket.write(frame(8,body));socket.end();};
+  const salt=randomBytes(8).toString('base64'),challenge=randomBytes(8).toString('base64');
+  send({op:0,d:{obsWebSocketVersion:'5.5.0',rpcVersion:1,...(password?{authentication:{salt,challenge}}:{})}});
+  let buffer=Buffer.alloc(0);
+  socket.on('data',chunk=>{
+   const read=readFrames(Buffer.concat([buffer,chunk]));buffer=read.rest;
+   for(const {opcode,payload} of read.frames){
+    if(opcode===8){socket.end(frame(8,payload.subarray(0,2)));return;}
+    if(opcode!==1)continue;
+    const {op,d}=JSON.parse(payload.toString('utf8'));
+    if(op===1){
+     if(password&&d.authentication!==obsAuth(password,salt,challenge)){closeWith(4009);return;}
+     obs.identify=d;send({op:2,d:{negotiatedRpcVersion:1}});
+    }else if(op===6){
+     obs.requests.push({type:d.requestType,data:d.requestData});
+     const reply=(result,responseData,comment)=>send({op:7,d:{requestType:d.requestType,requestId:d.requestId,requestStatus:{result,code:result?100:600,...(comment?{comment}:{})},...(responseData?{responseData}:{})}});
+     if(d.requestType==='GetSceneList')reply(true,{currentProgramSceneName:obs.current,currentPreviewSceneName:null,scenes:obs.scenes.map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))});
+     else if(d.requestType==='SetCurrentProgramScene'){
+      if(!obs.scenes.includes(d.requestData?.sceneName)){reply(false,null,'No source was found by the name of `'+d.requestData?.sceneName+'`.');continue;}
+      obs.current=d.requestData.sceneName;reply(true);
+      send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:obs.current}}});
+     }else reply(false,null,'Unknown request.');
+    }
+   }
+  });
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ obs.url='ws://127.0.0.1:'+server.address().port;
+ obs.switches=()=>obs.requests.filter(r=>r.type==='SetCurrentProgramScene').map(r=>r.data.sceneName);
+ // The operator picks a scene in OBS itself.
+ obs.pick=sceneName=>{obs.current=sceneName;for(const send of obs.senders)send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName}}});};
+ obs.drop=()=>{for(const socket of obs.sockets)socket.destroy();};
+ obs.close=()=>{obs.drop();return new Promise(resolve=>server.close(resolve));};
+ return obs;
+}
+async function until(check,ms=4000){
+ for(const end=Date.now()+ms;;){if(check())return;if(Date.now()>end)throw new Error('Timed out waiting.');await new Promise(r=>setTimeout(r,10));}
+}
+const tempDir=()=>mkdtemp(path.join(os.tmpdir(),'wl-obs-'));
+const rules={scripture:'Scripture',song:'Songs',text:'Words',blank:'Blank'};
+const live=(slide,extra={})=>({blank:false,index:0,slides:slide?[slide]:[],...extra});
+
+test('Only local and private-network OBS addresses are accepted',()=>{
+ assert.equal(validateObsUrl('ws://127.0.0.1:4455'),'ws://127.0.0.1:4455');
+ assert.equal(validateObsUrl(' wss://localhost:4455/ '),'wss://localhost:4455');
+ for(const ok of ['ws://10.0.0.5:4455','ws://172.16.1.2:4455','ws://172.31.255.1:1','ws://192.168.1.20:65535','ws://192.168.1.20'])assert.ok(validateObsUrl(ok));
+ for(const bad of ['http://127.0.0.1:4455','ws://example.com:4455','ws://8.8.8.8:4455','ws://172.32.0.1:4455','ws://169.254.169.254/','ws://[::1]:4455',
+  'ws://127.0.0.2:4455','ws://user:pw@127.0.0.1:4455','ws://127.0.0.1:4455/path','ws://127.0.0.1:4455/?x=1','ws://127.0.0.1:0','ws://127.0.0.1:70000','ws://0x08080808:4455','not a url',''])
+  assert.throws(()=>validateObsUrl(bad),err=>err.status===400,bad);
+});
+test('Config is cleaned: defaults, length limits and a bad saved address falls back',()=>{
+ assert.deepEqual(cleanObsConfig(null),{enabled:false,url:DEFAULT_OBS_URL,password:'',rules:{scripture:'',song:'',text:'',blank:''}});
+ const clean=cleanObsConfig({enabled:'yes',url:'ws://8.8.8.8:1',password:'p'.repeat(200),rules:{song:'  Songs  ',text:'x'.repeat(300),scripture:42}});
+ assert.equal(clean.enabled,false);assert.equal(clean.url,DEFAULT_OBS_URL);assert.equal(clean.password.length,128);
+ assert.equal(clean.rules.song,'Songs');assert.equal(clean.rules.text.length,120);assert.equal(clean.rules.scripture,'');
+});
+test('The live screen is sorted into scripture, song, text or blank',()=>{
+ assert.equal(sceneForLive(null,rules),'Blank');
+ assert.equal(sceneForLive(live({type:'passage'},{blank:true}),rules),'Blank');
+ assert.equal(sceneForLive(live(null),rules),'Blank');
+ assert.equal(sceneForLive(live({type:'passage'}),rules),'Scripture');
+ assert.equal(sceneForLive(live({type:'study'}),rules),'Scripture');
+ assert.equal(sceneForLive(live({type:'text',song:{entryId:'s1'}}),rules),'Songs');
+ assert.equal(sceneForLive(live({type:'text'}),rules),'Words');
+ assert.equal(sceneForLive(live({type:'other'}),rules),'');
+ assert.equal(sceneForLive(live({type:'passage'}),{...rules,scripture:''}),'');
+});
+
+test('Signs in with the OBS password, reads the scenes top-down, and never shows the password',async t=>{
+ const obs=await fakeObs({password:'s3cret pass'}),dir=await tempDir(),seen=[];
+ const link=createObsWs({dataDir:dir,onStatusChange:s=>seen.push(s)});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ const first=await link.configure({enabled:true,url:obs.url,password:'s3cret pass',rules});
+ assert.equal(first.hasPassword,true);
+ await until(()=>link.status().connected&&link.status().scenes.length);
+ const status=link.status();
+ assert.deepEqual(status.scenes,['Scripture','Songs','Words','Blank']);
+ assert.equal(status.currentScene,'Scripture');assert.equal(status.lastError,'');
+ assert.equal(obs.identify.rpcVersion,1);assert.equal(obs.identify.eventSubscriptions,4);
+ for(const s of [status,first,...seen]){assert.equal('password' in s,false);assert.doesNotMatch(JSON.stringify(s),/s3cret/);}
+ // The password is kept on disk for the next start, in the data folder only.
+ assert.equal(JSON.parse(await readFile(path.join(dir,'obs-ws.json'),'utf8')).password,'s3cret pass');
+});
+
+test('A wrong password is a plain message and the link stays off',async t=>{
+ const obs=await fakeObs({password:'right'}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,password:'wrong'});
+ await until(()=>link.status().lastError);
+ assert.equal(link.status().lastError,'Wrong OBS WebSocket password.');assert.equal(link.status().connected,false);
+ // A fixed password starts a fresh link straight away.
+ await link.configure({password:'right'});
+ await until(()=>link.status().connected);assert.equal(link.status().lastError,'');
+});
+
+test('Live changes switch OBS scenes, and a scene that is already showing is not sent again',async t=>{
+ const obs=await fakeObs(),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected&&link.status().currentScene==='Scripture');
+ link.liveChanged(live({type:'passage'}));                    // already on Scripture: nothing sent
+ link.liveChanged(live({type:'text',song:{entryId:'a'}}));
+ link.liveChanged(live({type:'text',song:{entryId:'a'}}));      // same target while the first switch is in flight
+ await until(()=>link.status().currentScene==='Songs');
+ link.liveChanged(live({type:'text'}));
+ await until(()=>link.status().currentScene==='Words');
+ link.liveChanged({blank:true,slides:[],index:0});
+ await until(()=>link.status().currentScene==='Blank');
+ link.liveChanged({blank:true,slides:[],index:0});
+ link.liveChanged(live({type:'other'}));                        // no rule: OBS is left alone
+ await new Promise(r=>setTimeout(r,100));
+ assert.deepEqual(obs.switches(),['Songs','Words','Blank']);
+ // A scene name OBS does not have is reported, not thrown.
+ await link.configure({rules:{scripture:'Missing scene'}});
+ assert.doesNotThrow(()=>link.liveChanged(live({type:'passage'})));
+ await until(()=>link.status().lastError);
+ assert.match(link.status().lastError,/OBS could not switch to "Missing scene"/);
+});
+
+test('Nothing is sent while sync is off, and OBS changing scene by hand is followed',async t=>{
+ const obs=await fakeObs(),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ link.liveChanged(live({type:'text'}));
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected&&link.status().currentScene);
+ obs.pick('Words');
+ await until(()=>link.status().currentScene==='Words');
+ await link.switchScene('Songs');
+ assert.equal(link.status().currentScene,'Songs');
+ await link.configure({enabled:false});
+ link.liveChanged(live({type:'text'}));
+ await new Promise(r=>setTimeout(r,50));
+ assert.deepEqual(obs.switches(),['Songs']);assert.equal(link.status().connected,false);
+});
+
+test('Manual scene switch: answers with the new scene, 400 for no name, 409 when OBS is not connected',async t=>{
+ const obs=await fakeObs(),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await assert.rejects(link.switchScene('Songs'),err=>err.status===409);
+ await link.configure({enabled:true,url:obs.url});
+ await until(()=>link.status().connected);
+ await assert.rejects(link.switchScene('  '),err=>err.status===400);
+ assert.deepEqual(await link.switchScene('Words'),{ok:true,currentScene:'Words'});
+ assert.equal(obs.current,'Words');
+ await assert.rejects(link.switchScene('Nope'),err=>err.status===502&&/No source was found/.test(err.message));
+});
+
+test('Test checks an address and password without saving them',async t=>{
+ const obs=await fakeObs({password:'pw'}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ assert.deepEqual(await link.test({url:obs.url,password:'pw'}),{ok:true,scenes:['Scripture','Songs','Words','Blank'],currentScene:'Scripture'});
+ await assert.rejects(stat(path.join(dir,'obs-ws.json')),{code:'ENOENT'});
+ assert.equal(link.status().enabled,false);assert.equal(link.status().url,DEFAULT_OBS_URL);
+ await assert.rejects(link.test({url:obs.url,password:'nope'}),err=>err.status===502&&err.message==='Wrong OBS WebSocket password.');
+ await assert.rejects(link.test({url:obs.url}),err=>err.status===502&&/needs a WebSocket password/.test(err.message));
+ await assert.rejects(link.test({url:'ws://8.8.8.8:4455'}),err=>err.status===400);
+ // A port where nothing is listening.
+ const spare=http.createServer();await new Promise(r=>spare.listen(0,'127.0.0.1',r));const port=spare.address().port;await new Promise(r=>spare.close(r));
+ await assert.rejects(link.test({url:'ws://127.0.0.1:'+port}),err=>err.status===502&&/Could not reach OBS WebSocket/.test(err.message));
+});
+
+test('Saved settings come back on start, the password is kept unless cleared, and a dropped link reconnects',async t=>{
+ const obs=await fakeObs({password:'pw'}),dir=await tempDir();
+ const first=createObsWs({dataDir:dir});
+ await first.configure({enabled:true,url:obs.url,password:'pw',rules});
+ await until(()=>first.status().connected);first.close();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.start();
+ await until(()=>link.status().connected);
+ assert.deepEqual(link.status().rules,rules);
+ await link.configure({rules:{song:'Songs'}});
+ assert.equal(JSON.parse(await readFile(path.join(dir,'obs-ws.json'),'utf8')).password,'pw');
+ const before=obs.connections;
+ obs.drop();
+ await until(()=>!link.status().connected);
+ assert.match(link.status().lastError,/Lost the connection to OBS/);
+ await until(()=>link.status().connected,6000);
+ assert.ok(obs.connections>before);
+ await link.configure({password:''});
+ assert.equal(link.status().hasPassword,false);
+ assert.equal(JSON.parse(await readFile(path.join(dir,'obs-ws.json'),'utf8')).password,'');
+});
