@@ -10,6 +10,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DEFAULT,cleanDraft,snapshot} from './dist/core.mjs';
 import {cleanLibrary} from './dist/library.mjs';
+import {addNotice,readNotices} from './notices.mjs';
 const port=18782,remotePort=18840,root=path.dirname(fileURLToPath(import.meta.url));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const lib=title=>({app:'wordlight',library:cleanLibrary(null,cleanDraft({...DEFAULT,title}))});
@@ -135,4 +136,29 @@ test('Backups keep the newest 20 copies and the newest of each of the last 14 da
   assert.ok(names.length>=20+13&&names.length<=20+14,'the newest 20 plus one per older day, got '+names.length);
   assert.ok(!names.some(n=>n.slice(8,18)===new Date(now-20*day).toISOString().slice(0,10)),'copies older than 14 days are gone');
  }finally{await stopCompanion(server);await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+test('A library save the disk refuses is answered 500, and the shows stay as they were',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-recovery-test-'));
+ await writeFile(path.join(dataDir,'session.json'),JSON.stringify(lib('Current')));
+ const server=startCompanion(dataDir);
+ try{
+  const state=await readState();
+  // A folder where the temporary session file goes makes the save fail, as a locked or full disk would.
+  await mkdir(path.join(dataDir,'session.tmp'));
+  const library={...state.library,savedAt:Date.now()};library.shows[0].draft.title='Not saved';
+  const r=await post('/api/state',{library,baseSavedAt:state.library.savedAt||0});
+  assert.equal(r.status,500);assert.match((await r.json()).error,/could not be saved to disk/);
+  assert.equal((await readState()).library.shows[0].draft.title,'Current');
+  assert.equal((await post('/api/state',{live:{schema:1}})).status,400,'a bad request is still 400');
+ }finally{await stopCompanion(server);await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+test('Notices added at the same moment are all kept, and no temporary file is left',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-recovery-test-'));
+ try{
+  await Promise.all([0,1,2,3,4].map(i=>addNotice(dataDir,{kind:'update',text:'Notice '+i})));
+  assert.deepEqual((await readNotices(dataDir)).map(n=>n.text).sort(),['Notice 0','Notice 1','Notice 2','Notice 3','Notice 4']);
+  assert.deepEqual((await readdir(dataDir)).filter(n=>n.endsWith('.tmp')),[]);
+ }finally{await rm(dataDir,{recursive:true,force:true});}
 });

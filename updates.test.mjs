@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {writeZip} from './ziputil.mjs';
 import {compareVersions,readRelease,checksumFor,createUpdater as realUpdater,signedByRelease,RELEASE_KEY} from './updates.mjs';
-import {applyPending} from './tools/launcher/update.mjs';
+import {applyPending,renameRetry} from './tools/launcher/update.mjs';
 
 const sha=buf=>createHash('sha256').update(buf).digest('hex');
 // A throwaway release key: the fake GitHub signs with it and the updater under test trusts it.
@@ -177,4 +177,17 @@ test('Two starts at once install the update once and keep the previous version',
   assert.equal(JSON.parse(await readFile(path.join(top,'app-previous','package.json'),'utf8')).version,'1.1.0');
   assert.equal(await exists(path.join(top,'update.lock')),false);
  }finally{gh.close();await rm(top,{recursive:true,force:true});}
+});
+
+test('A folder Windows will not rename for a moment (a file in it is open) is moved once it is free',{skip:process.platform!=='win32'},async()=>{
+ const {open}=await import('node:fs/promises');
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-rename-'));
+ try{
+  const from=path.join(dir,'incoming'),to=path.join(dir,'app');
+  await mkdir(from);await writeFile(path.join(from,'server.mjs'),'// new');
+  const handle=await open(path.join(from,'server.mjs'),'r');
+  setTimeout(()=>handle.close(),300);
+  await renameRetry(from,to);
+  assert.equal(await readFile(path.join(to,'server.mjs'),'utf8'),'// new');
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });

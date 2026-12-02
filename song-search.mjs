@@ -42,9 +42,12 @@ export function entryFromCache(saved,{uses=0,modified=0}={}){
  const [id,name,artist,status,category,head,lines]=saved;
  return withJoined({id,name,artist,status,category,modified,uses,head,lines:lines.map(([text,words,section,position,page])=>({text,words,section,position,page}))});
 }
+// Every word of four letters or more in the lyrics and in each song's title, aliases and artist, so a typo in any of
+// them can be put right.
 export function vocabulary(entries){
  const words=new Set();
- for(const entry of entries)for(const line of entry.lines)for(const word of line.words.split(' '))if(word.length>=4)words.add(word);
+ const add=text=>{for(const word of text.split(' '))if(word.length>=4)words.add(word);};
+ for(const entry of entries){for(const line of entry.lines)add(line.words);add(entry.head||'');}
  return words;
 }
 // Edit distance, where swapping two letters counts as one typo. It gives up once it passes the limit, which is what

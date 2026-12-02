@@ -9,13 +9,13 @@
 // launcher puts it in place the next time Wordlight starts (tools/launcher/update.mjs), so a service is never
 // interrupted by an update, and the previous version is kept for going back.
 import {existsSync} from 'node:fs';
-import {mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {zipEntries,readZipEntry} from './ziputil.mjs';
 import {readLimited} from './dist/readlimit.mjs';
-import {updatePaths} from './tools/launcher/update.mjs';
+import {updatePaths,renameRetry} from './tools/launcher/update.mjs';
 
 const LATEST_RELEASE='https://api.github.com/repos/TheDataIsaac/wordlight/releases/latest';
 const CHECK_EVERY_MS=24*60*60*1000,APP_ZIP_LIMIT=50e6,FILE_LIMIT=20e6;
@@ -116,7 +116,7 @@ export function createUpdater({root,dataDir,version,build,port,request=fetch,fee
    if(!existsSync(path.join(temp,'server.mjs'))||pkg?.version!==release.version)throw fail(422,'The update is incomplete or for another version. Nothing was installed.');
    // The update reuses this package's runtime\node.exe, so it must be built for the same Node.js.
    if(info?.node&&info.node!==process.version)throw fail(409,'Version '+release.version+' needs a newer runtime. Download the full package from GitHub this time.');
-   await rm(paths.staged,{recursive:true,force:true});await rename(temp,paths.staged);
+   await rm(paths.staged,{recursive:true,force:true});await renameRetry(temp,paths.staged);
    await writeFile(paths.ready,JSON.stringify({version:release.version,build:info?.build||release.version,downloadedAt:Date.now()}));
   }catch(err){downloadError=err.message||'The download failed.';await rm(temp,{recursive:true,force:true}).catch(()=>{});throw err;}
   finally{busy='';}

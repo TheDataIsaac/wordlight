@@ -170,3 +170,8 @@ test('Psalm titles come off the front of verse 1, with or without the translator
  assert.equal(out[0][0],'Plain verse.');
  assert.equal(withoutPsalmTitles('kjv',[[null]]).length,1,'missing verses are fine');
 });
+
+test('A ZIP holding a damaged FreeShow .fsb is refused with a clear message',async()=>{
+ const r=await fetch(base+'/api/bibles/import?id=nkjv&name=mine.zip',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:zip({'mine.fsb':'{not json'})});
+ assert.equal(r.status,422);assert.match((await r.json()).error,/not valid FreeShow Bible JSON/);
+});

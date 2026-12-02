@@ -4,13 +4,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp,mkdir,open,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
+import {mkdtemp,mkdir,open,readdir,readFile,rm,stat,utimes,writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {claimSupervisor,emptyIfHuge,LAUNCHER_LOG_MAX,loadCompanionEnv,loadConfig,requestStop,writeLog} from './tools/launcher/shared.mjs';
+import {claimSupervisor,emptyIfHuge,LAUNCHER_LOG_MAX,loadCompanionEnv,loadConfig,requestStop,updateState,writeLog} from './tools/launcher/shared.mjs';
 import {supervise} from './tools/launcher/supervisor.mjs';
 
 const root=path.dirname(fileURLToPath(import.meta.url));
@@ -255,4 +255,15 @@ if(run===1)setTimeout(()=>{for(;;){}},1500);`);
   await fetch(box.base+'/api/app/quit',{method:'POST'}).catch(()=>{});
   assert.equal(await running,0);
  }finally{const state=await readState(box);if(state)kill(state.child);await rm(fakeRoot,{recursive:true,force:true,maxRetries:5,retryDelay:200});await rm(box.dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+test('The supervisor state file is replaced whole on each update, with no temporary file left',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-state-test-'));
+ const cfg=loadConfig({WORDLIGHT_DATA_DIR:dataDir});
+ try{
+  assert.equal(await claimSupervisor(cfg,{pid:process.pid,port:cfg.port}),true);
+  await Promise.all(Array.from({length:10},(_,i)=>updateState(cfg,{count:i})));
+  assert.equal(JSON.parse(await readFile(cfg.stateFile,'utf8')).count,9);
+  assert.deepEqual((await readdir(dataDir)).filter(n=>n.endsWith('.tmp')),[]);
+ }finally{await rm(dataDir,{recursive:true,force:true});}
 });

@@ -253,3 +253,28 @@ test('Listening lifecycle: Stop during a restart, the quiet stop, a quick Stop a
   assert.throws(()=>l.start(),/Download verse listening first/);
  }finally{for(const l of listeners)l.stop();await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
+
+test('One-chapter books take a verse on its own, and "from verse" goes straight to that verse',()=>{
+ assert.deepEqual(refs(['Jude 24','Jude verse 24','Jude verses 24 and 25','3 John 2','3 John verse 2','Third John verse two','Philemon verse 6','Obadiah verse 3','Jude chapter 1 verse 24','Jude 1:24']),
+  ['Jude 1:24','Jude 1:24','Jude 1:24-25','3 John 1:2','3 John 1:2','3 John 1:2','Philemon 1:6','Obadiah 1:3','Jude 1:24','Jude 1:24']);
+ // One reference each: no John 3:1 suggested before John 3:16.
+ assert.deepEqual(refs(['John 3 from verse 16','Matthew chapter 6 from verse 33','Romans 8 starting at verse 28','Psalm 23 beginning at verse 4','John 3 starting from verse 16 to 18']),
+  ['John 3:16','Matthew 6:33','Romans 8:28','Psalms 23:4','John 3:16-18']);
+});
+
+test('Remove while listening waits for the speech process to end, so the whole folder can be deleted',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-listen-')),folder=path.join(dataDir,'listen');
+ await mkdir(path.join(folder,'model'),{recursive:true});
+ await writeFile(path.join(folder,'model','tokens.txt'),'');
+ await writeFile(path.join(folder,'installed.json'),'{"version":1}');
+ // Like the real engine, it keeps a model file open while it runs.
+ const holder=path.join(folder,'engine','holder.mjs');await mkdir(path.dirname(holder),{recursive:true});
+ await writeFile(holder,"import {openSync} from 'node:fs';openSync(process.argv[2]);process.send({type:'ready'});setInterval(()=>{},1000);");
+ const listener=createListener({dataDir,search:null,workerFile:holder,workerArgs:[path.join(folder,'model','tokens.txt')],freeMemory:()=>8e9});
+ try{
+  listener.start();assert.ok(await until(()=>listener.state().ready,10000),'the speech process runs');
+  await listener.remove();
+  assert.equal(existsSync(folder),false,'the folder is gone');
+  assert.deepEqual([listener.state().listening,listener.state().installed],[false,false]);
+ }finally{listener.stop();await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});

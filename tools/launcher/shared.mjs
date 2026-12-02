@@ -4,6 +4,7 @@ import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {appendFile,mkdir,open,readFile,rename,stat,truncate,unlink,writeFile} from 'node:fs/promises';
+import {renameRetry} from './update.mjs';
 
 export const appRoot=path.join(path.dirname(fileURLToPath(import.meta.url)),'..','..');
 
@@ -125,12 +126,16 @@ export async function claimSupervisor(cfg,state){
 // Rewrites the state file (which also refreshes its age). False only if the file clearly belongs to another
 // supervisor. Updates run one at a time, so this process never reads the file while it is half written by itself;
 // a missing or unreadable file is simply written again.
+// Each rewrite goes to a temporary file that then replaces supervisor.json, so the launcher never reads it half written.
 let updates=Promise.resolve();
 export function updateState(cfg,changes){
  const run=updates.then(async()=>{
   const state=await readState(cfg);
   if(state&&state.pid!==process.pid)return false;
-  await writeFile(cfg.stateFile,JSON.stringify({pid:process.pid,port:cfg.port,...state,...changes}));return true;
+  const temp=cfg.stateFile+'.'+process.pid+'.'+Date.now()+'.tmp';
+  try{await writeFile(temp,JSON.stringify({pid:process.pid,port:cfg.port,...state,...changes}));await renameRetry(temp,cfg.stateFile);}
+  catch(err){await unlink(temp).catch(()=>{});throw err;}
+  return true;
  });
  updates=run.catch(()=>{});return run;
 }

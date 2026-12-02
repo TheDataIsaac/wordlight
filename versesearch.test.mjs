@@ -120,3 +120,20 @@ test('The index is saved beside each version and reused, rebuilt after a reinsta
   assert.equal((await fourth.search('jesus wept bitterly')).results[0].reference,'John 11:35');
  }finally{await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
+
+test('Psalm titles are not searched as verse words, and an index saved by an older version is built again',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const root=await mkdtemp(path.join(tmpdir(),'wordlight-search-'));
+ try{
+  await installBible(root,'kjv',{'PSA 3:1':'A Psalm of David, when he fled from Absalom his son. LORD, how are they increased that trouble me!'});
+  // An index saved before titles came off would still hold the title.
+  const file=path.join(root,'kjv','search-index.bin');
+  await writeFile(file,Buffer.from('WLSI2 an older index'));
+  const search=createBibleSearch({root,listInstalled:async()=>[{id:'kjv',abbreviation:'KJV',installed:true,installedAt:1}]});
+  const found=(await search.search('how are they increased that trouble me')).results[0];
+  assert.equal(found.reference,'Psalms 3:1');assert.equal(found.text,'LORD, how are they increased that trouble me!');
+  assert.deepEqual((await search.search('when he fled from Absalom his son')).results,[],'the title is not part of the verse');
+  let magic='';for(let i=0;i<50&&magic!=='WLSI3';i++){await new Promise(r=>setTimeout(r,20));magic=(await readFile(file)).toString('latin1',0,5);}
+  assert.equal(magic,'WLSI3','saved again in the new format');
+ }finally{await rm(root,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});

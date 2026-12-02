@@ -48,6 +48,14 @@ const QUOTE_WORDS=24,KEEP_PHRASES=12,KEEP_SUGGESTIONS=8,SAME_VERSE_MS=90000,QUIE
 // take memory OBS needs: missing verse suggestions costs less than dropped frames on the stream.
 const RESTART_DELAYS=[5000,30000,120000],RESTART_WINDOW_MS=10*60000,RESTART_FREE_BYTES=1.2e9,RESTART_WAIT_MS=15000;
 const fail=(status,message)=>Object.assign(new Error(message),{status});
+// Windows refuses a rename for a moment while another program (an antivirus scanning the new files, an indexer) holds
+// them, so it is tried again a few times over about 1.5 s.
+async function renameRetry(from,to){
+ for(let attempt=0;;attempt++){
+  try{return await rename(from,to);}
+  catch(err){if(attempt>=4||!['EPERM','EBUSY','EACCES'].includes(err.code))throw err;await new Promise(r=>setTimeout(r,150*(attempt+1)));}
+ }
+}
 
 // workerFile and workerArgs let tests stand in for the speech process.
 // restartDelays, restartWaitMs, quietMs and freeMemory let tests run restarts and the quiet stop quickly, and pretend
@@ -110,7 +118,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
      await untar(archive,target);await rm(archive,{force:true});
      baseMB+=item.size/1e6;
     }
-    for(const part of ['engine','model']){await rm(path.join(folder,part),{recursive:true,force:true});await rename(path.join(temp,part),path.join(folder,part));}
+    for(const part of ['engine','model']){await rm(path.join(folder,part),{recursive:true,force:true});await renameRetry(path.join(temp,part),path.join(folder,part));}
     await writeFile(path.join(folder,'engine','package.json'),'{"private":true}');
     await writeFile(marker,JSON.stringify({version:INSTALLED_VERSION,model:MODEL,installedAt:Date.now()}));
    }catch(err){error=err.message||'The download failed.';}
@@ -120,8 +128,14 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   return state();
  }
  async function remove(){
+  const running=worker;
   stop();if(installing)throw fail(409,'Wait for the download to finish.');
-  await rm(folder,{recursive:true,force:true});changed();return state();
+  // Windows keeps the engine and model files open until the speech process has really ended, so the folder is deleted
+  // only after it exits (or 3 s at most), and the delete still tries again briefly.
+  if(running&&running.exitCode===null&&running.signalCode===null){
+   await new Promise(resolve=>{const timer=setTimeout(resolve,3000);running.once('exit',()=>{clearTimeout(timer);resolve();});});
+  }
+  await rm(folder,{recursive:true,force:true,maxRetries:8,retryDelay:150});changed();return state();
  }
 
  function start(){

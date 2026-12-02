@@ -86,13 +86,33 @@ export function findSpokenReferences(text,context={}){
   }
   return {verse:first,endVerse:first,used:1};
  }
+ // "from verse 16", "starting from verse 16", "starting at verse 16", "beginning at verse 16": how many words come
+ // before the verse word, so they lead to the verse the way "verse 16" does.
+ function leadIn(i){
+  if(tokens[i]==='from'&&VERSE_WORDS.has(tokens[i+1]))return 1;
+  if((tokens[i]==='starting'||tokens[i]==='beginning')&&(tokens[i+1]==='from'||tokens[i+1]==='at')&&VERSE_WORDS.has(tokens[i+2]))return 2;
+  return 0;
+ }
  for(let i=0;i<tokens.length;i++){
   const start=i,named=bookAt(tokens,i);
   if(named){
    let j=i+named.used;const saidChapter=CHAPTER_WORDS.has(tokens[j]);if(saidChapter)j++;
+   // Books with one chapter (Obadiah, Philemon, 2 John, 3 John, Jude) are cited by verse alone: "Jude 24", "Jude verse
+   // 24", "Third John verse two". "Jude 1:24", "Jude 1 verse 24" and "Jude chapter 1 verse 24" still name chapter 1.
+   if(chapterCount(named.book.id)===1&&!saidChapter){
+    const namesChapterOne=number(j)===1&&(tokens[j+1]===':'||VERSE_WORDS.has(tokens[j+1])||number(j+1)!=null);
+    const lead=VERSE_WORDS.has(tokens[j])?1:leadIn(j)?leadIn(j)+1:0,v=namesChapterOne?null:verses(j+lead);
+    if(v&&plausible(named.book,1,v.verse)){
+     const end=plausible(named.book,1,v.endVerse)?v.endVerse:v.verse,k=j+lead;
+     found.push(make(named.book,1,v.verse,end,lead?98:90,'full',tokens.slice(start,k+v.used)));
+     book=named.book;chapter=1;lastVerse=end;i=k+v.used-1;continue;
+    }
+   }
    const c=number(j);if(c==null||!plausible(named.book,c))continue;
    j++;
    let v=null,saidVerse=false;
+   // "John 3 from verse 16" goes straight to John 3:16, without suggesting John 3:1 first.
+   j+=leadIn(j);
    if(tokens[j]===':'){v=verses(j+1);j+=1;}
    else if(VERSE_WORDS.has(tokens[j])){saidVerse=true;v=verses(j+1);j+=1;}
    else if(number(j)!=null&&!saidChapter)v=verses(j);

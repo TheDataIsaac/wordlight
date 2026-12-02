@@ -3,7 +3,7 @@
 // shows what it found. A click puts a suggestion in the preview; a double-click sends it to the screen.
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const CHUNK=4000,MAX_WAITING=8,DEVICE_KEY='wordlight-listen-device';
-let state=null,events=null,hooks={},capture=null,level=0,lastClick=null,dialogNote='';
+let state=null,events=null,following=false,heard=Date.now(),retryTimer=null,hooks={},capture=null,level=0,lastClick=null,dialogNote='',dialogLook='',dialogRenderId=0;
 
 async function call(path,body){
  const r=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -12,12 +12,25 @@ async function call(path,body){
  return data;
 }
 function follow(){
- if(events)return;
- events=new EventSource('/api/listen/events');
+ following=true;
+ if(events&&events.readyState!==EventSource.CLOSED)return;
+ events?.close();clearTimeout(retryTimer);retryTimer=null;
+ const stream=new EventSource('/api/listen/events');
+ events=stream;heard=Date.now();
+ stream.onopen=()=>{if(events===stream)heard=Date.now();};
+ stream.addEventListener('ping',()=>{if(events===stream)heard=Date.now();});
  // When listening stops by itself, the operator is told why.
- events.onmessage=ev=>{const was=state?.listening;try{state=JSON.parse(ev.data);}catch{return;}paintBar();paintDialog();
+ stream.onmessage=ev=>{if(events!==stream)return;heard=Date.now();const was=state?.listening;try{state=JSON.parse(ev.data);}catch{return;}paintBar();paintDialog();
   if(!state.listening&&capture)stopCapture();if(was&&!state.listening&&state.error)toast(state.error);};
+ stream.onerror=()=>{if(events!==stream)return;if(stream.readyState===EventSource.CLOSED){events=null;clearTimeout(retryTimer);retryTimer=setTimeout(follow,3000);}};
 }
+function reviveStream(){
+ if(events&&!document.hidden&&Date.now()-heard>60000){events.close();events=null;follow();}
+}
+setInterval(reviveStream,10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)reviveStream();});
+window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
+window.addEventListener('pageshow',ev=>{if(ev.persisted&&following&&!events)follow();});
 
 // ---- Capture: the chosen input at 16 kHz, a quarter of a second at a time, as 16-bit samples ----
 async function startCapture(){
@@ -102,9 +115,18 @@ function paintLevel(){const dot=document.getElementById('listenLevel');if(dot)do
 async function inputs(){
  try{return (await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');}catch{return [];}
 }
-async function paintDialog(){
+async function paintDialog(force=false){
  const dialog=document.getElementById('listenDialog');if(!dialog?.open)return;
- const s=state,devices=s?.installed?await inputs():[],chosen=localStorage.getItem(DEVICE_KEY)||'';
+ const s=state;
+ // Only rebuild the dialog when opened or when its controls/progress change, never on partial speech updates,
+ // so an open sound-input dropdown is not closed mid-selection and older async paints cannot win.
+ const look=JSON.stringify([!!s,s?.installed,s?.installing,s?.progress?.what,s?.progress?.doneMB,s?.progress?.totalMB,s?.listening,s?.error,dialogNote]);
+ if(!force&&look===dialogLook)return;
+ const mine=++dialogRenderId;
+ const devices=s?.installed?await inputs():[];
+ if(mine!==dialogRenderId||!dialog.open)return;
+ const chosen=localStorage.getItem(DEVICE_KEY)||'';
+ dialogLook=look;
  dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">VERSE LISTENING</span><button class="icon-button" data-listen="close" aria-label="Close">×</button></div>'+
  '<h2 id="listenTitle">Listen for verses</h2>'+
  '<p class="small-note">Wordlight listens to the sermon and suggests the verse the preacher calls ("John chapter three, verse sixteen") or reads aloud. Suggestions appear under the preview: click one to preview it, double-click to send it. Nothing goes on screen by itself. English speech only.</p>'+
@@ -123,7 +145,7 @@ export async function openListening(){
  const dialog=document.getElementById('listenDialog');if(!dialog)return;
  if(!dialog.open)dialog.showModal();
  try{state=await call('/api/listen');}catch(err){dialogNote=err.message;}
- paintDialog();
+ paintDialog(true);
 }
 
 async function act(action,target,ev){
@@ -150,6 +172,7 @@ export function setupListening(studioHooks){
  hooks=studioHooks;
  document.addEventListener('click',ev=>{const t=ev.target.closest('[data-listen]');if(t)act(t.dataset.listen,t,ev);});
  document.addEventListener('change',ev=>{if(ev.target.id==='listenDevice'){localStorage.setItem(DEVICE_KEY,ev.target.value);if(capture){stopCapture();startCapture().catch(err=>toast(err.message));}}});
+ navigator.mediaDevices?.addEventListener?.('devicechange',()=>{if(document.getElementById('listenDialog')?.open)paintDialog(true);});
  // L, when not typing, previews the newest verse heard.
  document.addEventListener('keydown',ev=>{
   if(ev.key!=='l'&&ev.key!=='L'||ev.ctrlKey||ev.metaKey||ev.altKey||ev.shiftKey||ev.repeat)return;

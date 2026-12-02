@@ -225,3 +225,9 @@ test('A song rebuilt from the search cache finds the same lines as one read from
  for(const query of ['way maker','miracle worker','kọ rin iyin','oluwa loba','light in the valley','waymaker'])
   assert.deepEqual(findInSongbook(restored,query,vocabulary(restored)),findInSongbook(fresh,query,vocabulary(fresh)),query);
 });
+
+test('Typos in a title, alias or artist are forgiven too',()=>{
+ assert.equal(find('olorn')[0]?.id,'wl-b','a word found only in the title');
+ assert.equal(find('sinah')[0]?.id,'wl-a','the artist');
+ assert.equal(find('shne on')[0]?.id,'wl-c','an alias');
+});

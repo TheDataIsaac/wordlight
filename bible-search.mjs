@@ -12,12 +12,15 @@ import path from 'node:path';
 import {BIBLE_BOOKS} from './dist/reference.mjs';
 import {foldWords} from './dist/songs.mjs';
 import {wordKey,SMALL_WORDS} from './dist/verse-search.mjs';
+import {withoutPsalmTitles} from './bibles.mjs';
 
 const MAX_QUERY_WORDS=16,MAX_RESULTS=20,CANDIDATES_CHECKED=400;
 // A verse must hold this share of the typed words (small words count a quarter) to be listed.
 const SHARE_NEEDED=0.6;
 const verseNumber=(bookIndex,chapter,verse)=>bookIndex*1e6+chapter*1e3+verse;
-const CACHE_FILE='search-index.bin',CACHE_MAGIC='WLSI2';
+// The magic changes when what goes into the index changes, so files saved by an older version are built again.
+// WLSI3: Psalm titles are no longer part of verse 1.
+const CACHE_FILE='search-index.bin',CACHE_MAGIC='WLSI3';
 
 // A list of whole numbers that grows, kept in a typed array (4 bytes each) instead of a plain array.
 function growingList(size=1<<15){
@@ -31,12 +34,14 @@ function growingList(size=1<<15){
 // Reads one installed version from disk into a word index. Versions are one JSON file per book: [[verse text|null,…],…].
 // The index is packed to keep memory low: every word gets a number k, and the verses holding word k are
 // positions[starts[k]] … positions[starts[k+1]-1], all in one array, instead of a separate list per word.
-async function buildIndex(folder){
+// bibleId picks the Psalm titles to take off, as the Bible library does when it reads a book.
+async function buildIndex(folder,bibleId){
  const numbers=growingList(),texts=[],keyIds=new Map(),verseKeys=growingList(1<<18),keysPerVerse=growingList();
  for(const [bookIndex,book] of BIBLE_BOOKS.entries()){
   // A book file that is missing or unreadable is skipped, so the rest of the version can still be searched.
   let chapters;try{chapters=JSON.parse(await readFile(path.join(folder,book.id+'.json'),'utf8'));}catch{continue;}
   if(!Array.isArray(chapters))continue;
+  if(book.id==='PSA')chapters=withoutPsalmTitles(bibleId,chapters);
   chapters.forEach((verses,c)=>(Array.isArray(verses)?verses:[]).forEach((text,v)=>{
    if(typeof text!=='string'||!text)return;
    numbers.push(verseNumber(bookIndex,c+1,v+1));texts.push(text);
@@ -65,7 +70,7 @@ function packedIndex(parts){
   text:position=>textBytes.toString('utf8',textStarts[position],textStarts[position+1])};
 }
 
-// The saved index: "WLSI2", the length of a JSON header, the header ({installedAt, keys, sizes}), then the number
+// The saved index: "WLSI3", the length of a JSON header, the header ({installedAt, keys, sizes}), then the number
 // arrays and the text bytes, each starting on a 4-byte boundary so they can be read in place.
 const SECTIONS=['numbers','starts','positions','textStarts'];
 async function saveIndex(file,index,installedAt){
@@ -94,10 +99,10 @@ async function loadIndex(file,installedAt){
  return packedIndex(parts);
 }
 // The saved index if it belongs to this install of the version, otherwise a fresh one (saved for next time).
-async function openIndex(folder,installedAt){
+async function openIndex(folder,installedAt,bibleId){
  const file=path.join(folder,CACHE_FILE);
  try{const saved=await loadIndex(file,installedAt);if(saved)return saved;}catch{}
- const index=await buildIndex(folder);
+ const index=await buildIndex(folder,bibleId);
  saveIndex(file,index,installedAt).catch(()=>{});
  return index;
 }
@@ -135,7 +140,7 @@ export function createBibleSearch({root,listInstalled}){
  async function indexFor(bible){
   const held=indexes.get(bible.id);
   if(held&&held.installedAt===bible.installedAt)return held.build;
-  const build=openIndex(path.join(root,bible.id),bible.installedAt);
+  const build=openIndex(path.join(root,bible.id),bible.installedAt,bible.id);
   indexes.set(bible.id,{installedAt:bible.installedAt,build});
   build.catch(()=>indexes.delete(bible.id));
   return build;

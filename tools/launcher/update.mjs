@@ -19,7 +19,7 @@ const LOCK_STALE_MS=2*60*1000;
 const exists=file=>stat(file).then(()=>true,()=>false);
 const readJson=file=>readFile(file,'utf8').then(JSON.parse,()=>null);
 // Windows can refuse a rename for a moment while an antivirus or indexer looks at new files.
-async function renameRetry(from,to){
+export async function renameRetry(from,to){
  for(let attempt=0;;attempt++){
   try{return await rename(from,to);}
   catch(err){if(attempt>=6||!['EPERM','EBUSY','EACCES'].includes(err.code))throw err;await new Promise(r=>setTimeout(r,250*(attempt+1)));}

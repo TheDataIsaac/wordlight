@@ -173,7 +173,8 @@ export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,see
    const entries=zipEntries(buffer),entry=entries.find(e=>/_vpl\.txt$/i.test(e.name))||entries.find(e=>/\.(txt|vpl)$/i.test(e.name))||entries.find(e=>/\.fsb$/i.test(e.name));
    if(!entry)throw fail(422,'The ZIP has no Bible text Wordlight can read.');
    const text=readZipEntry(buffer,entry,TEXT_LIMIT).toString('utf8');
-   parsed=/\.fsb$/i.test(entry.name)?parseFSB(JSON.parse(text)):parseVPL(text,info.strip);
+   if(/\.fsb$/i.test(entry.name)){let data;try{data=JSON.parse(text);}catch{throw fail(422,'The file is not valid FreeShow Bible JSON.');}parsed=parseFSB(data);}
+   else parsed=parseVPL(text,info.strip);
   }else{
    const text=buffer.toString('utf8').replace(/^\uFEFF/,''),start=text.trimStart()[0];
    if(start==='['||start==='{'){let data;try{data=JSON.parse(text);}catch{throw fail(422,'The file is not valid FreeShow Bible JSON.');}parsed=parseFSB(data);}
