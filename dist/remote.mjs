@@ -47,6 +47,7 @@ async function loadSettings(){
  if(!$('setLines').options.length)$('setLines').replaceChildren(...[[0,'As typed'],[1,'1'],[2,'2'],[3,'3'],[4,'4'],[5,'5'],[6,'6'],[8,'8']].map(([value,name])=>{const o=element('option','',name);o.value=String(value);return o;}));
  if([...$('secondVersion').options].some(o=>o.value===(r.data.secondVersion||'')))$('secondVersion').value=r.data.secondVersion||'';
  $('setLines').value=String(r.data.linesPerSlide);$('setRepeat').checked=r.data.hideRepeatMarks;$('setCaps').checked=r.data.allCaps;$('setFooter').checked=r.data.songFooter;$('setTap').checked=r.data.phoneTap==='send';
+ paintQuickTexts(Array.isArray(r.data.quickTexts)?r.data.quickTexts:[]);
 }
 async function changeSettings(change){
  let r;try{r=await request('/remote/api/settings',change);}catch{r=null;}
@@ -65,7 +66,7 @@ function showTab(name){
  if(name==='bible')loadBible();
  if(name==='shows')loadShows();
  if(name==='screen')loadScreen(0);
- if(name==='songs'&&!$('songResults').children.length)searchSongs();
+ if(name==='songs'){paintRecentSongs();if(!$('songResults').children.length)searchSongs();}
  if(name==='more')loadSettings();
 }
 for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>showTab(b.dataset.tab));
@@ -86,7 +87,7 @@ function applyLive(summary,trust=false){
  $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';
  $('blank').textContent=live.blank?'Show screen':'Hide screen';$('blank').classList.toggle('restore',live.blank);
  $('back').hidden=!live.backTo;$('back').textContent='‹ Back to '+live.backTo;
- updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();
+ updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
  if(tab==='screen'){if(deckKey()!==deckShown)loadScreen(0);else markScreen();}
 }
@@ -95,7 +96,7 @@ function updateButtons(){
  $('previous').disabled=none||(first&&!live.verseSteps);$('next').disabled=none||(last&&!live.verseSteps);
  $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
  $('blank').disabled=!live;
- for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics]'))b.disabled=busy||!live;
+ for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#stageToggle,#stageClear'))b.disabled=busy||!live;
 }
 
 // ---- Timer: shown from the last timer state; the ticking itself needs no network ----
@@ -104,14 +105,21 @@ function tickTimer(){
  $('timerValue').textContent=formatTimer(timerSigned(live.timer,now));
  $('timerValue').dataset.state=timerState(live.timer,now);
 }
+// Keep an input aligned with the laptop's latest value whenever the phone user isn't editing it.
+// If the user typed something different, keep their edit until the laptop's value changes or they submit it.
+function syncField(el,value){
+ const next=String(value??'');
+ if(document.activeElement!==el&&(el.dataset.synced===undefined||el.value===el.dataset.synced||el.dataset.synced!==next))el.value=next;
+ el.dataset.synced=next;
+}
 function paintTimer(){
  if(!live){$('timerValue').textContent='--:--';return;}
  tickTimer();
  // Where the overlay shows is chosen in the studio's Timer; the phone says which.
  const places=live.timer.onScreen===false?'OBS only':live.timer.onObs===false?'projector/TV only':'projector/TV and OBS';
  $('timerShow').textContent=(live.timer.visible?'Hide timer':'Show timer')+' · on '+places;$('timerShow').classList.toggle('on',live.timer.visible);
- if(document.activeElement!==$('timerMinutes')&&!$('timerMinutes').value)$('timerMinutes').value=live.timer.durationMs/60000;
- if(document.activeElement!==$('timerUntil')&&!$('timerUntil').value)$('timerUntil').value=live.timer.untilTime;
+ syncField($('timerMinutes'),live.timer.durationMs/60000);
+ syncField($('timerUntil'),live.timer.untilTime);
  if(document.activeElement!==$('timerMode'))$('timerMode').value=live.timer.mode;
  showTimerFields();
 }
@@ -178,19 +186,24 @@ async function loadBible(){
   if(v.status!==200||b.status!==200)return;
   books=b.data.books;versions=v.data.versions;
   const choice=saved('wordlight-remote-version',live?.version||'')||v.data.versions[0]?.id;
-  $('version').replaceChildren(...v.data.versions.map(x=>option(x.id,x.id.toUpperCase()+(x.installed?'':' (online)'),x.id===choice)));
-  $('secondVersion').replaceChildren(option('','No second version',!songSettings.secondVersion),...v.data.versions.map(x=>option(x.id,x.id.toUpperCase()+(x.installed?'':' (online)'),x.id===songSettings.secondVersion)));
+  // Pinned versions come first, as in the studio. An installed version needs no internet.
+  const name=x=>(x.label||x.id.toUpperCase())+(x.installed?' · offline':'');
+  $('version').replaceChildren(...v.data.versions.map(x=>option(x.id,name(x),x.id===choice)));
+  // The second version is saved in the studio's settings, which take the built-in versions only.
+  $('secondVersion').replaceChildren(option('','No second version',!songSettings.secondVersion),...v.data.versions.filter(x=>!x.id.startsWith('ao:')).map(x=>option(x.id,name(x),x.id===songSettings.secondVersion)));
   versionsLoaded=true;paintPicker();
  }catch{}
 }
 $('version').addEventListener('change',()=>{save('wordlight-remote-version',$('version').value);lookSoon();});
+// The short name of a version, such as KJV or BSB for "ao:BSB".
+const versionLabel=id=>versions.find(v=>v.id===id)?.label||id.replace(/^ao:/,'').toUpperCase();
 let lookRequest=0,lookTimer;
 function note(text){$('preview').replaceChildren(element('p','note',text));}
 // An online version can fail mid-service. Another version is never used on its own; this gives one tap to choose it.
 function offerInstalled(text){
  if(versions.find(v=>v.id===$('version').value)?.installed)return;
  const row=element('div','chips');
- for(const v of versions.filter(x=>x.installed).slice(0,3))row.append(gridButton('Use '+v.id.toUpperCase(),()=>{$('version').value=v.id;look(text);}));
+ for(const v of versions.filter(x=>x.installed).slice(0,3))row.append(gridButton('Use '+versionLabel(v.id),()=>{$('version').value=v.id;look(text);}));
  $('preview').append(row);
 }
 function lookSoon(){
@@ -219,11 +232,11 @@ async function searchWords(text,pickTop=false){
  for(const hit of r.data.results){
   const li=element('li'),b=listButton(hit.reference+(hit.exact?' · exact words':''),hit.text);li.append(b);
   const send={action:'bible',reference:hit.reference,version};
-  b.addEventListener('click',()=>{tapped(b,hit.reference+' · '+version.toUpperCase(),send);for(const other of list.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===b));});
+  b.addEventListener('click',()=>{tapped(b,hit.reference+' · '+versionLabel(version),send);for(const other of list.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===b));});
   list.append(li);
  }
  $('preview').replaceChildren(element('h3','','Verses with these words'),list);
- if(pickTop){const first=list.querySelector('button');first.setAttribute('aria-pressed','true');pick(r.data.results[0].reference+' · '+version.toUpperCase(),{action:'bible',reference:r.data.results[0].reference,version});say('Check the verse, then tap Send to live.');}
+ if(pickTop){const first=list.querySelector('button');first.setAttribute('aria-pressed','true');pick(r.data.results[0].reference+' · '+versionLabel(version),{action:'bible',reference:r.data.results[0].reference,version});say('Check the verse, then tap Send to live.');}
 }
 async function look(text){
  const mine=++lookRequest;
@@ -255,6 +268,7 @@ $('bibleForm').addEventListener('submit',async ev=>{
  $('reference').blur();
  const text=$('reference').value;
  if(isQuote(text.trim())){searchWords(text.trim(),true);return;}
+ if(busy){say('Still working on the last command. Try again in a moment.');return;}
  if(await command(bibleCommand())){say('Sent: '+live.showTitle);bibleSent();clearPicked();}
  else{note($('message').textContent||'That verse was not sent.');offerInstalled(text);}
 });
@@ -279,17 +293,18 @@ async function searchSongs(){
  let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent($('songSearch').value.trim()));}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
  if(mine!==songRequest)return;
  if(r.status!==200){say(r.data.error||'The song library could not be read.');return;}
- $('songDetail').hidden=true;$('songResults').hidden=false;
+ $('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
  const rows=r.data.songs.map(s=>{
   const li=element('li'),b=listButton((s.status==='reserve'?'Check first: ':'')+s.name,s.line||s.category);li.append(b);
   b.addEventListener('click',()=>openSong(s));return li;
  });
  $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted','No songs found.')]));
 }
-async function openSong({id,position:matched,fullLine,status}){
+async function openSong({id,name,category,position:matched,fullLine,status}){
  let r;try{r=await request('/remote/api/song?id='+encodeURIComponent(id));}catch{say('Could not open the song. Try again.');return;}
  if(r.status!==200){say(r.data.error||'Could not open the song.');return;}
- $('songTitle').textContent=r.data.title;$('songResults').hidden=true;$('songDetail').hidden=false;
+ rememberSong({id,name:name||r.data.title,category:category||'',status:status||''});
+ $('songTitle').textContent=r.data.title;$('songResults').hidden=true;$('recentSongs').hidden=true;$('songDetail').hidden=false;
  $('songParts').replaceChildren(...r.data.parts.map(part=>{
   const li=element('li'),b=listButton(part.section,part.text);b.dataset.id=String(part.position);li.append(b);
   // The part the search matched is scrolled to, so the operator lands on the words being sung.
@@ -302,8 +317,17 @@ function listButton(title,text){
  const b=element('button');b.type='button';b.setAttribute('aria-pressed','false');
  b.append(element('span','title',title),element('span','text',text));return b;
 }
-$('songSearch').addEventListener('input',()=>{clearTimeout(songTimer);songTimer=setTimeout(searchSongs,150);});
-$('songBack').addEventListener('click',()=>{clearPicked();$('songDetail').hidden=true;$('songResults').hidden=false;});
+// The last 8 songs opened on this phone, as one-tap chips while the search box is empty. "Check first" songs keep
+// that mark, so they still wait for the Send button.
+const RECENT_SONGS='wordlight-remote-recent-songs';
+function recentSongs(){const list=saved(RECENT_SONGS,[]);return Array.isArray(list)?list.filter(s=>typeof s?.id==='string'&&typeof s.name==='string'):[];}
+function rememberSong(song){save(RECENT_SONGS,[song,...recentSongs().filter(s=>s.id!==song.id)].slice(0,8));}
+function paintRecentSongs(){
+ const list=$('songSearch').value.trim()?[]:recentSongs();
+ $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>openSong(s))));
+}
+$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,150);});
+$('songBack').addEventListener('click',()=>{clearPicked();$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();});
 
 // ---- Slides on screen: a tap goes straight to that slide ----
 const deckKey=()=>live?live.count+'|'+live.deck+'|'+live.showTitle+'|'+live.sceneName:'';
@@ -407,10 +431,40 @@ $('showPick').addEventListener('change',ev=>{browse.showId=ev.target.value;brows
 $('more').addEventListener('click',()=>loadSlides(browse.offset+100));
 
 // ---- More: text, timer and OBS graphics ----
-$('textForm').addEventListener('submit',async ev=>{
- ev.preventDefault();
+async function sendText(){
  if(await command({action:'text',heading:$('textHeading').value,body:$('textBody').value})){say('Sent to live.');$('textHeading').value='';$('textBody').value='';}
+}
+$('textForm').addEventListener('submit',ev=>{ev.preventDefault();sendText();});
+// Saved texts from the studio's Settings. A tap fills the form, ready to send; a second tap, or one tap when the
+// one-tap setting is on, sends it.
+let lastQuick={button:null,at:0};
+function paintQuickTexts(list){
+ $('quickTexts').replaceChildren(...list.filter(t=>typeof t?.label==='string'&&t.label).map(t=>{const b=gridButton(t.label,()=>quickText(b,t));return b;}));
+}
+function quickText(button,t){
+ $('textHeading').value=t.heading||'';$('textBody').value=t.body||'';
+ const now=Date.now(),twice=lastQuick.button===button&&now-lastQuick.at<450;lastQuick=twice?{button:null,at:0}:{button,at:now};
+ if(twice||songSettings.phoneTap==='send')sendText();
+ else say('Ready in Text on screen. Tap Send to live.');
+}
+
+// ---- Stage message: words for the preacher or singers on the stage screen only. It never changes the projector. ----
+function paintStage(){
+ const m=live?.stageMessage||null;
+ syncField($('stageMessageInput'),m?.text||'');
+ $('stageMessageStatus').textContent=!m?'No message on stage.':m.hidden?'Message hidden from the stage screen.':'Message on the stage screen now.';
+ $('stageButtons').hidden=!m;$('stageToggle').hidden=!m;$('stageClear').hidden=!m;
+ $('stageToggle').textContent=m?.hidden?'Show':'Hide';
+}
+async function stageCommand(change,done){if(await command({action:'stage',...change}))say(done);}
+$('stageForm').addEventListener('submit',ev=>{
+ ev.preventDefault();
+ const text=$('stageMessageInput').value.trim();
+ if(!text){say('Type a message first.');return;}
+ $('stageMessageInput').blur();stageCommand({message:text},'Sent to the stage screen.');
 });
+$('stageToggle').addEventListener('click',()=>{const m=live?.stageMessage;if(m)stageCommand({hidden:!m.hidden},m.hidden?'Shown on the stage screen.':'Hidden from the stage screen.');});
+$('stageClear').addEventListener('click',()=>stageCommand({message:''},'Stage message cleared.'));
 for(const b of document.querySelectorAll('[data-timer]'))b.addEventListener('click',()=>command({action:'timer',timer:b.dataset.timer}));
 $('timerShow').addEventListener('click',()=>live&&command({action:'timer',timer:live.timer.visible?'hide':'show'}));
 $('timerForm').addEventListener('submit',ev=>{ev.preventDefault();command({action:'timer-set',minutes:$('timerMinutes').value,until:$('timerUntil').value,mode:$('timerMode').value});});
@@ -433,8 +487,8 @@ function paintGraphics(){
   }
   if(b.dataset.graphics==='card')b.textContent=shown?'Hide title card':'Show title card';
  }
- if(document.activeElement!==$('cardTitle')&&!$('cardTitle').value)$('cardTitle').value=live.graphics.card.title;
- if(document.activeElement!==$('cardSubtitle')&&!$('cardSubtitle').value)$('cardSubtitle').value=live.graphics.card.subtitle;
+ syncField($('cardTitle'),live.graphics.card.title);
+ syncField($('cardSubtitle'),live.graphics.card.subtitle);
 }
 
 // ---- Connection ----
@@ -464,6 +518,8 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!events&&
 let heard=Date.now();
 function reviveStream(){if(events&&!document.hidden&&!$('remote').hidden&&Date.now()-heard>60000){setConnection(false);connectEvents();}}
 setInterval(reviveStream,10000);document.addEventListener('visibilitychange',reviveStream);
+window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
+window.addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&!$('remote').hidden){clearTimeout(retryTimer);checkSession();}});
 
 $('login').addEventListener('submit',async ev=>{
  ev.preventDefault();$('loginError').textContent='';

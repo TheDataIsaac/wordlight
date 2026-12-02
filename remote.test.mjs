@@ -3,7 +3,7 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtemp,rm,readFile,writeFile,mkdir} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile,mkdir,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -11,8 +11,8 @@ import http from 'node:http';
 import {cleanDraft,cleanTextSlide,snapshot,validLive,referenceSize,lowerReferenceSize} from './dist/core.mjs';
 import {createShow,addScene,activeShow,switchScene} from './dist/library.mjs';
 import {cleanTimer} from './dist/timer.mjs';
-import {createLoginLimiter,createCommandLog,lanAddresses,hostAllowed,liveSummary,checkPassword,hashPassword,validStoredPassword} from './remote-server.mjs';
-import {phoneReference,createBibleLookup,wordsOnLive,toggleWord} from './remote-content.mjs';
+import {createRemote,createLoginLimiter,createCommandLog,lanAddresses,hostAllowed,liveSummary,checkPassword,hashPassword,validStoredPassword} from './remote-server.mjs';
+import {phoneReference,createBibleLookup,wordsOnLive,toggleWord,slideVersion} from './remote-content.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 import {rsEcc,formatBits,qrMatrix,qrSvg} from './dist/qr.mjs';
 
@@ -81,6 +81,9 @@ before(async()=>{
  await mkdir(kjv,{recursive:true});
  await writeFile(path.join(kjv,'manifest.json'),JSON.stringify({abbreviation:'KJV',credit:'',installedAt:1,verses:18}));
  await writeFile(path.join(kjv,'JHN.json'),JSON.stringify([[],[],chapter3,['Sample verse four one']]));
+ // The first and last verses of the Bible, for stepping past either end.
+ await writeFile(path.join(kjv,'GEN.json'),JSON.stringify([['Sample verse one','Sample verse two']]));
+ await writeFile(path.join(kjv,'REV.json'),JSON.stringify(Array.from({length:22},(_,c)=>c===21?Array.from({length:21},(_,v)=>'Sample verse '+(v+1)):['Sample verse'])));
  await startServer();
 });
 after(async()=>{await stopServer();await rm(dataDir,{recursive:true,force:true});});
@@ -592,4 +595,130 @@ test('The studio lists signed-in phones by device, and can sign out one without 
  assert.ok(!after.signedIn.some(p=>p.id===phone.id));
  assert.equal((await remote('GET','/remote/api/bible/books',{cookie:a})).status,401,'that phone is signed out');
  assert.equal((await remote('GET','/remote/api/bible/books',{cookie:b})).status,200,'the other phone still works');
+});
+
+test('Stepping past Genesis 1:1 or Revelation 22:21 on the phone says so and leaves the screen alone',async()=>{
+ const cookie=await login();
+ for(const [reference,action,edge,inside] of [['Genesis 1 1','previous',/first verse in this translation/,'Genesis 1:2'],['Revelation 22 21','next',/last verse in this translation/,'Revelation 22:20']]){
+  assert.equal((await command(cookie,{action:'bible',reference,version:'kjv'})).status,200);
+  const before=(await state()).live;
+  const past=await command(cookie,{action,base:before.updated});
+  assert.equal(past.status,409);assert.match(past.body.error,edge);assert.ok(past.body.live,'with the screen as it is');
+  assert.equal((await state()).live.updated,before.updated,'the screen is not touched');
+  const back=await command(cookie,{action:action==='next'?'previous':'next',base:before.updated});
+  assert.equal(back.body.live.current.title,inside,'the other way still steps');
+ }
+});
+
+test('Phones signing in at the same moment are all saved, in one whole sessions file',async()=>{
+ // Two at a time, the most password checks the remote runs at once; their saves still overlap.
+ for(let round=0;round<3;round++)await Promise.all([login(),login()]);
+ const file=path.join(dataDir,'remote-sessions.json');
+ const saved=async()=>{try{return Object.keys(JSON.parse(await readFile(file,'utf8'))).length;}catch{return 0;}};
+ assert.ok(await until(async()=>await saved()>=6+1),'every sign-in is in the file');
+ await wait(200);
+ assert.deepEqual((await readdir(dataDir)).filter(n=>n.startsWith('remote-sessions.json.')),[],'no temporary files are left');
+});
+
+test('A phone or stage screen that reconnects replaces its own old stream, so reconnects never fill the places',async()=>{
+ const cookie=await login(),other=await login();
+ for(const [pathname,count] of [['/remote/api/events',s=>s.phones],['/remote/api/stage',null]]){
+  const opened=[];
+  for(let i=0;i<15;i++){
+   const s=await stream(remotePort,pathname,{Cookie:cookie});
+   assert.equal(s.status,200,pathname+' reconnect '+(i+1)+' was let in');
+   opened.push(s);
+  }
+  for(const old of opened.slice(0,-1))await Promise.race([old.ended,wait(1000).then(()=>assert.fail('an old stream stayed open'))]);
+  if(count)assert.equal(count((await admin('GET','status')).body),1,'one stream for the one phone');
+  // Another phone still gets in beside it.
+  const second=await stream(remotePort,pathname,{Cookie:other});
+  assert.equal(second.status,200);
+  second.close();opened.at(-1).close();
+ }
+});
+
+// A remote run in this process, so the test can give it the studio's stage message.
+async function remoteWith(stageControl,remotePortHere){
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-remote-stage-'));
+ await writeFile(path.join(dir,'remote.json'),JSON.stringify({version:1,enabled:true,password:await hashPassword(password)}));
+ let st={library:{shows:[]},live:{...snapshot(fixture.service.draft,'text-w'),blank:false,timer:cleanTimer({durationMs:60000}),showTitle:'Sample service'}};
+ const made=createRemote({getState:()=>st,commitLive:async change=>{const next=change(st);if(next){st={...st,live:next};made.liveChanged(next);}},dataDir:dir,root:cwd,localOrigins:()=>[],
+  bible:{},findSongs:async()=>({items:[],total:0,offset:0}),readSong:async()=>{throw new Error('none');},settings:{get:()=>({}),change:async()=>({})},stage:()=>({message:stageControl?.get()||null}),
+  stageControl,port:remotePortHere,bind:'127.0.0.1'});
+ await made.start();
+ const host='127.0.0.1:'+remotePortHere,origin='http://'+host;
+ const signIn=await request(remotePortHere,'POST','/remote/api/login',{body:{password},headers:{Origin:origin}});
+ const cookie=signIn.headers['set-cookie'][0].split(';')[0];
+ const send=body=>request(remotePortHere,'POST','/remote/api/command',{body:{id:'stage-'+(++commandCount)+'-'+Date.now(),...body},headers:{Origin:origin,Cookie:cookie}});
+ const liveNow=async()=>(await request(remotePortHere,'GET','/remote/api/live',{headers:{Cookie:cookie}})).body;
+ return {send,liveNow,cookie,state:()=>st,async stop(){await made.close();await rm(dir,{recursive:true,force:true});}};
+}
+
+test('The stage message can be set, hidden, shown and cleared from the phone, without touching the screen',async()=>{
+ // The same rules as the studio's /api/stage: {hidden} alone hides or shows, {message:""} clears.
+ let message=null;
+ const stageControl={get:()=>message,set(body){
+  if(body.message===undefined&&typeof body.hidden==='boolean'){if(message)message={...message,hidden:body.hidden};}
+  else{const text=String(body.message||'').trim();message=text?{text,at:Date.now(),hidden:false}:null;}
+  return {message,screens:0};
+ }};
+ const phone=await remoteWith(stageControl,18831);
+ try{
+  const before=phone.state().live.updated;
+  assert.equal((await phone.liveNow()).stageMessage,null);
+  const events=await stream(18831,'/remote/api/events',{Cookie:phone.cookie});
+  assert.ok(await until(()=>events.messages.length===1));
+  const set=await phone.send({action:'stage',message:'Sample stage words'});
+  assert.equal(set.status,200);assert.deepEqual(set.body.live.stageMessage,{text:'Sample stage words',hidden:false});
+  assert.ok(await until(()=>events.messages.at(-1)?.stageMessage?.text==='Sample stage words'),'the phone stream hears it');
+  assert.equal((await phone.send({action:'stage',hidden:true})).body.live.stageMessage.hidden,true);
+  assert.equal((await phone.liveNow()).stageMessage.hidden,true);
+  assert.equal((await phone.send({action:'stage',hidden:false})).body.live.stageMessage.hidden,false);
+  assert.equal((await phone.send({action:'stage'})).status,400,'needs a message or hide/show');
+  assert.equal((await phone.send({action:'stage',message:42})).status,400);
+  // A message changed in the studio reaches the phone too.
+  message={text:'Sample studio words',at:Date.now(),hidden:false};
+  assert.equal((await phone.liveNow()).stageMessage.text,'Sample studio words');
+  assert.equal((await phone.send({action:'stage',message:''})).status,200);
+  assert.equal((await phone.liveNow()).stageMessage,null);
+  assert.equal(phone.state().live.updated,before,'the slides on screen were never changed');
+  events.close();
+ }finally{await phone.stop();}
+ const unwired=await remoteWith(null,18832);
+ try{
+  assert.equal((await unwired.send({action:'stage',message:'Sample'})).status,501);
+  assert.equal((await unwired.liveNow()).stageMessage,null);
+ }finally{await unwired.stop();}
+});
+
+test('Pinned and AO Bible versions come first on the phone, and AO verses are looked up and stepped online',async()=>{
+ const cookie=await login(),studio={Origin:'http://127.0.0.1:'+port};
+ const pinned=[{key:'ao:BSB',label:'BSB',name:'Berean Standard Bible'},{key:'kjv',label:'KJV',name:'King James Version'}];
+ assert.equal((await request(port,'POST','/api/settings',{body:{pinnedVersions:pinned},headers:studio})).status,200);
+ try{
+  const list=(await remote('GET','/remote/api/bible/versions',{cookie})).body.versions;
+  assert.deepEqual(list.slice(0,2).map(v=>[v.id,v.label,v.pinned,v.installed]),[['ao:BSB','BSB',true,false],['kjv','KJV',true,true]]);
+  assert.equal(list.length,9,'the 8 built-in versions plus BSB');
+  assert.equal(new Set(list.map(v=>v.id)).size,list.length,'each version once');
+  assert.ok(list.slice(2).every(v=>!v.pinned));
+  // The phone cannot change the pinned versions.
+  await remote('POST','/remote/api/settings',{cookie,body:{pinnedVersions:[]}});
+  assert.equal((await request(port,'GET','/api/settings')).body.pinnedVersions.length,2);
+ }finally{await request(port,'POST','/api/settings',{body:{pinnedVersions:[]},headers:studio});}
+
+ const urls=[];
+ const chapter=(n,count)=>({chapter:{number:n,content:Array.from({length:count},(_,i)=>({type:'verse',number:i+1,text:'Sample AO '+n+':'+(i+1)}))}});
+ const fetchAO=async url=>{urls.push(url);const m=url.match(/\/api\/BSB\/JHN\/(\d+)\.simple\.json$/);if(!m)return new Response('{}',{status:404});return new Response(JSON.stringify(chapter(Number(m[1]),Number(m[1])===3?36:54)));};
+ const lookup=createBibleLookup({bibles:{installed:async()=>false,list:async()=>[]},apiBible:{status:async()=>({ready:false})},request:fetchAO});
+ const rows=await lookup.versions([{key:'ao:BSB',label:'BSB',name:'Berean Standard Bible'},{key:'ao:BSB'},{key:'bad key'},{key:'nkjv',label:'NKJV',name:'New King James Version'}]);
+ assert.deepEqual(rows.map(r=>r.id).slice(0,2),['ao:BSB','nkjv']);assert.equal(rows.length,9);
+ const found=await lookup.passage('ao:BSB',phoneReference('John 3 16'));
+ assert.equal(found.text,'Sample AO 3:16');assert.equal(urls[0],'https://bible.helloao.org/api/BSB/JHN/3.simple.json');
+ assert.equal((await lookup.adjacent('ao:BSB',{bookId:'JHN',chapter:3,verse:16},1)).text,'Sample AO 3:17');
+ assert.equal((await lookup.adjacent('ao:BSB',{bookId:'JHN',chapter:3,verse:36},1)).reference,'John 4:1','steps into the next chapter');
+ assert.equal(urls.filter(u=>u.endsWith('/3.simple.json')).length,1,'chapter 3 was fetched once');
+ await assert.rejects(lookup.passage('ao:bad key',phoneReference('John 3 16')),/Choose a Bible version/);
+ assert.equal(slideVersion({bibleVersion:'ao:BSB'},{}),'ao:BSB');
+ assert.equal(slideVersion({},{translation:'ao:BSB'}),'ao:BSB','capitals kept');
 });

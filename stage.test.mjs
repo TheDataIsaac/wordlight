@@ -30,6 +30,34 @@ test('The stage shows the slide on screen and the next one, with short names for
  assert.equal(stageState({slides:[],index:0}).current,null);
 });
 
+test('Highlighted words on screen are marked on the stage too, in the verse and its second version',()=>{
+ const style={theme:'midnight',accent:'',highlights:[{word:'loved',color:'#8fcde8',emphasis:'underline',slideId:'',bold:true,italic:false},{word:'other',color:'#eea0b7',slideId:'elsewhere'}]};
+ const verse={...passage('John 3:16','For God so loved the world','Nitori Olorun fe araye, loved'),sourceId:''};
+ const stage=stageState({slides:[verse],index:0,style});
+ assert.deepEqual(stage.current.segments,[{text:'For God so '},{text:'loved',color:'#8fcde8',ink:'#000000',emphasis:'underline',bold:true,italic:false},{text:' the world'}]);
+ assert.deepEqual(stage.current.secondSegments.at(-1),{text:'loved',color:'#8fcde8',ink:'#000000',emphasis:'underline',bold:true,italic:false});
+ assert.equal(stage.current.text,'For God so loved the world','the plain words are still sent');
+ // A word set on another slide, or no highlighted word at all, sends no segments.
+ const plain=stageState({slides:[{...passage('John 3:17','God sent not his Son'),sourceId:''}],index:0,style});
+ assert.ok(!('segments' in plain.current)&&!('secondSegments' in plain.current));
+ assert.ok(!('segments' in stageState({slides:[verse],index:0}).current),'nothing marked without highlights');
+ // Plain words for every slide take the theme's accent. The next slide stays plain.
+ const words=stageState({slides:[verse,verse],index:0,style:{theme:'midnight',highlightWords:['world']}});
+ assert.equal(words.current.segments.at(-1).color,'#e6c68a');
+ assert.ok(!('segments' in words.next));
+});
+
+test('On a single verse with nothing after it, the stage shows the next verse; a next slide in the deck wins',()=>{
+ const nextVerse={label:'John 3:17 · KJV',text:'For God sent not his Son',second:'Nitori Olorun ko ran Omo re'};
+ const one=stageState({slides:[passage('John 3:16','For God so loved the world')],index:0},null,{nextVerse});
+ assert.deepEqual(one.next,{label:'John 3:17 · KJV',text:'For God sent not his Son',second:'Nitori Olorun ko ran Omo re',isNextVerse:true});
+ const two=stageState({slides:[passage('John 3:16','A'),passage('John 3:17','B')],index:0},null,{nextVerse});
+ assert.equal(two.next.label,'John 3:17 · KJV');assert.equal(two.next.text,'B');assert.ok(!two.next.isNextVerse);
+ assert.equal(stageState({slides:[],index:0},null,{nextVerse}).next,null,'nothing on screen, no next verse');
+ assert.equal(stageState({slides:[passage('John 3:16','A')],index:0},null,{nextVerse:{label:'x',text:''}}).next,null);
+ assert.equal(stageState({slides:[passage('John 3:16','A')],index:0},null,{nextVerse:{label:'x',text:'y'.repeat(4000)}}).next.text.length,3000);
+});
+
 test('The message is one tidy line of at most 200 characters, and an empty one clears it',()=>{
  assert.equal(cleanStageMessage('  5   minutes\nleft '),'5 minutes left');
  assert.equal(cleanStageMessage('x'.repeat(300)).length,200);

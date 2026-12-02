@@ -6,7 +6,7 @@ import {largestFitting} from './fit.mjs';
 
 const $=id=>document.getElementById(id);
 const onRemote=location.pathname.startsWith('/remote/');
-let stage=null,clockOffset=0;
+let stage=null,clockOffset=0,events=null,heard=Date.now(),retryTimer=null;
 
 // The words on screen now are sized as large as fits their box (between 24 and 140 px).
 function fitNow(){
@@ -15,12 +15,31 @@ function fitNow(){
  text.style.fontSize=Math.floor(largestFitting(24,140,fits))+'px';
 }
 
+// Words as plain text, or as runs with the highlighted words marked the way the audience sees them. The laptop works
+// out the runs; this page only builds elements and sets text, never HTML.
+function appendWords(parent,text,segments){
+ if(!Array.isArray(segments)||!segments.length){parent.append(document.createTextNode(text));return;}
+ for(const seg of segments){
+  if(!seg?.color){parent.append(document.createTextNode(String(seg?.text??'')));continue;}
+  const mark=document.createElement('mark');
+  mark.textContent=String(seg.text??'');
+  mark.dataset.emphasis=seg.emphasis||'highlight';
+  // A dark colour as coloured text would vanish on the black stage, so the stylesheet shows it highlighted instead.
+  mark.dataset.ink=seg.ink==='#ffffff'?'light':'dark';
+  mark.style.setProperty('--word-color',seg.color);
+  mark.style.setProperty('--mark-ink',seg.ink||'#000000');
+  if(seg.bold)mark.style.fontWeight='700';
+  if(seg.italic)mark.style.fontStyle='italic';
+  parent.append(mark);
+ }
+}
+
 function paintSlide(slide){
  const text=$('nowText');
  text.replaceChildren();
  if(!slide){text.textContent='Nothing on screen yet.';return;}
- text.append(document.createTextNode(slide.text));
- if(slide.second){const second=document.createElement('div');second.className='stage-second';second.textContent=slide.second;text.append(second);}
+ appendWords(text,slide.text,slide.segments);
+ if(slide.second){const second=document.createElement('div');second.className='stage-second';appendWords(second,slide.second,slide.secondSegments);text.append(second);}
 }
 
 function paint(){
@@ -31,7 +50,9 @@ function paint(){
  document.body.classList.toggle('is-hidden',stage.blank);
  $('nowLabel').textContent=stage.current?.label||'';
  paintSlide(stage.current);
- $('nextLabel').textContent=stage.next?.label?'· '+stage.next.label:'';
+ // The header reads "Next verse · John 3:17 · KJV" when the next thing is the following verse, not a slide in the deck.
+ const nextName=stage.next?.label?'· '+stage.next.label:'';
+ $('nextLabel').textContent=stage.next?.isNextVerse?'verse '+nextName:nextName;
  $('nextText').textContent=stage.next?stage.next.text:'Last slide';
  $('nextText').classList.toggle('dim',!stage.next);
  $('nextText').dataset.lines=String(stage.nextLines??2);
@@ -55,22 +76,43 @@ function paintTimer(){
 function paintClock(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});}
 
 function connect(){
- const events=new EventSource(onRemote?'/remote/api/stage':'/stage/events');
- events.onmessage=ev=>{
+ events?.close();clearTimeout(retryTimer);retryTimer=null;
+ const stream=new EventSource(onRemote?'/remote/api/stage':'/stage/events');
+ events=stream;heard=Date.now();
+ stream.onopen=()=>{if(events!==stream)return;heard=Date.now();$('connection').hidden=true;};
+ stream.addEventListener('ping',()=>{if(events!==stream)return;heard=Date.now();$('connection').hidden=true;});
+ stream.onmessage=ev=>{
+  if(events!==stream)return;
+  heard=Date.now();
   try{const next=JSON.parse(ev.data);clockOffset=next.serverNow-Date.now();stage=next;}catch{return;}
   $('connection').hidden=true;$('signin').hidden=true;paint();
  };
- events.onerror=async()=>{
+ stream.onerror=async()=>{
+  if(events!==stream)return;
   $('connection').hidden=false;
   // On the remote address a closed stream may mean this device is not signed in; the browser would retry forever.
-  if(onRemote&&events.readyState===EventSource.CLOSED){
-   const r=await fetch('/remote/api/stage',{method:'HEAD'}).catch(()=>null);
-   if(r?.status===401){$('signin').hidden=false;return;}
-   setTimeout(connect,3000);
-  }else if(events.readyState===EventSource.CLOSED)setTimeout(connect,3000);
+  if(stream.readyState===EventSource.CLOSED){
+   events=null;
+   if(onRemote){
+    const r=await fetch('/remote/api/stage',{method:'HEAD'}).catch(()=>null);
+    if(r?.status===401){$('signin').hidden=false;return;}
+   }
+   if(events)return;
+   clearTimeout(retryTimer);retryTimer=setTimeout(connect,3000);
+  }
  };
 }
 
+// Reopen a stream that went silent (Wi-Fi blip or sleeping tablet) instead of sitting frozen on an old slide.
+function revive(){
+ if(document.hidden||!$('signin').hidden)return;
+ if(!events||Date.now()-heard>60000){$('connection').hidden=false;connect();}
+}
+
 setInterval(()=>{paintClock();paintTimer();},1000);
+setInterval(revive,10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)revive();});
+addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
+addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&$('signin').hidden)connect();});
 addEventListener('resize',fitNow);
 paintClock();connect();

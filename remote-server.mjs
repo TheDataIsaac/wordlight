@@ -13,6 +13,9 @@
 //   saves it and broadcasts it, which calls liveChanged(). If saving fails it puts the previous state back and
 //   throws. Commands therefore read the screen and decide the next one inside change, and answer with
 //   getState().live afterwards.
+// - stageControl (optional) is the studio's stage message: get() returns it ({text, hidden, at} or null) and
+//   set({message, hidden}) changes it the way the studio's /api/stage does and tells the studio's own stage screens.
+//   This file then updates its stage screens and phones. Without it, the phone cannot change the stage message.
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,16 +158,26 @@ function showList(library){
  return {activeShowId:library?.activeShowId||'',shows};
 }
 
+// Windows refuses a rename for a moment while another program (an antivirus scan, an indexer) holds the file, so it
+// is tried again a few times over about 1.5 s, as the companion's other saves are.
+async function renameRetry(from,to){
+ for(let attempt=0;;attempt++){
+  try{return await rename(from,to);}
+  catch(err){if(attempt>=4||!['EPERM','EBUSY','EACCES'].includes(err.code))throw err;await new Promise(r=>setTimeout(r,150*(attempt+1)));}
+ }
+}
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  let server=null,error='',configProblem='',generation=0;
  const sessions=new Map(),streams=new Set(),stageStreams=new Set(),limiter=createLoginLimiter(),commands=createCommandLog();
  // Screens that phone content replaced, newest last, so Back returns to the sermon slide after a called verse.
  const screensBefore=[];
- function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':''};}
+ // The stage message goes with the live summary so phones show what the preacher or singers can read.
+ function stageMessageSummary(){const m=stageControl?.get?.();return m&&typeof m.text==='string'?{text:clip(m.text,200),hidden:!!m.hidden}:null;}
+ function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary()};}
  let checking=0,queue=Promise.resolve(),queued=0;
 
  // A missing file means "never set up". An unreadable file or a malformed password leaves the remote off with no
@@ -179,7 +192,17 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   // Older files hold only the expiry time; newer ones also the device and address shown in the studio.
   try{const now=Date.now();for(const [key,saved] of Object.entries(JSON.parse(await readFile(sessionFile,'utf8')))){const s=typeof saved==='object'&&saved?saved:{expires:saved};if(/^[a-f0-9]{64}$/.test(key)&&Number(s.expires)>now&&config.password)sessions.set(key,{expires:Number(s.expires),device:clip(s.device,40),address:clip(s.address,60),signedInAt:Number(s.signedInAt)||0,lastSeen:Number(s.lastSeen)||0});}}catch{}
  }
- function saveSessions(){writeFile(sessionFile,JSON.stringify(Object.fromEntries([...sessions].map(([key,s])=>[key,{expires:s.expires,device:s.device,address:s.address,signedInAt:s.signedInAt,lastSeen:s.lastSeen}]))),'utf8').catch(()=>{});}
+ // Saves run one at a time and each writes a temporary file that then replaces the old one, so two phones signing in
+ // or out at once can never leave a half-written or mixed file. Each save writes the sessions as they are on its turn.
+ let sessionSaves=Promise.resolve();
+ function saveSessions(){
+  sessionSaves=sessionSaves.then(async()=>{
+   const text=JSON.stringify(Object.fromEntries([...sessions].map(([key,s])=>[key,{expires:s.expires,device:s.device,address:s.address,signedInAt:s.signedInAt,lastSeen:s.lastSeen}])));
+   const tmp=sessionFile+'.'+process.pid+'.'+Date.now()+'.'+randomBytes(4).toString('hex')+'.tmp';
+   try{await writeFile(tmp,text,'utf8');await renameRetry(tmp,sessionFile);}catch(err){await unlink(tmp).catch(()=>{});throw err;}
+  }).catch(()=>{});
+  return sessionSaves;
+ }
  const loaded=loadConfig();
  async function saveConfig(next){
   await mkdir(dataDir,{recursive:true});
@@ -192,6 +215,12 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  // An open live stream stays only while its session exists, has not expired and was made after the last revoke.
  function streamValid(stream){const s=sessions.get(stream.key);return !!s&&s.expires>=Date.now()&&stream.generation===generation;}
  function endStream(stream){streams.delete(stream);stream.res.end();}
+ // A phone that reconnects on flaky Wi-Fi replaces its own old stream, which may be dead but not yet noticed, so
+ // reconnects never use up the places other phones need. Its browser is told to wait 30 s before trying the old
+ // stream again, so two tabs open on one phone take turns slowly instead of every 3 s.
+ function replaceOwnStream(set,key){
+  for(const s of set)if(s.key===key){set.delete(s);clearInterval(s.heartbeat);if(!s.res.destroyed&&!s.res.writableEnded)s.res.end('retry: 30000\n\n');}
+ }
 
  const tokenKey=token=>createHash('sha256').update(token).digest('hex');
  function sessionFor(req){
@@ -240,11 +269,24 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  // ---- Commands ----
  function conflict(message,live){return {status:409,body:{error:message,live:summary(live)}};}
  async function execute(body,ready,stillSignedIn){
+  if(body.action==='stage')return changeStageMessage(body,stillSignedIn);
   let answer;const before=[...screensBefore];
   // Checked inside the line for the screen, so signing out wins over a command that was still waiting its turn.
   try{await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;});}
   catch{screensBefore.splice(0,Infinity,...before);return {status:500,body:{error:'The companion could not save the screen. Nothing changed.'}};}
   if(!answer.next)return answer;
+  return {status:200,body:{ok:true,live:summary(getState().live)}};
+ }
+ // The message on the stage screen: {message} sets it ("" clears it), {hidden} alone hides or shows it again.
+ // It never touches the live slides.
+ function changeStageMessage(body,stillSignedIn){
+  if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
+  if(!stageControl?.set)return {status:501,body:{error:'This Wordlight cannot change the stage message from a phone.'}};
+  const hiding=body.message===undefined;
+  if(hiding?typeof body.hidden!=='boolean':typeof body.message!=='string')return {status:400,body:{error:'Type a message, or choose hide or show.'}};
+  try{stageControl.set(hiding?{hidden:body.hidden}:{message:body.message.slice(0,200)});}
+  catch{return {status:500,body:{error:'The stage message could not be changed.'}};}
+  stageChanged();
   return {status:200,body:{ok:true,live:summary(getState().live)}};
  }
  // The second version chosen in Settings goes with a verse from the phone, as it does in the studio. If it is slow or
@@ -255,8 +297,15 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   if(!key||key===version||!reference||wait<=0)return data;
   try{
    const second=await Promise.race([bible.passage(key,parseReference(reference)),new Promise((_,reject)=>setTimeout(()=>reject(new Error('slow')),wait))]);
-   return {...data,second:{...second,translation:key}};
+   return {...data,second:{...aoDetails(key,second),translation:key}};
   }catch{return data;}
+ }
+ // An AO version carries the short label and the licence credit saved with its pin in the studio, so a verse from the
+ // phone shows the same credit as one sent from the studio.
+ function aoDetails(version,data){
+  if(!data||!version.startsWith('ao:'))return data;
+  const pin=(settings.get()?.pinnedVersions||[]).find(p=>p?.key===version);
+  return {...data,label:pin?.label||version.slice(3),attribution:pin?.credit||'',source:{provider:'AO Bible API',bibleId:version.slice(3),fetchedAt:Date.now()}};
  }
  // Slow work happens here, before a command joins the line: the Bible text, a song, or the neighbouring verse when
  // Next or Previous runs off the end of the verses on screen. decide() then only builds the screen.
@@ -264,12 +313,16 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   const live=getState().live,slide=live.slides[live.index],waited=value=>({...value,screen:screenNow(live)});
   if(body.action==='bible'){
    const version=String(body.version||'');
-   return waited({version,data:await withSecond(version,await bible.passage(version,phoneReference(body.reference,slide?.versePoint)),started)});
+   return waited({version,data:await withSecond(version,aoDetails(version,await bible.passage(version,phoneReference(body.reference,slide?.versePoint))),started)});
   }
   if(body.action==='song')return waited({song:(await readSong(String(body.songId||''))).song});
   if(body.action==='next'||body.action==='previous'){
    const delta=body.action==='next'?1:-1,edge=delta>0?live.index>=live.slides.length-1:live.index===0,version=slideVersion(live,slide);
-   if(edge&&slide?.versePoint&&version&&Number(body.base)===Number(live.updated||0))return {version,verse:await withSecond(version,await bible.adjacent(version,slide.versePoint,delta),started)};
+   if(edge&&slide?.versePoint&&version&&Number(body.base)===Number(live.updated||0)){
+    // No verse before Genesis 1:1 or after Revelation 22:21 (in this translation): the phone is told, not left guessing.
+    const verse=aoDetails(version,await bible.adjacent(version,slide.versePoint,delta));
+    return verse?{version,verse:await withSecond(version,verse,started)}:{endOfBible:true};
+   }
   }
   return {};
  }
@@ -290,6 +343,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere.
    if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
    if(!live.slides.length)return conflict('Nothing is on screen yet.',live);
+   if(ready.endOfBible)return conflict('You are at the '+(body.action==='next'?'last':'first')+' verse in this translation.',live);
    const index=Math.max(0,Math.min(live.slides.length-1,live.index+(body.action==='next'?1:-1)));
    if(ready.verse){
     next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank};
@@ -456,14 +510,15 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   }
   if(p==='/remote/api/bible/books'){send(res,200,{books:bibleBooks()});return;}
   try{
-   if(p==='/remote/api/bible/versions'){send(res,200,{versions:await bible.versions()});return;}
+   // Versions pinned in the studio come first, as in the studio's Bible panel.
+   if(p==='/remote/api/bible/versions'){send(res,200,{versions:await bible.versions(settings.get()?.pinnedVersions||[])});return;}
    if(p==='/remote/api/bible/search'){
     const found=await bible.search(String(url.searchParams.get('q')||'').slice(0,200));
     send(res,200,{searched:found.searched,results:found.results.slice(0,12).map(r=>({reference:r.reference,translation:r.translation,text:clip(r.text,200),exact:r.exact}))});return;
    }
    if(p==='/remote/api/bible/look'){
     const version=url.searchParams.get('version')||'',found=phoneReference(url.searchParams.get('q'),state.live.slides[state.live.index]?.versePoint),data=await bible.passage(version,found);
-    send(res,200,{reference:found.reference,version:version.toUpperCase(),total:data.verses.length,verses:data.verses.slice(0,20).map(v=>({chapter:v.chapter,verse:v.verse,text:clip(v.text,300)}))});return;
+    send(res,200,{reference:found.reference,version:version.replace(/^ao:/,'').toUpperCase(),total:data.verses.length,verses:data.verses.slice(0,20).map(v=>({chapter:v.chapter,verse:v.verse,text:clip(v.text,300)}))});return;
    }
    if(p==='/remote/api/songs'){
     const found=await findSongs(String(url.searchParams.get('q')||'').slice(0,100),Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)));
@@ -475,21 +530,26 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    }
   }catch(err){send(res,err.status||400,{error:err.message||'That did not work.'});return;}
   if(p==='/remote/api/stage'){
+   replaceOwnStream(stageStreams,session.key);
    if(streams.size+stageStreams.size>=MAX_STREAMS){send(res,503,{error:'Too many phones and stage screens are connected.'});return;}
    res.writeHead(200,{'Content-Type':'text/event-stream',...baseHeaders,'Cache-Control':'no-cache','Connection':'keep-alive'});
+   req.socket.setKeepAlive?.(true,15000);
    res.write('retry: 3000\n\ndata: '+JSON.stringify(stage())+'\n\n');
    const stream={res,key:session.key,generation};stageStreams.add(stream);
-   const heartbeat=setInterval(()=>{if(!streamValid(stream)){stageStreams.delete(stream);res.end();return;}res.write(': keepalive\n\n');},25000);
+   const heartbeat=stream.heartbeat=setInterval(()=>{if(!streamValid(stream)){stageStreams.delete(stream);res.end();return;}res.write('event: ping\ndata: 1\n\n');},25000);
    req.on('close',()=>{clearInterval(heartbeat);stageStreams.delete(stream);});return;
   }
   if(p==='/remote/api/events'){
+   replaceOwnStream(streams,session.key);
    if(streams.size+stageStreams.size>=MAX_STREAMS){send(res,503,{error:'Too many phones are connected.'});return;}
    res.writeHead(200,{'Content-Type':'text/event-stream',...baseHeaders,'Cache-Control':'no-cache','Connection':'keep-alive'});
+   // TCP keepalive notices a phone that vanished from the network (Wi-Fi dropped, screen locked) sooner.
+   req.socket.setKeepAlive?.(true,15000);
    res.write('retry: 3000\n\ndata: '+JSON.stringify(summary(state.live))+'\n\n');
    const stream={res,key:session.key,generation};streams.add(stream);
    // The keepalive also ends the stream once its session has expired or been revoked.
    // It is sent as a named event so the page can tell a quiet stream from a dead one.
-   const heartbeat=setInterval(()=>{if(!streamValid(stream)){endStream(stream);return;}res.write('event: ping\ndata: 1\n\n');},25000);
+   const heartbeat=stream.heartbeat=setInterval(()=>{if(!streamValid(stream)){endStream(stream);return;}res.write('event: ping\ndata: 1\n\n');},25000);
    req.on('close',()=>{clearInterval(heartbeat);streams.delete(stream);});return;
   }
   send(res,404,{error:'Not found'});
@@ -552,7 +612,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   send(res,404,{error:'Not found'});
  }
  // Every stage screen gets the new stage state; one that stopped reading is closed and reconnects.
- function stageChanged(){
+ function stageScreensChanged(){
   if(!stageStreams.size)return;
   const message='data: '+JSON.stringify(stage())+'\n\n';
   for(const s of stageStreams){
@@ -560,8 +620,16 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    s.res.write(message);
   }
  }
+ // A new stage message also reaches the phones, so the message box on each phone shows what the stage shows.
+ function stageChanged(){
+  stageScreensChanged();
+  if(stageControl)phonesChanged(getState()?.live);
+ }
  function liveChanged(live){
-  stageChanged();
+  stageScreensChanged();
+  phonesChanged(live);
+ }
+ function phonesChanged(live){
   if(!streams.size)return;
   const message='data: '+JSON.stringify(summary(live))+'\n\n';
   for(const s of streams){
@@ -575,6 +643,6 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   handleAdmin,liveChanged,stageChanged,close,
   stageScreens:()=>stageStreams.size,
   // Settles when every command already queued has finished (used when Wordlight quits).
-  idle:()=>queue.catch(()=>{})
+  idle:()=>Promise.all([queue.catch(()=>{}),sessionSaves])
  };
 }

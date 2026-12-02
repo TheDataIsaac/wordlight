@@ -50,6 +50,7 @@
 
  <section id="panel-songs" class="card" role="tabpanel" aria-labelledby="tab-songs" hidden>
   <input id="songSearch" type="search" aria-label="Search songs" placeholder="Search songs" autocomplete="off" enterkeyhint="search" maxlength="100">
+  <div id="recentSongs" class="chips" aria-label="Songs opened recently"></div>
   <ol id="songResults" class="slides"></ol>
   <div id="songDetail" hidden>
    <div class="picker-top"><button id="songBack" class="link" type="button">‹ Songs</button><span id="songTitle" class="muted"></span></div>
@@ -79,11 +80,23 @@
  <div id="panel-more" role="tabpanel" aria-labelledby="tab-more" hidden>
   <section class="card" aria-labelledby="textTitle">
    <h2 id="textTitle">Text on screen</h2>
+   <div id="quickTexts" class="chips" aria-label="Saved texts"></div>
    <form id="textForm">
     <label for="textHeading">Heading</label><input id="textHeading" type="text" maxlength="400" autocomplete="off">
     <label for="textBody">Text</label><textarea id="textBody" rows="3" maxlength="5000"></textarea>
     <button class="primary wide" type="submit">Send to live</button>
    </form>
+  </section>
+  <section class="card" aria-labelledby="stageTitle">
+   <h2 id="stageTitle">Stage message</h2>
+   <p class="muted small">Shown on the stage screen only, not the projector.</p>
+   <form id="stageForm" class="stage-row">
+    <label for="stageMessageInput" class="sr-only">Stage message</label>
+    <input id="stageMessageInput" type="text" maxlength="200" placeholder="Message for the preacher or singers" autocomplete="off" enterkeyhint="send">
+    <button class="primary" type="submit">Send to stage</button>
+   </form>
+   <p id="stageMessageStatus" class="muted small" role="status">No message on stage.</p>
+   <div id="stageButtons" class="stage-buttons" hidden><button id="stageToggle" type="button" hidden>Hide</button><button id="stageClear" type="button" hidden>Clear</button></div>
   </section>
   <section class="card" aria-labelledby="settingsTitle">
    <h2 id="settingsTitle">Song settings</h2>

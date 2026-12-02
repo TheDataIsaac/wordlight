@@ -1,7 +1,8 @@
 // Phone remote content: everything the phone asks for runs here on the laptop. The phone sends a typed reference or a
 // song id; this file finds the text and builds the screen, so the phone only ever receives short summaries.
 // Bibles work as in the studio: an installed Bible first, then NKJV through the API.Bible key or bolls.life, then the
-// public online sources. A failed lookup is reported; another version is never used instead.
+// public online sources. A failed lookup is reported; another version is never used instead. Versions from the AO
+// catalogue ("ao:BSB") are read online from bible.helloao.org one chapter at a time, as in the studio.
 import {cleanDraft,snapshot,cleanTextSlide,getHighlights,nextHighlightColor} from './dist/core.mjs';
 import {songSlides,matchedSlide,songSlideId} from './dist/songs.mjs';
 import {applyBiblePassage,activeShow} from './dist/library.mjs';
@@ -11,6 +12,7 @@ import {TRANSLATIONS,adjacentVerse,adjacentByChapter} from './dist/scripture.mjs
 import {lookupYoruba} from './dist/yoruba.mjs';
 import {bollsPassage,bollsChapter} from './dist/bolls.mjs';
 import {readLimitedJSON} from './dist/readlimit.mjs';
+import {AO_KEY,aoChapter,lookupAO} from './dist/versions.mjs';
 
 const VERSION_NAMES={kjv:'King James Version',web:'World English Bible',asv:'American Standard Version',bbe:'Bible in Basic English',darby:'Darby Bible','oeb-us':'Open English Bible (US)',oycb:'Yoruba Contemporary Bible',nkjv:'New King James Version'};
 const ONLINE_TIMEOUT_MS=12000,CHAPTERS_KEPT=60;
@@ -59,25 +61,42 @@ export function createBibleLookup({bibles,apiBible,search=null,request=fetch}){
    const chapter=Number(nkjv[2]);
    return await nkjvKey()?apiBible.passage({bookId:nkjv[1],chapter,verse:null,endChapter:chapter,endVerse:null}):bollsChapter(nkjv[1],chapter);
   }
+  const ao=path.match(/^\/ao\/([A-Za-z0-9_-]{2,40})\/([A-Z0-9]{3})\/(\d+)$/);
+  if(ao){
+   const chapter=Number(ao[3]);
+   return {verses:aoChapter(await online('https://bible.helloao.org/api/'+ao[1]+'/'+ao[2]+'/'+chapter+'.simple.json'),ao[2],chapter)};
+  }
   const yoruba=path.match(/^\/yoruba\/([A-Z0-9]{3})\/(\d+)$/);
   return online(yoruba?'https://bible.helloao.org/api/yor_bib/'+yoruba[1]+'/'+yoruba[2]+'.simple.json':'https://bible-api.com'+path);
  }
  async function lookup(version,p){
   const range={bookId:p.book.id,chapter:p.chapter,verse:p.verse,endChapter:p.endChapter,endVerse:p.endVerse};
+  if(AO_KEY.test(version))return lookupAO(version,p.reference,get);
   if(await bibles.installed(version))return bibles.passage(version,range);
   if(version==='nkjv')return await nkjvKey()?apiBible.passage(range):bollsPassage(p);
   if(version==='oycb')return lookupYoruba(p.reference,get);
   return online('https://bible-api.com/'+encodeURIComponent(p.reference)+'?translation='+version+'&single_chapter_book_matching=indifferent');
  }
  return {
-  // Versions installed on the laptop come first: they need no internet and answer at once.
-  async versions(){
+  // Versions pinned in the studio come first, in their order, then the rest with those installed on the laptop first:
+  // they need no internet and answer at once. Each version is listed once.
+  async versions(pinned=[]){
    const installed=new Set((await bibles.list()).filter(b=>b.installed).map(b=>b.id)),nkjvReady=await nkjvKey();
-   const rows=TRANSLATIONS.map(id=>({id,name:VERSION_NAMES[id],installed:installed.has(id)||(id==='nkjv'&&nkjvReady)}));
-   return rows.sort((a,b)=>b.installed-a.installed);
+   const offline=id=>installed.has(id)||(id==='nkjv'&&nkjvReady);
+   const first=[],listed=new Set();
+   for(const p of Array.isArray(pinned)?pinned.slice(0,12):[]){
+    const key=typeof p?.key==='string'?p.key:'';
+    if(listed.has(key)||!(TRANSLATIONS.includes(key)||AO_KEY.test(key)))continue;
+    listed.add(key);
+    const label=typeof p.label==='string'&&p.label.trim()?p.label.trim().slice(0,20):key.replace(/^ao:/,'').toUpperCase();
+    const name=typeof p.name==='string'&&p.name.trim()?p.name.trim().slice(0,120):VERSION_NAMES[key]||label;
+    first.push({id:key,label,name,installed:TRANSLATIONS.includes(key)&&offline(key),pinned:true});
+   }
+   const rest=TRANSLATIONS.filter(id=>!listed.has(id)).map(id=>({id,label:id.toUpperCase(),name:VERSION_NAMES[id],installed:offline(id),pinned:false}));
+   return [...first,...rest.sort((a,b)=>b.installed-a.installed)];
   },
   async passage(version,p){
-   if(!TRANSLATIONS.includes(version))throw fail(400,'Choose a Bible version.');
+   if(!TRANSLATIONS.includes(version)&&!AO_KEY.test(version))throw fail(400,'Choose a Bible version.');
    const data=await lookup(version,p);
    if(!Array.isArray(data?.verses)||!data.verses.length)throw fail(404,'No passage found.');
    return {...data,reference:p.reference,text:data.verses.map(v=>v.text).join('\n')};
@@ -90,15 +109,17 @@ export function createBibleLookup({bibles,apiBible,search=null,request=fetch}){
   // The verse before or after a point, or null at either end of the Bible.
   async adjacent(version,point,delta){
    const range={translation:version,start:point,end:point};
+   if(AO_KEY.test(version))return adjacentByChapter(range,delta,get,'/ao/'+version.slice(3));
    if(await bibles.installed(version))return adjacentByChapter(range,delta,get,'/local/'+version);
    return adjacentVerse(range,delta,get);
   }
  };
 }
-// The version key of a slide on screen, when the phone can look up its neighbours.
+// The version key of a slide on screen, when the phone can look up its neighbours. AO ids keep their capitals
+// ("ao:BSB"): the online source needs them as written.
 export function slideVersion(live,slide){
- const key=live?.bibleVersion||String(slide?.translation||'').toLowerCase();
- return TRANSLATIONS.includes(key)?key:'';
+ const raw=live?.bibleVersion||String(slide?.translation||''),key=AO_KEY.test(raw)?raw:raw.toLowerCase();
+ return TRANSLATIONS.includes(key)||AO_KEY.test(key)?key:'';
 }
 
 // ---- Building screens. New content keeps the look of what is on screen now, so it matches the service. ----

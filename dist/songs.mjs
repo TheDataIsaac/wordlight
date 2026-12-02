@@ -127,13 +127,59 @@ export function songCredit(song){return [song.meta.copyright,song.meta.ccli?'CCL
 // Settings shared by the studio and the phone, kept by the companion. Song display settings change how songs look on
 // screen and never touch the stored words, so changing one back restores the song exactly.
 export const LINES_PER_SLIDE=[0,1,2,3,4,5,6,8];
-export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2};
+// Ready-made notices for the screen (welcome, offering, a car blocking the exit). The operator can change or clear them.
+export const DEFAULT_QUICK_TEXTS=[
+ {id:'welcome',label:'Welcome',heading:'Welcome to church',body:'We are glad you are worshipping with us today.'},
+ {id:'phones',label:'Silence phones',heading:'',body:'Please place your phone on silent during the service.'},
+ {id:'offering',label:'Offering',heading:'Tithes & Offering',body:'Give cheerfully as the Lord has blessed you.'},
+ {id:'parking',label:'Car alert',heading:'Parking notice',body:'Will the owner of the vehicle blocking the exit please move it.'}
+];
+const copyQuickTexts=list=>list.map(item=>({...item}));
+export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2,
+ projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[]};
 // One Bible setting lives here too: a second version shown under each looked-up verse (for example Yoruba under NKJV).
 export const SECOND_VERSIONS=['kjv','web','asv','bbe','darby','oeb-us','oycb','nkjv'];
 export function cleanSettings(v){
  const s=v&&typeof v==='object'?v:{},flag=(key)=>typeof s[key]==='boolean'?s[key]:DEFAULT_SETTINGS[key],lines=Number(s.linesPerSlide);
  return {linesPerSlide:LINES_PER_SLIDE.includes(lines)?lines:0,hideRepeatMarks:flag('hideRepeatMarks'),allCaps:flag('allCaps'),songFooter:flag('songFooter'),
-  resultClick:s.resultClick==='send'?'send':'preview',phoneTap:s.phoneTap==='send'?'send':'select',checkFirst:flag('checkFirst'),searchFreeShow:flag('searchFreeShow'),searchReserve:flag('searchReserve'),secondVersion:SECOND_VERSIONS.includes(s.secondVersion)?s.secondVersion:'',fadeSlides:flag('fadeSlides'),stageNextLines:[0,1,2].includes(Number(s.stageNextLines))?Number(s.stageNextLines):2};
+  resultClick:s.resultClick==='send'?'send':'preview',phoneTap:s.phoneTap==='send'?'send':'select',checkFirst:flag('checkFirst'),searchFreeShow:flag('searchFreeShow'),searchReserve:flag('searchReserve'),secondVersion:SECOND_VERSIONS.includes(s.secondVersion)?s.secondVersion:'',fadeSlides:flag('fadeSlides'),stageNextLines:[0,1,2].includes(Number(s.stageNextLines))?Number(s.stageNextLines):2,
+  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions)};
+}
+const trimmed=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+// The screen the projector window opens on, by its display id. Anything unexpected means "let Wordlight choose".
+function cleanProjectorDisplay(v){
+ // Too long is refused, not cut: a shortened id would name a different screen.
+ const id=typeof v==='string'?v.trim():'';
+ return /^[A-Za-z0-9_.\-]{0,64}$/.test(id)?id:'';
+}
+// Up to 12 notices. One needs a button label and some words to show; a missing or repeated id gets a new one.
+// An empty list stays empty, so the operator can clear the starter notices.
+function cleanQuickTexts(list){
+ const out=[],ids=new Set();
+ for(const item of list){
+  if(out.length>=12)break;
+  if(!item||typeof item!=='object')continue;
+  const label=trimmed(item.label,40),heading=trimmed(item.heading,120),body=trimmed(item.body,500);
+  if(!label||!(heading||body))continue;
+  let id=trimmed(item.id,32).replace(/[^A-Za-z0-9_-]/g,'');
+  for(let n=out.length+1;!id||ids.has(id);n++)id='quick-'+n;
+  ids.add(id);out.push({id,label,heading,body});
+ }
+ return out;
+}
+// Bible versions pinned for quick switching in the studio and on the phone. key is a built-in id ("kjv") or an
+// installed one ("ao:BSB"); anything else is dropped, and each version is pinned once.
+function cleanPinnedVersions(list){
+ if(!Array.isArray(list))return [];
+ const out=[],keys=new Set();
+ for(const item of list){
+  if(out.length>=12)break;
+  const key=typeof item?.key==='string'?item.key:'';
+  if(!(/^ao:[A-Za-z0-9_-]{2,40}$/.test(key)||/^[a-z-]{2,10}$/.test(key))||keys.has(key))continue;
+  keys.add(key);
+  out.push({key,label:trimmed(item.label,20)||key.replace(/^ao:/,'').toUpperCase().slice(0,20),name:trimmed(item.name,120),credit:trimmed(item.credit,400)});
+ }
+ return out;
 }
 let current=cleanSettings();
 export const settings=()=>current;

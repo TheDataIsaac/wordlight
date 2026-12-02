@@ -19,6 +19,15 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:'DM Sans',
 .stage-now{flex:1;min-height:0;display:flex;flex-direction:column;gap:1vh}
 .stage-now-box{flex:1;min-height:0;overflow:hidden}
 .stage-now-text{font-weight:600;line-height:1.22;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Highlighted words, marked the way the studio chose. Each mark keeps the line height and adds no width beyond a
+   hair of padding, so fitNow() still sizes the words to fit. */
+#nowText mark{background:transparent;color:inherit;padding:0;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+#nowText mark[data-emphasis=highlight]{background:var(--word-color);color:var(--mark-ink);border-radius:.08em;padding:0 .06em}
+#nowText mark[data-emphasis=underline]{text-decoration:underline;text-decoration-color:var(--word-color);text-decoration-thickness:.09em;text-underline-offset:.14em;text-decoration-skip-ink:none}
+#nowText mark[data-emphasis=text]{color:var(--word-color)}
+/* A dark colour chosen for a light theme would vanish as text on black, so the stage highlights the word instead. */
+#nowText mark[data-emphasis=text][data-ink=light]{background:var(--word-color);color:var(--mark-ink);border-radius:.08em;padding:0 .06em}
+#nowText mark[data-emphasis=outline]{outline:.05em solid var(--word-color);outline-offset:.03em;border-radius:.05em}
 .stage-second{margin-top:.45em;padding-top:.35em;border-top:2px solid #333;font-size:.78em;font-weight:500;color:#bdbdbd}
 .stage-next{flex:0 0 auto;border-top:3px solid #2b2b2b;padding-top:1.2vh}
 .stage-next-text{margin-top:.6vh;font-size:clamp(18px,4.4vh,56px);line-height:1.25;color:#a8a8a8;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
