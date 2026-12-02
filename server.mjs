@@ -18,10 +18,12 @@ import {createListener} from './listen.mjs';
 import {readNotices,addNotice,dismissNotice} from './notices.mjs';
 import {readEasyWorship} from './easyworship.mjs';
 import {createRemote} from './remote-server.mjs';
-import {createBibleLookup,wordsOnLive} from './remote-content.mjs';
+import {createBibleLookup,wordsOnLive,slideVersion} from './remote-content.mjs';
 import {createProjector} from './projector.mjs';
 import {stageState,cleanStageMessage} from './dist/stage.mjs';
 import {createUpdater} from './updates.mjs';
+import {createObsWs} from './obs-ws.mjs';
+import {buildDiagnostics,listBackups,readBackupForRestore} from './diagnostics.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const port=Number(process.env.WORDLIGHT_PORT)||18765;
 const dataDir=process.env.WORDLIGHT_DATA_DIR||path.join(root,'.wordlight-data');
@@ -87,17 +89,19 @@ if(!bridge){bridge={code:newCode()};await saveBridge(bridge).catch(()=>{});}
 const sameCode=value=>{const a=Buffer.from(String(value||'')),b=Buffer.from(bridge.code);return a.length===b.length&&timingSafeEqual(a,b);};
 // Output pages that currently hold the live event stream open, by view. This counts connections to the
 // companion only; it cannot tell whether OBS or a TV is actually showing them.
-const viewers={output:0,lower:0,graphics:0,studio:0,projector:0};
+const viewers={output:0,lower:0,graphics:0,studio:0,projector:0,window:0};
 const clients=new Set();
 let writes=Promise.resolve();
 // Before replacing session.json, keep a copy at most every 10 minutes in backups/. Kept: the newest 20, and the newest
 // of each of the last 14 days, so a show deleted on Sunday and missed until Wednesday can still be found.
+// force skips the 10-minute wait: a restore always keeps the shows it is about to replace.
 let lastBackup=0;
-async function backup(){
- if(Date.now()-lastBackup<600000)return;
+async function backup(force=false){
+ if(!force&&Date.now()-lastBackup<600000)return;
  const dir=path.join(dataDir,'backups');await mkdir(dir,{recursive:true});
- // No session.json yet (first save): nothing to keep, and the next save tries again.
- try{await copyFile(path.join(dataDir,'session.json'),path.join(dir,'session-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json'));}catch{return;}
+ // No session.json yet (first save): nothing to keep, and the next save tries again. On a forced safety backup
+ // before restore, surface real disk/permission errors so the restore stops instead of overwriting without a backup.
+ try{await copyFile(path.join(dataDir,'session.json'),path.join(dir,'session-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json'));}catch(err){if(force&&err.code!=='ENOENT')throw err;return;}
  lastBackup=Date.now();
  const names=(await readdir(dir)).filter(f=>/^session-.*\.json$/.test(f)).sort(),keep=new Set(names.slice(-20)),days=new Set();
  for(const name of [...names].reverse()){const day=name.slice(8,18);if(days.size<14&&!days.has(day)){days.add(day);keep.add(name);}}
@@ -163,7 +167,7 @@ function changeSettings(change){
   const next=cleanSettings({...settings(),...(change&&typeof change==='object'?change:{})});
   await mkdir(dataDir,{recursive:true});await writeAtomic(settingsFile,JSON.stringify(next));
   applySettings(next);
-  const message='data: '+JSON.stringify({settings:next})+'\n\n';for(const client of clients)client.write(message);
+  const message='data: '+JSON.stringify({settings:next})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
   // The stage display follows one setting (how much of the next slide it shows).
   broadcastStage();remote.stageChanged();
   return next;
@@ -549,7 +553,7 @@ const bibleSearch=createBibleSearch({root:path.join(dataDir,'bibles'),listInstal
 const listenClients=new Set();
 const listener=createListener({dataDir,search:bibleSearch,notify:state=>{
  const message='data: '+JSON.stringify(state)+'\n\n';
- for(const client of listenClients){if(client.writableLength>1e6){client.destroy();continue;}client.write(message);}
+ for(const client of listenClients)sendEvent(client,message,1e6);
 }});
 // Installed Bibles: list, install from the official archive, remove, and offline lookups. Local studio only.
 async function handleBibles(req,res,url,trusted=false){
@@ -645,19 +649,129 @@ async function handleBridge(req,res,url){
  }
  json(res,404,{error:'Not found'},cors);
 }
+// The phone remote's status, read through its own loopback settings route (remote-server.mjs only offers it there).
+// Only the counts and the error reach the diagnostics report.
+function remoteStatus(){
+ return new Promise(resolve=>{
+  let code=0;
+  const res={writeHead(status){code=status;},end(text){try{resolve(code===200?JSON.parse(text):null);}catch{resolve(null);}}};
+  remote.handleAdmin({method:'GET',headers:{}},res,new URL('http://127.0.0.1/api/remote/status')).catch(()=>resolve(null));
+ });
+}
+// Diagnostics, backups and OBS scene sync, for the local studio only. These paths are not in BRIDGE_ROUTES and the
+// phone remote runs on its own port, so neither a web studio nor a phone can reach them.
+async function handleLocalAdmin(req,res,url){
+ const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This is only available in the local studio.'});return;}
+ try{
+  if(req.method==='GET'){
+   if(url.pathname==='/api/diagnostics'){
+    json(res,200,await buildDiagnostics({version:APP_VERSION,build:APP_BUILD,preview:APP_PREVIEW,dataDir,port,viewers:{...viewers},
+     stageScreens:stageClients.size+remote.stageScreens(),remoteStatus:await remoteStatus(),obsStatus:obsWs.status(),
+     // Only the Bibles installed here count; the list also names the ones that could be installed.
+     bibles:await bibleLibrary.list().then(list=>list.filter(b=>b.installed)).catch(()=>[]),
+     songCount:await songbook().then(m=>m.size).catch(()=>0),listenState:listener.state(),updateStatus:await updater.status().catch(()=>null),
+     live:state.live,library:state.library,uptimeSeconds:Math.round(process.uptime())}));
+    return;
+   }
+   if(url.pathname==='/api/backups'){json(res,200,{backups:await listBackups(dataDir)});return;}
+   if(url.pathname==='/api/obs/status'){json(res,200,obsWs.status());return;}
+   json(res,404,{error:'Not found'});return;
+  }
+  if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
+  const limits={'/api/backups/restore':1000,'/api/obs/config':4000,'/api/obs/test':4000,'/api/obs/scene':1000},limit=limits[url.pathname];
+  if(!limit){json(res,404,{error:'Not found'});return;}
+  if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
+  let body;try{body=await readJSON(req,limit);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
+  if(url.pathname==='/api/obs/config'){json(res,200,await obsWs.configure(body&&typeof body==='object'?body:{}));return;}
+  if(url.pathname==='/api/obs/test'){json(res,200,await obsWs.test(body&&typeof body==='object'?body:{}));return;}
+  if(url.pathname==='/api/obs/scene'){json(res,200,await obsWs.switchScene(body?.scene));return;}
+  // Restore a backup of the shows. The backup is checked first; then, in the session queue, the shows now in use are
+  // copied to backups/ (so the restore can be undone), and the backup's shows are saved as the newest library.
+  const restored=await readBackupForRestore(dataDir,body?.name);
+  const answer=await inStateQueue(async()=>{
+   try{await (writes=writes.catch(()=>{}).then(()=>backup(true)));}
+   catch{throw Object.assign(new Error('A copy of your current shows could not be kept, so nothing was restored.'),{status:500});}
+   // Newer than any save a studio tab has seen, so an open tab reloads instead of saving over the restore.
+   const nextLibrary={...restored.library,savedAt:Math.max(Date.now(),Number(state.library?.savedAt||0)+1)};
+   const previous=state,previousWrite=lastWriteId;
+   state={...state,library:nextLibrary,draft:activeShow(nextLibrary).draft};lastWriteId='';
+   try{await persist();}catch{state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('The backup could not be saved as your shows. Nothing changed.'),{status:500});}
+   const message='data: '+JSON.stringify({libraryRestored:true,savedAt:nextLibrary.savedAt})+'\n\n';
+   for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
+   return {ok:true,name:restored.name,showCount:restored.showCount,activeTitle:restored.activeTitle,savedAt:nextLibrary.savedAt};
+  });
+  json(res,200,answer);
+ }catch(err){if(!res.headersSent)json(res,err.status>=400&&err.status<600?err.status:500,{error:err.message||'That did not work.'});}
+}
 const BRIDGE_ROUTES=[['GET',/^\/api\/songs(\/categories|\/item)?$/],['POST',/^\/api\/songs\/library(\/used)?$/],['GET',/^\/api\/bibles(\/passage|\/search)?$/],['GET',/^\/api\/bible\/(status|nkjv)$/],['GET',/^\/api\/assets(\/[a-f0-9]{16})?$/],['POST',/^\/api\/assets$/]];
 // A page that stopped reading its live stream (a frozen OBS, a sleeping computer) would make every screen pile up in
 // memory here. Past 16 MB unread, its stream is closed; the browser reconnects and gets the latest screen.
-function broadcast(){const message='data: '+JSON.stringify({live:state.live})+'\n\n';for(const client of clients){if(client.writableLength>16e6){client.destroy();continue;}client.write(message);}remote.liveChanged(state.live);broadcastStage();}
+const STUDIO_UNREAD_BYTES=16e6;
+function broadcast(){const message='data: '+JSON.stringify({live:state.live})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);remote.liveChanged(state.live);obsWs.liveChanged(state.live);broadcastStage();refreshStageNextVerse(state.live);}
+// OBS scene sync status for open studios (connected, current scene, last error). Never includes the password.
+function broadcastObsStatus(status){const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
+// One message to one open stream. A stream that has already ended is skipped, and one with more than limit bytes still
+// unread is closed so its page reconnects and gets the latest state.
+function sendEvent(client,message,limit){
+ if(client.writableEnded||client.destroyed)return;
+ if(client.writableLength>limit){client.destroy();return;}
+ client.write(message);
+}
+// The heartbeat is a named event rather than a comment, so a page can see that a quiet stream is still alive and
+// reconnect when the pings stop.
+const heartbeat=(res,limit)=>setInterval(()=>sendEvent(res,'event: ping\ndata: 1\n\n',limit),15000);
 // Stage display: the live screen plus the operator's message, for screens facing the singers or the preacher. The message
 // is kept in memory only: it is for this moment of the service, not for saving.
 let stageMessage=null;const stageClients=new Set();
-const stageNow=()=>stageState(state.live,stageMessage,{nextLines:settings().stageNextLines});
+// The verse after a single verse on screen, so the preacher sees what comes next even when the deck ends there.
+// It belongs to one screen (updated) and is only shown while that screen is still live.
+let stageNextVerse={updated:0,value:null};
+const stageNow=()=>stageState(state.live,stageMessage,{nextLines:settings().stageNextLines,nextVerse:stageNextVerse.updated===Number(state.live?.updated||0)?stageNextVerse.value:null});
 function broadcastStage(){
  const message='data: '+JSON.stringify(stageNow())+'\n\n';
- for(const client of stageClients){if(client.writableLength>1e6){client.destroy();continue;}client.write(message);}
+ for(const client of stageClients)sendEvent(client,message,1e6);
 }
-const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
+// Sets or hides the stage message, the same way for the studio and the phone. Callers then tell the stage screens.
+function applyStageMessage(body){
+ if(body?.message===undefined&&typeof body?.hidden==='boolean'){if(stageMessage)stageMessage={...stageMessage,hidden:body.hidden,at:body.hidden?stageMessage.at:Date.now()};}
+ else{const text=cleanStageMessage(body?.message);stageMessage=text?{text,at:Date.now(),hidden:false}:null;}
+}
+// Next verses already looked up, so stepping back and forth reads the Bible files once. The oldest is dropped past 20.
+const nextVerseCache=new Map();
+async function nextVerseFor(version,point,secondVersion){
+ const key=version+':'+point.bookId+':'+point.chapter+':'+point.verse+':'+secondVersion;
+ if(nextVerseCache.has(key))return nextVerseCache.get(key);
+ const next=await bibleLookup.adjacent(version,point,1);
+ let value=null;
+ if(next?.text){
+  let second='';
+  // The second version comes only from an installed Bible too; if it lacks the verse, the stage shows the first alone.
+  const verse=next.verses?.[0];
+  if(secondVersion&&verse?.book_id){
+   try{second=(await bibleLibrary.passage(secondVersion,{bookId:verse.book_id,chapter:verse.chapter,verse:verse.verse})).verses[0]?.text||'';}catch{}
+  }
+  value={reference:next.reference,text:next.text,second};
+ }
+ nextVerseCache.set(key,value);
+ while(nextVerseCache.size>20)nextVerseCache.delete(nextVerseCache.keys().next().value);
+ return value;
+}
+// Looks up the next verse when the screen holds the last slide of the deck and it is a verse. Only Bibles installed
+// on this computer are read, so the stage never waits on the internet. It never holds up the live screen.
+async function refreshStageNextVerse(live){
+ try{
+  if(!live||!Array.isArray(live.slides)||live.index!==live.slides.length-1)return;
+  const slide=live.slides[live.index];if(!slide?.versePoint)return;
+  const version=slideVersion(live,slide);if(!version||!await bibleLibrary.installed(version))return;
+  const secondId=String(slide.second?.translation||'').toLowerCase(),secondVersion=secondId&&await bibleLibrary.installed(secondId)?secondId:'';
+  const next=await nextVerseFor(version,slide.versePoint,secondVersion);
+  // The screen may have moved on while the files were read.
+  if(!next||Number(state.live?.updated||0)!==Number(live.updated||0))return;
+  stageNextVerse={updated:Number(live.updated||0),value:{label:[next.reference,slide.translation].filter(Boolean).join(' · '),text:next.text,second:next.second}};
+  broadcastStage();remote.stageChanged();
+ }catch{}
+}
+const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip'};
 async function handle(req,res){
  const hosts=new Set(['127.0.0.1:'+port,'localhost:'+port]);if(!hosts.has(req.headers.host)){json(res,403,{error:'Use the local Wordlight address.'});return;}
@@ -676,16 +790,24 @@ async function handle(req,res){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'Only the local studio can quit Wordlight.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   json(res,200,{ok:true});
-  server.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,songQueue]);setTimeout(()=>process.exit(0),100);return;
+  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,songQueue,settingsQueue]);setTimeout(()=>process.exit(0),100);return;
  }
+ if(url.pathname==='/api/diagnostics'||url.pathname==='/api/backups'||url.pathname.startsWith('/api/backups/')||url.pathname.startsWith('/api/obs/')){await handleLocalAdmin(req,res,url);return;}
  if(url.pathname.startsWith('/api/projector/')){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'Only the local studio can change the projector.'});return;}
+  // The connected screens and the one chosen in Settings, for the display picker. Reading them changes nothing.
+  if(url.pathname==='/api/projector/screens'){
+   if(req.method!=='GET'){json(res,405,{error:'Method not allowed.'});return;}
+   try{json(res,200,{screens:await projector.listScreens(),preferred:settings().projectorDisplay||''});}
+   catch(err){json(res,err.status||500,{error:err.status?err.message:'The screens could not be listed.'});}
+   return;
+  }
   if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   try{
-   if(url.pathname==='/api/projector/open'){json(res,200,viewers.projector?{ok:true,already:true}:await projector.open());return;}
+   if(url.pathname==='/api/projector/open'){json(res,200,viewers.projector?{ok:true,already:true}:await projector.open(settings().projectorDisplay||''));return;}
    if(url.pathname==='/api/projector/close'){json(res,200,await projector.close());return;}
-   if(url.pathname==='/api/projector/reload'){const message='data: '+JSON.stringify({reload:'projector'})+'\n\n';for(const client of clients)client.write(message);json(res,200,{ok:true,windows:viewers.projector});return;}
+   if(url.pathname==='/api/projector/reload'){const message='data: '+JSON.stringify({reload:'projector'})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);json(res,200,{ok:true,windows:viewers.projector});return;}
    json(res,404,{error:'Not found'});return;
   }catch(err){json(res,err.status||500,{error:err.status?err.message:'The projector could not be changed.'});return;}
  }
@@ -695,14 +817,14 @@ async function handle(req,res){
  if(req.method==='GET'&&url.pathname==='/api/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   // "retry" makes a page that lost the stream try again after half a second, not the browser's usual three.
-  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,...(saveProblem?{saveProblem:true}:{})})+'\n\n');clients.add(res);
-  const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector');viewers[view]++;if(isProjector)viewers.projector++;
-  const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),15000);req.on('close',()=>{clearInterval(heartbeat);clients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;});return;
+  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,obs:obsWs.status(),...(saveProblem?{saveProblem:true}:{})})+'\n\n');clients.add(res);
+  const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector'),isWindow=view==='output'&&!isProjector&&url.searchParams.has('window');viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
+  const ping=heartbeat(res,STUDIO_UNREAD_BYTES);req.on('close',()=>{clearInterval(ping);clients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;if(isWindow)viewers.window--;});return;
  }
  if(req.method==='GET'&&url.pathname==='/stage/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   res.write('retry: 1000\ndata: '+JSON.stringify(stageNow())+'\n\n');stageClients.add(res);
-  const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),15000);req.on('close',()=>{clearInterval(heartbeat);stageClients.delete(res);});return;
+  const ping=heartbeat(res,1e6);req.on('close',()=>{clearInterval(ping);stageClients.delete(res);});return;
  }
  // The stage message: read it and the number of stage screens, or set it (an empty text clears it). {hidden:true} takes
  // it off the stage screens but keeps it, and {hidden:false} shows it again. Local studio only.
@@ -711,9 +833,7 @@ async function handle(req,res){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   let body;try{body=await readJSON(req,2000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
-  if(body?.message===undefined&&typeof body?.hidden==='boolean'){if(stageMessage)stageMessage={...stageMessage,hidden:body.hidden,at:body.hidden?stageMessage.at:Date.now()};}
-  else{const text=cleanStageMessage(body?.message);stageMessage=text?{text,at:Date.now(),hidden:false}:null;}
-  broadcastStage();remote.stageChanged();
+  applyStageMessage(body);broadcastStage();remote.stageChanged();
   json(res,200,{message:stageMessage,screens:stageClients.size+remote.stageScreens()});return;
  }
  // Updates (local studio only): status, check now, download, restart into the update, go back to the previous version.
@@ -737,7 +857,7 @@ async function handle(req,res){
  if(url.pathname==='/api/listen/events'&&req.method==='GET'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   res.write('retry: 2000\ndata: '+JSON.stringify(listener.state())+'\n\n');listenClients.add(res);
-  const heartbeat=setInterval(()=>res.write(': keepalive\n\n'),15000);req.on('close',()=>{clearInterval(heartbeat);listenClients.delete(res);});return;
+  const ping=heartbeat(res,1e6);req.on('close',()=>{clearInterval(ping);listenClients.delete(res);});return;
  }
  if(url.pathname.startsWith('/api/listen/')&&req.method==='POST'){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
@@ -798,12 +918,13 @@ async function handle(req,res){
     // A screen change goes out first: a locked or full disk must never stop the projector. Shows are saved first,
     // because a library that could not be written must not be reported as saved.
     if(update.live&&!update.library&&!update.draft){broadcast();answer={ok:true,saveFailed:!await keepScreen()};return;}
-    try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw new Error('Your session could not be saved to disk.');}
+    // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
+    try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
     if(nextLive!==previous.live)broadcast();
    });
    if(answer.stale){json(res,409,{error:'Another tab saved newer changes.',stale:true,savedAt:Number(state.library?.savedAt||0),writeId:lastWriteId});return;}
    json(res,200,answer);return;
-  }catch(err){json(res,400,{error:err.message||'Invalid session.'});return;}
+  }catch(err){json(res,err.status||400,{error:err.message||'Invalid session.'});return;}
  }
  if(req.method!=='GET'&&req.method!=='HEAD'){json(res,405,{error:'Method not allowed.'});return;}
  const filename=allowed.get(url.pathname);if(!filename){json(res,404,{error:'Not found'});return;}
@@ -818,7 +939,7 @@ function commitLive(change){return inStateQueue(async()=>{const live=change(stat
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;
-function announceSave(problem){if(problem===saveProblem)return;saveProblem=problem;const message='data: '+JSON.stringify({saveProblem:problem})+'\n\n';for(const client of clients)client.write(message);}
+function announceSave(problem){if(problem===saveProblem)return;saveProblem=problem;const message='data: '+JSON.stringify({saveProblem:problem})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 let saving=null,saveAgain=false;
 function saveNewest(){
  if(saving){saveAgain=true;return saving;}
@@ -834,7 +955,12 @@ function saveNewest(){
 const keepScreen=()=>{const saved=saveNewest();return saveProblem?true:Promise.race([saved,new Promise(resolve=>setTimeout(resolve,SAVE_WAIT_MS,true))]);};
 const projector=createProjector({url:'http://127.0.0.1:'+port+'/?view=output&projector=1',dataDir});
 const updater=createUpdater({root,dataDir,version:APP_VERSION,build:APP_BUILD,port});
-const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:createBibleLookup({bibles:bibleLibrary,apiBible,search:bibleSearch}),stage:()=>stageNow(),findSongs,readSong,settings:{get:settings,change:changeSettings}});
+const bibleLookup=createBibleLookup({bibles:bibleLibrary,apiBible,search:bibleSearch});
+// The phone can set the stage message too. remote-server.mjs tells its own stage screens and phones after set().
+const stageControl={get:()=>stageMessage,set(body){applyStageMessage(body);broadcastStage();return {message:stageMessage,screens:stageClients.size+remote.stageScreens()};}};
+const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,findSongs,readSong,settings:{get:settings,change:changeSettings}});
+// OBS scene sync over OBS WebSocket: off until turned on in Settings. It never holds up or stops the companion.
+const obsWs=createObsWs({dataDir,onStatusChange:broadcastObsStatus});
 // Any unexpected failure answers this request with an error instead of stopping the companion.
 const server=http.createServer((req,res)=>{handle(req,res).catch(err=>{console.error(err?.message||err);if(!res.headersSent)json(res,500,{error:'The companion hit an error. Try again.'});else res.end();});});
 server.on('error',err=>{if(err.code==='EADDRINUSE')console.error('Wordlight is already running, or port '+port+' is in use. Open http://127.0.0.1:'+port);else console.error(err.message);process.exitCode=1;});
@@ -852,10 +978,23 @@ server.listen(port,'127.0.0.1',()=>{
  // The phone remote starts only after the companion itself is running, and only if it was turned on. If it cannot
  // start, the studio and OBS outputs keep running.
  remote.start().catch(err=>console.error('The phone remote could not start: '+(err?.message||err)));
+ try{obsWs.start().catch(err=>console.error('OBS scene sync could not start: '+(err?.message||err)));}catch(err){console.error('OBS scene sync could not start: '+(err?.message||err));}
+ // A verse left on screen at the last close gets its next-verse preview back.
+ refreshStageNextVerse(state.live);
  updater.schedule();
  if(process.argv.includes('--open')){
   if(process.platform==='win32')spawn('explorer.exe',[url],{stdio:'ignore',windowsHide:true}).unref();
   else spawn(process.platform==='darwin'?'open':'xdg-open',[url],{stdio:'ignore'}).unref();
  }
 });
-process.on('SIGINT',()=>{for(const res of clients)res.end();server.close(()=>process.exit(0));});
+// Ctrl+C: every open stream is ended (server.close() would otherwise wait for them), listening stops, and the phone
+// remote closes before the companion does.
+process.on('SIGINT',async()=>{
+ server.close(()=>process.exit(0));
+ for(const set of [clients,stageClients,listenClients])for(const res of set)res.end();
+ listener.stop();
+ obsWs.close();
+ await remote.close().catch(()=>{});
+ server.closeAllConnections?.();
+ setTimeout(()=>process.exit(0),2000).unref();
+});

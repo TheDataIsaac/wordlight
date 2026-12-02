@@ -15,7 +15,7 @@ import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captur
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
-import {AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned} from './versions.mjs';
+import {AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
 import {openPhoneRemote} from './remote-setup.mjs';
 import {songFromImportedFile,decodeSongFile} from './song-import.mjs';
 import {openStageDisplay} from './stage-setup.mjs';
@@ -23,6 +23,8 @@ import {setupListening,openListening,paintBar as paintListenBar} from './listen-
 import {loadNotices,paintNotices} from './notices-bar.mjs';
 import {setupGettingStarted,paintGettingStarted,reopenGettingStarted} from './getting-started.mjs';
 import {showUpdates,refreshUpdates} from './update-setup.mjs';
+import {mountSettingsExtras,updateObsStatus,getObsStatus,sceneButtons,switchObsScene} from './settings-extras.mjs';
+import {setupPalette,openPalette,togglePalette} from './palette.mjs';
 import {FONTS,THEMES,DEFAULT,cleanDraft,deckFor,snapshot,validLive,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -65,7 +67,7 @@ const autoName=name=>/^(Scene|Item) \d+$/.test(name);
 let liveView='full';try{const saved=localStorage.getItem('wordlight-live-view');if(saved==='lower'||saved==='graphics')liveView=saved;}catch{}
 let tab='passage',isLocal=false,localReachable=false,saveTimer,toastTimer,dictionary=[],lookupId=0,wordLookupId=0;
 // view=output is the full-screen output, view=lower the transparent lower third. Both follow the same live state.
-const outputView=new URLSearchParams(location.search).get('view'),isLower=outputView==='lower',isGraphics=outputView==='graphics',isOutput=outputView==='output'||isLower||isGraphics,isProjector=outputView==='output'&&new URLSearchParams(location.search).has('projector'),isObsOutput=isOutput&&(new URLSearchParams(location.search).has('obs')||isLower||isGraphics);
+const outputView=new URLSearchParams(location.search).get('view'),isLower=outputView==='lower',isGraphics=outputView==='graphics',isOutput=outputView==='output'||isLower||isGraphics,isProjector=outputView==='output'&&new URLSearchParams(location.search).has('projector'),isObsOutput=isOutput&&(new URLSearchParams(location.search).has('obs')||isLower||isGraphics),isWindow=outputView==='output'&&!isProjector&&!isObsOutput&&new URLSearchParams(location.search).has('window'),isTransparent=outputView==='output'&&new URLSearchParams(location.search).has('transparent');
 let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onmessage=ev=>receive(ev.data);}catch{}
 // A message shows long enough to read (longer for longer text). {sticky:true} keeps it until closed, for problems the
 // operator must act on; {action:{label,run}} adds a button.
@@ -202,9 +204,9 @@ function renderStudio(){
  document.title=APP_NAME+(appInfo?.preview?' (preview)':'');
  $('#app').innerHTML='<header class="topbar"><a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span>CHURCH MEDIA'+(appInfo?.preview?' · PREVIEW':'')+'</span></a><div class="top-divider"></div><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" maxlength="100"><div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Export show file','export','download')+button('Present','present','screen','primary')+'<button class="button" data-action="refresh-presentation" title="Fetch fresh app files and reload the audience window. Saved shows stay intact. The screen may briefly flash.">Reload projector</button>'+'</div></header>'+
  '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div><div class="show-switch-bar"><label for="showSwitcher">CURRENT SHOW</label><select id="showSwitcher" aria-label="Current show">'+library.shows.map(s=>'<option value="'+e(s.id)+'" '+(s.id===library.activeShowId?'selected':'')+'>'+e(s.draft.title)+'</option>').join('')+'</select><span>'+library.shows.length+' saved show'+(library.shows.length===1?'':'s')+'</span></div><div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
- '<main class="main"><div class="main-heading">'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+(isLocal?button('Listen','listen-open')+button('Stage','stage-open')+button('Phone remote','phone-remote')+button('Settings','settings-open'):'')+'</div><div class="stage-pair"><section class="stage-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 &nbsp; / &nbsp; 1920 × 1080</span></div><div id="verseNav"></div><div id="preview" class="stage-frame" aria-label="Slide preview"></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">This copy shows:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full screen</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower third</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower third settings</button></div><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section></div><div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','gold')+'</div></div><div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div><div class="deck-heading"><h2>Slides in this item</h2><span id="deckCount"></span></div><div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize slides','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate slide</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete slide</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo deletion</button><span class="deck-hint">Click to preview. Double-click to send to screen.</span></div><div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
- renderPanel();renderPreview();renderSceneBar();renderDeck();renderLive();paintListenBar();paintNotices();paintGettingStarted();
+ '<main class="main"><div class="main-heading">'+'<button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button>'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+(isLocal?button('Listen','listen-open')+button('Stage','stage-open')+button('Phone remote','phone-remote')+button('Settings','settings-open'):'')+'</div><div class="stage-pair"><section class="stage-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 &nbsp; / &nbsp; 1920 × 1080</span></div><div id="verseNav"></div><div id="preview" class="stage-frame" aria-label="Slide preview"></div></section>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">This copy shows:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full screen</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower third</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower third settings</button></div><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></section></div><div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','gold')+'</div></div><div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div><div class="deck-heading"><h2>Slides in this item</h2><span id="deckCount"></span></div><div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize slides','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate slide</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete slide</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo deletion</button><span class="deck-hint">Click to preview. Double-click to send to screen.</span></div><div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
+ renderPanel();renderPreview();renderSceneBar();renderDeck();renderLive();paintLiveObsBar();paintListenBar();paintNotices();paintGettingStarted();
  $('#showSwitcher').addEventListener('change',ev=>switchShow(ev.target.value));
  $('#sessionTitle').addEventListener('input',ev=>{draft.title=ev.target.value;remember();});
 }
@@ -375,8 +377,10 @@ function drawStage(frame,slide,style,blank=false,words=[]){
  const custom=Object.entries(colors).filter(([k])=>k!=='name').map(([k,v])=>'--'+k+':'+v).join(';');
  const note=slide?.note;const highlights=words.length?words:(note?[{word:note.word,color:safeColor(note.color)||colors.accent}]:[]);const noteColor=safeColor(note?.color)||highlights.find(h=>h?.word?.toLowerCase()===note?.word?.toLowerCase())?.color||colors.accent;
  const credit=slide?.type==='text'?slide.format?.attribution:[style.scriptureAttribution,slide?.second?style.secondAttribution:''].filter(Boolean).join(' · ');
- const image=!blank&&slide&&/^[a-f0-9]{16}$/.test(style.backgroundAssetId||'')&&!(slide.type==='text'&&safeColor(slide.format?.background))?style.backgroundAssetId:'',dim=Math.max(0,Math.min(80,Number(style.backgroundDim)||0));
- const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+'<div class="stage-inner">'+
+ const transparent=frame.id==='outputStage'&&isTransparent;
+ const slidePicture=!blank&&slide?.type==='text'?assetId(slide.format?.image):'',slidePictureFit=slide?.format?.imageFit==='cover'?'cover':'contain';
+ const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(style.backgroundAssetId||'')&&!(slide.type==='text'&&safeColor(slide.format?.background))?style.backgroundAssetId:'',dim=Math.max(0,Math.min(80,Number(style.backgroundDim)||0));
+ const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" alt="" src="'+e(assetUrl(slidePicture))+'">':'')+'<div class="stage-inner">'+
  (slide?.type==='text'?textSlideMarkup(slide,colors,words):(slide?'<div class="slide-kicker">'+e(style.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(style.fit?' fit-mode':'')+'" data-fit="'+!!style.fit+'" data-fit-pad="'+fitPadding(style.fitPadding)+'" style="--fit-pad:'+fitPadding(style.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'px;font-weight:'+(style.bold?'700':'400')+';font-style:'+(style.italic?'italic':'normal')+'">'+highlight(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlight(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'+
  (note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlight(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+e(note.original)+'</div>':'')+'<div class="study-meta">'+e([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+e(note.meaning)+'</p>':'')+'</div>':'')+'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(style.referenceSize)+'px'+(safeColor(style.referenceColor)?';color:'+safeColor(style.referenceColor)+';opacity:1':'')+'"><span>'+e(slide.reference)+' &nbsp; <span class="scripture-version">'+e(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+e(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>':'<div class="empty-stage">Add text or a Bible passage to begin.</div>'))+'</div></div>';
  // Same slide, style and credit: keep the fitted DOM (and timer overlay) instead of rebuilding and refitting.
@@ -387,6 +391,7 @@ function drawStage(frame,slide,style,blank=false,words=[]){
  drawnStages.set(frame,key);frame.innerHTML=html;
  // A missing image (removed, or the companion is not running) leaves the theme color.
  frame.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;ev.target.nextElementSibling.hidden=true;},{once:true});
+ frame.querySelector('.text-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
  if(credit){const note=document.createElement('div');note.className='scripture-credit';note.textContent=credit+(credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'');frame.firstElementChild.append(note);}
  startFade(frame,cover);
  if(!observer)observer=new ResizeObserver(entries=>{for(const entry of entries)scaleFrame(entry.target);});
@@ -416,7 +421,7 @@ function renderDeck(){
  const del=$('#deletePreview');if(del){del.disabled=!deck.length;const selected=deck.find(s=>s.id===draft.previewId);del.textContent=selected?.song?'Delete song':'Delete slide';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
  const undo=$('#undoPreview');if(undo)undo.hidden=!(lastRemovedSlide||lastRemovedBible);const liveSlide=live.slides[live.index];
  $('#deckCount').textContent=deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights');
- const cards=deck.map((s,i)=>'<button class="slide-card '+(draft.previewId===s.id?'active':'')+(deckSelecting?' selecting':'')+(deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+draft.theme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.text].filter(Boolean).join(' · '):s.text))+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span>'+e(s.title.slice(0,36))+(liveInCurrentScene()&&liveSlide?.id===s.id&&!live.blank?'<span class="live-pin">'+(JSON.stringify(s)===JSON.stringify(liveSlide)&&['theme','font','fontSize','brand','accent','bold','italic','referenceSize','lowerReferenceSize','referenceColor'].every(k=>draft[k]===live.style[k])&&JSON.stringify(getHighlights(draft))===JSON.stringify(live.style.highlights||[])?'ON SCREEN':'SENT COPY')+'</span>':'')+'</div></button>').join('')+ '<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>';
+ const cards=deck.map((s,i)=>'<button class="slide-card '+(draft.previewId===s.id?'active':'')+(deckSelecting?' selecting':'')+(deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+draft.theme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.text].filter(Boolean).join(' · '):s.text))+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span>'+e(s.title.slice(0,36))+(liveInCurrentScene()&&liveSlide?.id===s.id&&!live.blank?'<span class="live-pin">'+(sameLiveVisual(s)?'ON SCREEN':'SENT COPY')+'</span>':'')+'</div></button>').join('')+ '<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>';
  if(drawnDecks.get(el)!==cards){
   const left=el.scrollLeft,focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
   drawnDecks.set(el,cards);el.innerHTML=cards;
@@ -452,13 +457,12 @@ function renderLive(){
  const liveFrame=$('#liveStage');
  if(liveFrame){
   const slide=live.slides[live.index],words=live.style.highlights||live.style.highlightWords||[];
-  liveFrame.classList.toggle('lower-preview',liveView==='lower');
   liveFrame.classList.toggle('lower-preview',liveView!=='full');
   if(liveView==='graphics')mountStage(liveFrame,graphicsMarkup(live.graphics));
   else if(liveView==='lower')drawLowerThird(liveFrame,slide,live.style,live.blank||!slide,words,live.lowerThird);
   else drawStage(liveFrame,slide,live.style,live.blank||!slide,words);
   $('#liveViewFull')?.classList.toggle('active',liveView==='full');$('#liveViewLower')?.classList.toggle('active',liveView==='lower');$('#liveViewGraphics')?.classList.toggle('active',liveView==='graphics');
-  $('#liveViewFull')?.setAttribute('aria-pressed',String(liveView==='full'));$('#liveViewLower')?.setAttribute('aria-pressed',String(liveView==='lower'));
+  $('#liveViewFull')?.setAttribute('aria-pressed',String(liveView==='full'));$('#liveViewLower')?.setAttribute('aria-pressed',String(liveView==='lower'));$('#liveViewGraphics')?.setAttribute('aria-pressed',String(liveView==='graphics'));
   paintLiveSongBar();
   const caption=$('#liveCaption');if(caption)caption.textContent=(live.blank&&slide?'HIDDEN · ':'')+(slide?[live.showTitle,live.sceneName,(live.index+1)+' / '+live.slides.length].filter(Boolean).join(' · '):'Nothing sent yet');
   // A hidden screen says so on the live copy, with the way back, so nobody mistakes it for a broken projector.
@@ -474,8 +478,8 @@ function renderLive(){
 }
 function renderOutput(){
  document.body.classList.add('output-body');if(new URLSearchParams(location.search).has('obs'))document.body.classList.add('obs');if(isProjector)document.body.classList.add('projector');
- // The lower third keeps the page, wrapper and canvas transparent so the video underneath stays visible.
- if(isLower||isGraphics){document.documentElement.classList.add('lower-page');document.body.classList.add('lower-body');}
+ // The lower third, graphics and transparent full-screen views keep the page, wrapper and canvas transparent so video underneath stays visible.
+ if(isLower||isGraphics||isTransparent){document.documentElement.classList.add('lower-page');document.body.classList.add('lower-body');}
  document.title=isGraphics?'Wordlight | Graphics':isLower?'Wordlight | Lower third':'Wordlight | Presentation';
  if(!$('#outputStage'))$('#app').innerHTML='<div class="output-wrap"><div class="stage-frame" id="outputStage"></div></div><div class="output-tools">'+button('Full screen','fullscreen','expand')+'</div>';
  const words=live.style.highlights||live.style.highlightWords||[];
@@ -515,7 +519,7 @@ function fadeCover(frame){
 function startFade(frame,cover){
  if(!cover)return;
  frame.append(cover);
- if(isLower)frame.firstElementChild.classList.add('fade-in');
+ if(isLower||isTransparent)frame.firstElementChild.classList.add('fade-in');
  const done=()=>cover.remove();
  cover.addEventListener('animationend',done,{once:true});setTimeout(done,800);
 }
@@ -697,7 +701,7 @@ document.addEventListener('click',ev=>{
  if(action==='version-pin'){
   const list=readPinned(localStorage),i=list.findIndex(p=>p.key===row.key);
   if(i>=0)list.splice(i,1);else list.push({key:row.key,label:row.label,name:row.name,credit:aoCredit(row)});
-  savePinned(localStorage,list);paintVersions();const s=$('#lookupTranslation');if(s)setTranslationSelect(s.value);return;
+  savePinned(localStorage,list);if(isLocal)changeSettings({pinnedVersions:list});paintVersions();const s=$('#lookupTranslation');if(s)setTranslationSelect(s.value);return;
  }
  $('#versionsDialog').close();setTranslationSelect(row.key);toast(row.name+' selected. Look up a reference.');
 });
@@ -952,17 +956,17 @@ async function present(){
 }
 let presentationWin=null;
 function presentationWindow(problem=''){
- const w=window.open('./?view=output','wordlight-presentation','popup,width=1280,height=720');presentationWin=w;
+ const w=window.open('./?view=output&window=1','wordlight-presentation','popup,width=1280,height=720');presentationWin=w;
  if(!w)toast(problem+'Allow pop-ups for this site to open the presentation window.');else toast(problem+'Presentation window opened. Use Send to screen when you’re ready.');
 }
 // The same list in the projection guide and in Settings, so there is one place to look.
-const KEYS=[['One click, or Enter in a search box','Show it in the preview. The screen does not change.'],['Double-click, or Shift+Enter (Alt+Enter also works)','Send it to the screen.'],['Ctrl+Enter in song search, or +','Add the song to this show for later, without sending it.'],['Space, →, Page Down','Next slide on screen.'],['←, Page Up','Previous slide on screen.'],['B','Hide or bring back the screen.'],['Esc','Leave the typing box (for example after a Bible lookup), so B, Space and the arrows work.'],['L','Preview the newest verse heard (Listen).'],['1–9, C, P, G, T, E','Jump to that verse, chorus, pre-chorus, bridge, tag or ending of the song on screen.'],['?','Open Settings.']];
+const KEYS=[['One click, or Enter in a search box','Show it in the preview. The screen does not change.'],['Double-click, or Shift+Enter (Alt+Enter also works)','Send it to the screen.'],['Ctrl+Enter in song search, or +','Add the song to this show for later, without sending it.'],['Space, →, Page Down','Next slide on screen.'],['←, Page Up','Previous slide on screen.'],['B','Hide or bring back the screen.'],['Esc','Leave the typing box (for example after a Bible lookup), so B, Space and the arrows work.'],['L','Preview the newest verse heard (Listen).'],['1–9, C, P, G, T, E','Jump to that verse, chorus, pre-chorus, bridge, tag or ending of the song on screen.'],['?','Open Settings.'],['Ctrl+K','Quick jump to a verse, song, quick message, OBS scene or action.']];
 function keysTable(){return '<p class="small-note keys-note">The single keys (B, the arrows, song section keys) work when the cursor is not in a typing box: click an empty part of the page first. They pause while a window like this one is open.</p><table class="keys-table">'+KEYS.map(([keys,what])=>'<tr><td>'+e(keys)+'</td><td>'+e(what)+'</td></tr>').join('')+'</table>';}
 function showHelp(){
- const full=(isLocal?location.origin:COMPANION_URL)+'/?view=output&obs=1',lower=(isLocal?location.origin:COMPANION_URL)+'/?view=lower&obs=1';
+ const full=(isLocal?location.origin:COMPANION_URL)+'/?view=output&obs=1',transparent=full+'&transparent=1',lower=(isLocal?location.origin:COMPANION_URL)+'/?view=lower&obs=1';
  const address=(title,note,url)=>'<div class="obs-address"><p><strong>'+title+'</strong> '+note+'</p><div class="copy-row"><code class="code-line">'+e(url)+'</code><button class="button" data-action="copy-url" data-url="'+e(url)+'">Copy</button></div></div>';
  const urls='<div class="setup-panel"><h3>Add Wordlight to OBS</h3><ol class="obs-steps"><li>In OBS, under <strong>Sources</strong>, click <strong>+</strong>, choose <strong>Browser</strong>, give it a name (for example “Wordlight verses”) and click OK.</li><li>Click <strong>Copy</strong> beside one of the addresses below and paste it into <strong>URL</strong>.</li><li>Set <strong>Width</strong> to 1920 and <strong>Height</strong> to 1080. Leave <strong>Local file</strong> and <strong>Shutdown source when not visible</strong> unticked. Click OK.</li><li>In the Sources list, keep the Wordlight source <strong>above</strong> your camera, so the words show over the picture.</li></ol>'+
-  address('Verses and songs over your camera','(lower third, see-through). Most churches start with this one.',lower)+address('Full-screen slides','(covers the camera, like the projector)',full)+address('Logo, timer and title card','(see-through, set up under Graphics)',lower.replace('view=lower','view=graphics'))+
+  address('Verses and songs over your camera','(lower third, see-through). Most churches start with this one.',lower)+address('Full-screen slides','(covers the camera, like the projector)',full)+address('Full-screen over a video background','(see-through, for motion loops in OBS)',transparent)+address('Logo, timer and title card','(see-through, set up under Graphics)',lower.replace('view=lower','view=graphics'))+
   '<p class="small-note">Every source follows the live screen, so one Send updates them all. Add the same source to each scene that needs it.</p></div>';
  const ndi='<details class="setup-panel"><summary><h3>NDI</h3></summary><p>Wordlight does not send NDI itself; OBS does, with DistroAV. Put both Browser sources in one scene that stays rendered (for example a projector of a “Wordlight NDI Engine” scene) and give each source its own Dedicated NDI output filter, such as “Wordlight Full Screen” and “Wordlight Lower Third”. Keep that projector open and OBS not minimised: a source that is not being rendered can send stale frames. The lower third keeps its transparency. Check each feed on the receiving computer.</p></details>';
  const keys='<details class="setup-panel"><summary><h3>Keys</h3></summary>'+keysTable()+'</details>';
@@ -971,7 +975,6 @@ function showHelp(){
   '<div class="setup-panel"><h3>Local companion</h3><p>OBS reads the outputs from the Wordlight companion on this computer. Start it (Start Wordlight.cmd), open its studio at '+e(COMPANION_URL)+', copy the code from OBS &amp; screens there, and enter it here. The browser may ask to allow access to devices on your local network; allow it.</p><div class="lookup-row">'+input('pairingInput',pairing?.code||'','placeholder="ABCD-EFGH-JKLM" maxlength="14" spellcheck="false" aria-label="Pairing code"')+button(pairing?'Reconnect':'Connect','companion-pair','','primary')+'</div><p id="pairingState" class="small-note"></p>'+(pairing?button('Disconnect','companion-forget'):'')+' <a class="button" href="wordlight-obs-companion.zip" download>'+icon('download')+'Download companion</a></div>'+urls+ndi+keys+'<div class="setup-panel"><h3>TV</h3>'+button('Open presentation window','present','screen')+'</div>';
  $('#helpDialog').showModal();refreshCompanion();
 }
-async function copyURL(){try{await navigator.clipboard.writeText(location.origin+'/?view=output&obs=1');toast('OBS output URL copied.');}catch{toast('Copy the URL shown in the setup guide.');}}
 function downloadJSON(data,name){const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(name.replace(/[^a-z0-9]+/gi,'-').replace(/^-|-$/g,'')||'wordlight')+'.wordlight.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 // Exports carry the background images their shows use (once each), so the file works on another computer. The images
 // never enter the saved library: import puts them back into the companion's store, where the same bytes get the same id.
@@ -1035,6 +1038,17 @@ async function exportSession(){remember();const show=activeShow(library),name=dr
 function currentSnapshot(id=draft.previewId){const show=activeShow(library);return {...snapshot(draft,id),timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),showId:show.id,showTitle:draft.title,sceneId:show.activeSceneId,sceneName:activeScene(show).name};}
 // Live slides sent before scenes existed belong to the first scene.
 function liveInCurrentScene(){const show=activeShow(library);return live.showId===show.id&&(live.sceneId||MAIN_SCENE)===show.activeSceneId;}
+// The look of this item as a send would put it on screen (the same clean-ups as snapshot), so an unset value and its
+// default compare equal.
+function draftLook(){return {theme:draft.theme,font:draft.font,fontSize:draft.fontSize,brand:draft.brand,accent:draft.accent,bold:!!draft.bold,italic:!!draft.italic,fit:!!draft.fit,fitPadding:fitPadding(draft.fitPadding),backgroundAssetId:assetId(draft.backgroundAssetId),backgroundDim:draft.backgroundDim??45,referenceSize:referenceSize(draft.referenceSize),lowerReferenceSize:lowerReferenceSize(draft.lowerReferenceSize),referenceColor:safeColor(draft.referenceColor)||''};}
+// True only when this slide, from this item, is on screen exactly as the preview draws it: same words, same look, same
+// highlights. A slide sent earlier and edited since is a "sent copy".
+function sameLiveVisual(slide){
+ const liveSlide=live.slides[live.index];
+ if(!slide||!liveSlide||live.blank||!liveInCurrentScene()||liveSlide.id!==slide.id||JSON.stringify(slide)!==JSON.stringify(liveSlide))return false;
+ const look=draftLook();
+ return Object.keys(look).every(k=>look[k]===live.style[k])&&JSON.stringify(getHighlights(draft))===JSON.stringify(live.style.highlights||[]);
+}
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('button,a');if(!t)return;
  if(t.dataset.tab){tab=t.dataset.tab;render();return;}
@@ -1078,6 +1092,7 @@ document.addEventListener('click',async ev=>{
  if(a==='keep-passage'){lookupPassage(0,{newItem:true});return;}
  if(a.startsWith('item-')){handleItemAction(a,t);return;}
  if(a==='phone-remote'){openPhoneRemote();return;}
+ if(a==='palette-open'){openPalette();return;}
  if(a==='stage-open'){openStageDisplay();return;}
  if(a==='listen-open'){openListening();return;}
  if(a==='new-text'){addTextSlide('content');return;}
@@ -1101,7 +1116,6 @@ document.addEventListener('click',async ev=>{
  else if(a==='projector-close'){try{await projectorRequest('close');toast('Projector window closed.');setTimeout(refreshCompanion,1000);}catch(err){toast(err.message);}}
  else if(a==='help')showHelp();
  else if(a==='close-help')$('#helpDialog').close();
- else if(a==='copy-url')copyURL();
  else if(a==='export')exportSession();
  else if(a==='import')chooseFile($('#importFile'));
  else if(a==='lookup')lookupPassage();
@@ -1138,6 +1152,8 @@ async function sendPreview(base=live.updated){
  if(deckFor(draft).length)publish(currentSnapshot(),base);
 }
 document.addEventListener('keydown',ev=>{
+ // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
+ if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();togglePalette();return;}
  if(document.querySelector('dialog[open]'))return;
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
  if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput){ev.preventDefault();sendPreview();return;}
@@ -1217,13 +1233,11 @@ function movePreparedSlide(delta){const s=deckFor(draft).find(x=>x.id===draft.pr
 function markSelectedText(){if(!selectedTextPhrase)return toast('Select a word or phrase in the heading, subheading, or body first.');if(selectedTextPhrase.length>200)return toast('Select up to 200 characters for one phrase.');addWord(selectedTextPhrase);}
 function textSlideMarkup(slide,colors,words){
  const f=cleanTextSlide(slide.format),h=(text)=>highlight(text,words,colors.accent);
- // A picture slide: the image fills the slide, whole or cropped to fill, and any text sits on top.
- const picture=f.image?'<img class="text-picture fit-'+f.imageFit+'" alt="" src="'+e(assetUrl(f.image))+'">':'';
  const heading=f.heading?'<h1 class="text-heading" data-base-size="'+f.headingSize+'" style="font-size:'+f.headingSize+'px;color:'+(f.headingColor||colors.fg)+';font-family:'+((FONTS[f.headingFont]||{}).css||'inherit')+';font-weight:'+(f.headingBold?'700':'400')+';font-style:'+(f.headingItalic?'italic':'normal')+'">'+h(f.heading)+'</h1>':'';
  const subtitle=f.subtitle?'<div class="text-subtitle" data-base-size="'+f.subtitleSize+'" style="font-size:'+f.subtitleSize+'px;font-family:'+((FONTS[f.subtitleFont]||{}).css||'inherit')+';font-weight:'+(f.subtitleBold?'700':'400')+';font-style:'+(f.subtitleItalic?'italic':'normal')+'">'+h(f.subtitle)+'</div>':'';
  const bodyStyle='font-size:'+f.bodySize+'px;font-weight:'+(f.bold?'700':'400')+';font-style:'+(f.italic?'italic':'normal')+';color:'+(f.bodyColor||colors.fg);
  const body=slide.text?(f.bullets?'<ul class="text-body text-bullets" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+slide.text.split(/\n/).filter(t=>t.trim()).map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>':'<div class="text-body" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+h(slide.text)+'</div>'):'';
- return picture+'<div class="text-slide-layout layout-'+f.layout+(f.fit?' fit-mode':'')+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="text-align:'+f.align+';--fit-pad:'+f.fitPadding+'px"><div class="text-heading-group">'+heading+subtitle+'</div>'+body+'</div><div class="slide-footer"><span>'+e(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
+ return '<div class="text-slide-layout layout-'+f.layout+(f.fit?' fit-mode':'')+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="text-align:'+f.align+';--fit-pad:'+f.fitPadding+'px"><div class="text-heading-group">'+heading+subtitle+'</div>'+body+'</div><div class="slide-footer"><span>'+e(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
 }
 
 let lookupBusy=false;
@@ -1537,8 +1551,14 @@ async function reconcileWithCompanion(afterOutage=false){
    // The companion is level or went back, for example after a restart from an older save. This tab's copy is the one to keep.
    else{if(server<serverSavedAt)serverSavedAt=server;if(afterOutage&&server<Number(library.savedAt))saveRevision++;if(unsaved())await flushLocalSave();else setSaveStatus('Saved on this computer');}
   }
-  if(validLive(s.live)&&live===liveBefore){live=s.live;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();}}
+  if(validLive(s.live)&&live===liveBefore){live=s.live;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}}
  }catch{setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');}
+}
+let lastEventAt=0,eventWatchdog=null;
+function reviveLocalStream(){
+ if(!isLocal||!events||events.readyState===EventSource.CLOSED||!lastEventAt)return;
+ if(!isOutput&&document.visibilityState==='hidden')return;
+ if(Date.now()-lastEventAt>60000){events.close();events=null;localReachable=false;setOffline(true);connectLocal();}
 }
 async function connectLocal(){
  if(!['localhost','127.0.0.1'].includes(location.hostname))return;
@@ -1561,28 +1581,60 @@ async function connectLocal(){
   try{render();}catch(err){console.error(err);}
   if(!isOutput&&!installedBibles)refreshInstalledBibles();
   if(events)events.close();
-  events=new EventSource('/api/events'+(isOutput?'?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':''):''));events.onmessage=ev=>{setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};events.onerror=()=>{localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(events.readyState===EventSource.CLOSED)setTimeout(connectLocal,1000);};
+  const stream=new EventSource('/api/events'+(isOutput?'?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':''):''));
+  events=stream;lastEventAt=Date.now();
+  stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);});
+  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.settings&&!isOutput)syncPinnedOnce();if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
+  stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
-  let opened=false;events.onopen=()=>{localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
+  let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
+  if(!eventWatchdog){eventWatchdog=setInterval(reviveLocalStream,10000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});window.addEventListener('pagehide',()=>{if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
  }catch{
   // The companion may still be starting: retry with backoff (1 s, 2 s, 4 s … up to 30 s), and stop once connected.
   // A connected page keeps its stream, which the browser reconnects by itself, unless the browser gave the stream up
   // (CLOSED: the companion answered with an error while restarting). Then the page retries here. Output pages keep
   // showing their last screen meanwhile.
-  if(isLocal&&events?.readyState!==EventSource.CLOSED)return;connectTry++;setTimeout(connectLocal,Math.min(30000,1000*2**Math.min(5,connectTry-1)));
+  if(isLocal&&events&&events.readyState!==EventSource.CLOSED)return;connectTry++;setTimeout(connectLocal,Math.min(30000,1000*2**Math.min(5,connectTry-1)));
  }
 }
 connectLocal();
+// A backup was restored (from Settings here or in another tab): the companion's shows replace this tab's, and the
+// restored save counts as confirmed, so this tab does not save its older shows over it.
+async function followRestoredLibrary(){
+ clearTimeout(saveTimer);
+ try{
+  const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error('not ready');const s=await r.json();
+  library=cleanLibrary(s.library,s.draft);draft=activeShow(library).draft;serverSavedAt=Number(library.savedAt)||0;
+  confirmSave(serverSavedAt,showStamps(library));savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
+  try{saveLibrary(localStorage,library);}catch{}
+  setSaveStatus('Saved on this computer');render();toast('Shows restored from backup.');
+ }catch{toast('Shows were restored from a backup. Press F5 to see them.');}
+}
+// Pinned Bible versions used to live only in this browser. The first time the companion has none, this browser's list
+// is shared, so the phone gets the same quick switches.
+let pinnedSynced=false;
+function syncPinnedOnce(){
+ if(pinnedSynced||!isLocal)return;pinnedSynced=true;
+ let saved=null;try{saved=localStorage.getItem(PINNED_KEY);}catch{}
+ if(!saved||(settings().pinnedVersions||[]).length)return;
+ const list=readPinned(localStorage);if(list.length)changeSettings({pinnedVersions:list});
+}
 // After an update, pages still open run the old code. Output pages load the new code themselves. The studio is only told,
 // because it may be in the middle of an edit.
-let buildSeen='';
+let buildSeen='',reloadTimer=null,reloadTries=0;
 function followBuild(build){
- if(buildSeen&&build!==buildSeen){if(isOutput)reloadOutputWhenReady();else toast('Wordlight was updated. Press F5 when you have a moment.');}
+ if(buildSeen&&build!==buildSeen){
+  if(isOutput){reloadOutputWhenReady(build);return;}
+  toast('Wordlight was updated. Press F5 when you have a moment.');
+ }
  buildSeen=build;
 }
 // The slide on screen stays unless the new page and code really answer, so a failed reload never loses the picture.
-async function reloadOutputWhenReady(){
- try{await freshPresentationFiles(location.href);location.reload();}catch{}
+// A transient failure while the server is still coming up retries with backoff instead of leaving OBS on old code.
+async function reloadOutputWhenReady(targetBuild=''){
+ clearTimeout(reloadTimer);reloadTimer=null;
+ try{await freshPresentationFiles(location.href);if(targetBuild)buildSeen=targetBuild;reloadTries=0;location.reload();}
+ catch{reloadTries++;reloadTimer=setTimeout(()=>reloadOutputWhenReady(targetBuild),Math.min(30000,3000*2**Math.min(3,reloadTries-1)));}
 }
 
 // Deck selection, bulk bar, double-click send and scenes.
@@ -1647,7 +1699,7 @@ function liveStillIn(show,scene){
 // The caption under the preview says when it shows the very slide that is on screen.
 function updatePreviewCaption(){
  const cap=$('#previewCaption');if(!cap)return;
- const onScreen=live.slides[live.index],same=!!(!live.blank&&onScreen&&onScreen.id===draft.previewId&&deckFor(draft).some(x=>x.id===onScreen.id&&x.text===onScreen.text));
+ const same=sameLiveVisual(deckFor(draft).find(x=>x.id===draft.previewId));
  if(cap.dataset.same!==String(same)){cap.dataset.same=String(same);cap.innerHTML=icon('eye')+(same?'Same as on screen':'Preview only');}
 }
 function renderSceneBar(){
@@ -2217,8 +2269,9 @@ function renderSettings(){
   '<section class="settings-group"><h3>Help</h3><p class="small-note">The Getting started list at the top: the setup steps, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section>'+
  '<section class="settings-group"><h3>Songs on screen</h3><p class="small-note">Songs only: Bible verses and text slides are not affected. The saved words never change. The preview updates at once; a song already on screen changes when it is sent again.</p><label>Lines per slide <select id="setLines">'+LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join('')+'</select></label>'+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'</section>'+
  '<section class="settings-group"><h3>Sending</h3><label>One click on a search result <select id="setResultClick"><option value="preview" '+(s.resultClick==='preview'?'selected':'')+'>Shows it in the preview</option><option value="send" '+(s.resultClick==='send'?'selected':'')+'>Sends it to the screen</option></select></label><label>One tap on the phone <select id="setPhoneTap"><option value="select" '+(s.phoneTap==='select'?'selected':'')+'>Selects it</option><option value="send" '+(s.phoneTap==='send'?'selected':'')+'>Sends it to the screen</option></select></label>'+settingRow('setCheckFirst','Songs marked Check first always stop at the preview',s.checkFirst)+'</section>'+
- '<section class="settings-group"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'</section>'+
+ '<section class="settings-group"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'<div id="projectorSection"></div></section>'+
  '<section class="settings-group"><h3>Song search</h3>'+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs, by title',s.searchFreeShow))+settingRow('setReserve','Include Check first songs',s.searchReserve)+'</section>'+
+ '<section class="settings-group" id="quickTextsSection"></section><section class="settings-group" id="obsWsSection"></section><section class="settings-group" id="backupsSection"></section><section class="settings-group" id="diagnosticsSection"></section>'+
  '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Keys</h3>'+keysTable()+'</section><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
  const send=change=>changeSettings(change);
  $('#setLines').addEventListener('change',ev=>send({linesPerSlide:Number(ev.target.value)}));
@@ -2226,6 +2279,7 @@ function renderSettings(){
  $('#setPhoneTap').addEventListener('change',ev=>send({phoneTap:ev.target.value}));
  for(const [id,key] of [['setRepeat','hideRepeatMarks'],['setCaps','allCaps'],['setFooter','songFooter'],['setCheckFirst','checkFirst'],['setFreeShow','searchFreeShow'],['setReserve','searchReserve'],['setFade','fadeSlides']])$('#'+id)?.addEventListener('change',ev=>send({[key]:ev.target.checked}));
  showUpdates();
+ mountSettingsExtras({settings,changeSettings,toast,sendQuickText,onObsStatus:paintLiveObsBar});
 }
 function openSettings(){if(!isLocal)return;renderSettings();if(!$('#settingsDialog').open)$('#settingsDialog').showModal();
  // Whether FreeShow is on this computer is known after the first song search; ask once if it has not run yet.
@@ -2546,3 +2600,55 @@ for(const input of document.querySelectorAll('input[type=file]')){
  // Registered once per input, in the capture phase so it runs before any handler that redraws a dialog.
  input.addEventListener('change',home,{capture:true});input.addEventListener('cancel',home,{capture:true});
 }
+
+// OBS scene buttons under the live copy, only while OBS scene sync is switched on and connected. Nothing shows otherwise.
+function paintLiveObsBar(){
+ const bar=$('#liveObsBar');if(!bar)return;
+ const s=getObsStatus(),on=!!(isLocal&&s?.enabled&&s.connected&&s.scenes?.length);
+ const html=on?'<span class="small-note">OBS scene</span>'+sceneButtons(s):'';
+ bar.hidden=!on;if(bar.innerHTML!==html)bar.innerHTML=html;
+}
+// A quick text (Settings, the phone's presets, Quick jump) goes straight to the screen as one centred text slide in
+// this item's look. It is not added to the show. Timer, lower third and graphics stay as they are on screen.
+async function sendQuickText(preset){
+ const heading=String(preset?.heading||'').trim(),body=String(preset?.body||'').trim();
+ if(!heading&&!body)return toast('That quick text has no words.');
+ const slide=cleanTextSlide({id:'quick-'+String(preset.id||'text').replace(/[^A-Za-z0-9_-]/g,''),heading,body,align:'center',fit:true});
+ const look=cleanDraft({schema:1,passage:'',reference:'',translation:'',includePassage:false,theme:draft.theme,font:draft.font,fontSize:draft.fontSize,bold:draft.bold,italic:draft.italic,brand:draft.brand,accent:draft.accent,fit:draft.fit,fitPadding:draft.fitPadding,backgroundAssetId:draft.backgroundAssetId,backgroundDim:draft.backgroundDim,referenceSize:draft.referenceSize,lowerReferenceSize:draft.lowerReferenceSize,referenceColor:draft.referenceColor,title:heading||preset.label||'Text',textSlides:[slide]});
+ const next={...snapshot(look),showTitle:heading||preset.label||'Text',timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),updated:Math.max(Date.now(),Number(live.updated||0))+1};
+ const sent=await publish(next,live.updated);
+ if(sent)toast(sentMessage(preset.label||heading||'The quick text',sent));
+ return !!sent;
+}
+// The problem report from Quick jump, without opening Settings.
+async function copyProblemReport(){
+ try{
+  const r=await fetch('/api/diagnostics',{cache:'no-store',signal:AbortSignal.timeout(15000)}),data=await r.json().catch(()=>({}));
+  if(!r.ok||!data.report)throw new Error(data.error||'The report could not be made.');
+  await navigator.clipboard.writeText(data.report);toast('Problem report copied. Paste it into a message.');
+ }catch(err){toast((err?.message&&!/clipboard|permission|focus/i.test(err.message)?err.message+' ':'')+'Open Settings, then View report under Before the service, to copy it by hand.');}
+}
+// Quick jump: what it can reach in this studio.
+if(!isOutput)setupPalette({
+ toast,
+ getShowItems:()=>{const show=activeShow(library);return show.scenes.map(scene=>{const sum=summaryOf(show,scene);return {id:scene.id,title:scene.name,detail:(scene.id===show.activeSceneId?'Open now · ':'')+sum.kind+' · '+sum.count+(sum.count===1?' slide':' slides'),jump:()=>{changeScene(scene.id);}};});},
+ getQuickTexts:()=>isLocal?(settings().quickTexts||[]):[],
+ sendQuickText,
+ lookupReference:(reference,sendNow)=>loadPickedReference(reference,'',sendNow),
+ searchSongs:async query=>{const d=await songApi('/api/songs?q='+encodeURIComponent(query)+'&source=all&limit=8');return (d.items||[]).map(s=>({...s,category:s.artist||s.category||''}));},
+ openSong:async(hit,sendNow)=>{const base=live.updated;if(tab!=='songs'){tab='songs';render();}try{if(await peekSong(hit)&&sendNow)await sendPeeked(hit,base);}catch(err){toast(err.message);}},
+ getObsStatus:()=>isLocal?getObsStatus():null,
+ switchObsScene,
+ getActions:()=>[
+  {title:'Present',detail:'Open the projector or presentation window',keywords:'projector screen window',run:present},
+  {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Blank the screen (B)',keywords:'blank hide show',run:()=>publishChange({...clone(live),blank:!live.blank})},
+  {title:'Timer',detail:'Countdown or stopwatch on screen',keywords:'clock countdown',run:()=>handleTimerAction('timer')},
+  ...(isLocal?[{title:'Stage display',detail:'Confidence screen for the preacher or singers',keywords:'stage monitor confidence',run:openStageDisplay},
+   {title:'Listen for verses',detail:'Suggest verses as they are read aloud',keywords:'listen microphone',run:openListening},
+   {title:'Phone remote',detail:'Control Wordlight from a phone',keywords:'phone remote mobile',run:openPhoneRemote}]:[]),
+  {title:'Graphics',detail:'Logo, title card and background',keywords:'logo card lower',run:openGraphics},
+  {title:'OBS & screens',detail:'Projection guide and OBS links',keywords:'obs help guide',run:showHelp},
+  ...(isLocal?[{title:'Settings',detail:'Songs, sending, screens, backups and checks',keywords:'settings preferences backup',run:openSettings},
+   {title:'Copy problem report',detail:'For whoever helps you with Wordlight',keywords:'diagnostics report support',run:copyProblemReport}]:[])
+ ]
+});

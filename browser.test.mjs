@@ -19,11 +19,11 @@ function cdp(method,params={}){const id=++nextId;socket.send(JSON.stringify({id,
 async function run(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
 async function until(expression,what){for(let i=0;i<400;i++){if(await run(expression))return;await wait(50);}assert.fail('Timed out waiting for '+what);}
 async function key(name,{code=name,text,modifiers=0}={}){
- const keyCode={Enter:13,PageDown:34,' ':32}[name]||0;
+ const keyCode={Enter:13,PageDown:34,' ':32,Escape:27,k:75}[name]||0;
  await cdp('Input.dispatchKeyEvent',{type:text?'keyDown':'rawKeyDown',key:name,code,text,modifiers,windowsVirtualKeyCode:keyCode});
  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,modifiers,windowsVirtualKeyCode:keyCode});
 }
-const ALT=1,SHIFT=8;
+const ALT=1,CTRL=2,SHIFT=8;
 async function clickOn(selector){
  const box=await run('(()=>{const r=document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
  for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:box.x,y:box.y,button:'left',clickCount:1});
@@ -620,6 +620,7 @@ test('Pictures become slides that show the picture, can fill the screen, and can
  await cdp('DOM.setFileInputFiles',{nodeId,files:[file]});
  await until("document.querySelector('#preview .text-picture')!==null",'the picture in the preview');
  assert.equal(await run("document.querySelector('#preview .text-picture').classList.contains('fit-contain')"),true,'the whole picture by default');
+ assert.deepEqual(await run("(()=>{const img=document.querySelector('#preview .text-picture');return {inCanvas:img.parentElement.classList.contains('stage-canvas'),hasClass:img.parentElement.classList.contains('has-picture'),w:img.offsetWidth,h:img.offsetHeight};})()"),{inCanvas:true,hasClass:true,w:1920,h:1080},'picture fills the 1920x1080 canvas, not inset inside stage-inner');
  assert.match(await run("document.querySelector('#toast').textContent"),/Picture added as a slide/);
  await until("document.querySelector('#textImageFit')!==null",'the picture controls');
  await run("{const s=document.querySelector('#textImageFit');s.value='cover';s.dispatchEvent(new Event('change',{bubbles:true}));}");
@@ -703,4 +704,196 @@ test('A full library with a stale tab whose show has an unreadable picture still
  await run('window.fetch=window.realFetch');
  await run("fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);next.shows=next.shows.filter(x=>!String(x.id).startsWith('full-')).slice(0,"+original+");next.activeShowId=next.shows[0].id;next.savedAt=Date.now()+2000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
  assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Transparent OBS full-screen output keeps the canvas and blank screen see-through while regular OBS stays opaque',{skip},async()=>{
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1&transparent=1'});
+ await until("document.querySelector('#outputStage .stage-canvas')!==null",'transparent output stage');
+ const transparentLive=await run("({html:getComputedStyle(document.documentElement).backgroundColor,body:getComputedStyle(document.body).backgroundColor,canvas:getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor,cls:document.querySelector('#outputStage .stage-canvas').classList.contains('transparent-canvas')})");
+ assert.equal(transparentLive.cls,true);
+ assert.equal(transparentLive.html,'rgba(0, 0, 0, 0)');
+ assert.equal(transparentLive.body,'rgba(0, 0, 0, 0)');
+ assert.equal(transparentLive.canvas,'rgba(0, 0, 0, 0)');
+ await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,blank:true,updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");
+ await until("document.querySelector('#outputStage .stage-canvas.blank')!==null",'blank transparent canvas');
+ assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgba(0, 0, 0, 0)','blank transparent output stays see-through');
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
+ await until("document.querySelector('#outputStage .stage-canvas')!==null",'regular opaque OBS stage');
+ assert.equal(await run("document.querySelector('#outputStage .stage-canvas').classList.contains('transparent-canvas')"),false);
+ assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgb(0, 0, 0)','regular OBS blank stays solid black');
+ await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,blank:false,updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Offline banner keeps the studio inside the viewport, and Getting started does not count the projector as OBS',{skip},async()=>{
+ await open();
+ await until("fetch('/api/bridge/code').then(r=>r.json()).then(d=>(d.viewers.output||0)===0&&(d.viewers.lower||0)===0&&(d.viewers.graphics||0)===0)",'previous output page closed');
+ await run("document.body.classList.add('studio-offline')");
+ const fit=await run("({bottom:Math.round(document.querySelector('#app').getBoundingClientRect().bottom),vh:window.innerHeight})");
+ assert.ok(fit.bottom<=fit.vh,'#app fits inside viewport when offline banner adds top padding: '+JSON.stringify(fit));
+ await run("document.body.classList.remove('studio-offline')");
+ // With only the projector connected, Getting started marks Projector done and leaves OBS undone.
+ await run("localStorage.removeItem('wordlight-getting-started-hidden');localStorage.removeItem('wordlight-getting-started-done');localStorage.removeItem('wordlight-getting-started-skipped');localStorage.setItem('wordlight-getting-started-seen','1')");
+ await open();
+ await run("window.__projEs=new EventSource('/api/events?view=output&projector=1');window.__winEs=new EventSource('/api/events?view=output&window=1')");
+ await until("fetch('/api/bridge/code').then(r=>r.json()).then(d=>d.viewers.projector>0&&d.viewers.window>0)",'projector and presentation window viewers registered');
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("document.querySelector('[data-action=settings-getting-started]')",'getting started button in Settings');
+ await run("document.querySelector('[data-action=settings-getting-started]').click()");
+ await until("document.querySelectorAll('.gs-steps li').length>=5",'all getting started steps');
+ const obsState=await run("fetch('/api/bridge/code').then(r=>r.json()).then(d=>{const items=[...document.querySelectorAll('.gs-steps li')];const proj=items.find(li=>/Projector/.test(li.textContent));const obs=items.find(li=>/OBS/.test(li.textContent));return {viewers:d.viewers,projDone:proj.classList.contains('done'),obsDone:obs.classList.contains('done'),obsText:obs.textContent};})");
+ assert.equal(obsState.projDone,true,'projector is marked done: '+JSON.stringify(obsState));
+ assert.equal(obsState.obsDone,false,'projector and presentation window alone do not falsely mark OBS done: '+JSON.stringify(obsState));
+ await run("window.__projEs?.close();window.__winEs?.close();document.querySelector('[data-gs=hide]')?.click()");
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Phone remote stays in sync when the studio changes the Title Card or Timer',{skip},async()=>{
+ const remoteSite='http://127.0.0.1:'+(port+5)+'/remote';
+ await open();
+ await run("fetch('/api/remote/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'sync-test-pass'})})");
+ await run("fetch('/api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true})})");
+ await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,graphics:{...s.live.graphics,card:{...s.live.graphics?.card,title:'Pastor A',subtitle:'Opening',visible:false}},timer:{...s.live.timer,mode:'countdown',durationMs:300000},updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");
+ await cdp('Page.navigate',{url:remoteSite});
+ await until("document.querySelector('#password')&&!document.querySelector('#login').hidden",'phone login');
+ await run("document.querySelector('#password').value='sync-test-pass';document.querySelector('#login').requestSubmit()");
+ await until("!document.querySelector('#remote').hidden",'phone signed in');
+ await run("document.querySelector('#tab-more').click()");
+ await until("document.querySelector('#cardTitle').value==='Pastor A'&&document.querySelector('#timerMinutes').value==='5'",'initial synced values on phone');
+ // Studio updates the Title Card and Timer duration while the phone is open.
+ await fetch(site+'api/state').then(r=>r.json()).then(s=>fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,graphics:{...s.live.graphics,card:{...s.live.graphics?.card,title:'Pastor B',subtitle:'Sermon',visible:false}},timer:{...s.live.timer,mode:'countdown',durationMs:900000},updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}));
+ await until("document.querySelector('#cardTitle').value==='Pastor B'&&document.querySelector('#cardSubtitle').value==='Sermon'&&document.querySelector('#timerMinutes').value==='15'",'phone inputs follow studio changes instead of keeping stale text');
+ await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:false})});
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+// Quick jump: Ctrl+K from anywhere, even a typing box.
+const openQuickJump=async()=>{await key('k',{code:'KeyK',modifiers:CTRL});await until("document.querySelector('#paletteDialog').open&&document.activeElement?.id==='paletteQuery'",'Quick jump to open');};
+const liveJSON="fetch('/api/state').then(r=>r.json()).then(s=>({blank:s.live.blank,slide:JSON.stringify(s.live.slides[s.live.index]||{})}))";
+test('Quick jump (Ctrl+K): a quick text goes on screen, a verse goes to the preview, and Esc closes it',{skip},async()=>{
+ await open();
+ await run("document.querySelector('#sessionTitle').focus()");
+ await openQuickJump();
+ await cdp('Input.insertText',{text:'welcome'});
+ await until("document.querySelector('.palette-item.active .palette-title')?.textContent==='Welcome'",'the Welcome quick text as the top result');
+ await key('Enter');
+ await until("!document.querySelector('#paletteDialog').open",'Quick jump to close');
+ await until(liveJSON+".then(l=>!l.blank&&l.slide.includes('Welcome to church'))",'the quick text on screen');
+ // Typing a reference offers the verse first; Enter only previews it.
+ await run('document.activeElement?.blur()');
+ await openQuickJump();
+ assert.equal(await run("document.querySelector('#paletteQuery').value"),'','the box starts empty');
+ await cdp('Input.insertText',{text:'John 3:16'});
+ await until("document.querySelector('.palette-item.active .palette-title')?.textContent==='John 3:16'",'the verse as the top result');
+ assert.equal(await run("document.querySelector('.palette-item.active').closest('#paletteList').querySelector('.palette-group').textContent"),'Bible');
+ await key('Enter');
+ await until("document.querySelector('#preview')?.textContent.includes('Sample verse 16')",'John 3:16 in the preview');
+ assert.match((await run(liveJSON)).slide,/Welcome to church/,'Enter does not change the screen');
+ // The arrow keys move through the results and Esc closes without doing anything.
+ await openQuickJump();
+ await cdp('Input.insertText',{text:'settings'});
+ await until("[...document.querySelectorAll('.palette-item .palette-title')].some(t=>t.textContent==='Settings')",'the Settings action');
+ const first=await run("document.querySelector('.palette-item.active').id");
+ await key('ArrowDown',{code:'ArrowDown'});
+ if(await run("document.querySelectorAll('.palette-item').length")>1)assert.notEqual(await run("document.querySelector('.palette-item.active').id"),first,'Down moves the highlight');
+ await key('Escape',{code:'Escape'});
+ await until("!document.querySelector('#paletteDialog').open",'Esc to close Quick jump');
+ assert.equal(await run("document.querySelector('#settingsDialog').open"),false,'Esc ran nothing');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Settings: pre-service checks and problem report, projector display, OBS scene sync, quick texts, and restoring a backup',{skip},async()=>{
+ await open();
+ assert.equal(await run("document.querySelector('#liveObsBar').hidden"),true,'no OBS bar while scene sync is off');
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("document.querySelectorAll('#diagnosticsSection .readiness-row').length>0",'the readiness checks');
+ assert.equal(await run("[...document.querySelectorAll('#diagnosticsSection .readiness-dot')].every(d=>['ok','warn','info'].some(c=>d.classList.contains(c)))"),true,'each check has a status dot');
+ await run("window.__copied='';navigator.clipboard.writeText=text=>{window.__copied=text;return Promise.resolve();}");
+ await run("document.querySelector('#copyProblemReport').click()");
+ await until("window.__copied.length>20&&document.querySelector('.diag-copy-note')?.textContent.includes('Copied')",'the problem report copied');
+ assert.equal(await run("document.querySelector('.diag-report').textContent===window.__copied"),true,'the copied text is the report shown');
+ // Projector display: Automatic plus whatever screens there are.
+ await until("document.querySelector('#setProjectorDisplay option[value=\"\"]')?.textContent.startsWith('Automatic')",'the display picker');
+ // OBS scene sync: off, with the default address, and rules that save.
+ await until("document.querySelector('#obsWsUrl')?.value.startsWith('ws://')&&document.querySelector('#obsWsStatus').textContent.startsWith('Off')",'the OBS panel, switched off');
+ assert.equal(await run("document.querySelector('#obsWsEnabled').checked"),false);
+ assert.equal(await run("document.querySelector('#obsRule-scripture').getAttribute('list')"),'obsSceneOptions');
+ await run("{const f=document.querySelector('#obsRule-scripture');f.value='Bible scene';f.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-extras=obs-save]').click();}");
+ await until("fetch('/api/obs/status').then(r=>r.json()).then(s=>s.rules.scripture==='Bible scene'&&!s.enabled)",'the OBS rule saved, sync still off');
+ await until("document.querySelector('#obsRule-scripture')?.value==='Bible scene'",'the saved rule shown again');
+ // A quick text added here is kept by the companion.
+ await run("for(const [id,v] of [['qtLabel','Test notice'],['qtHeading','Choir practice'],['qtBody','Saturday at 4 pm']]){const f=document.querySelector('#'+id);f.value=v;f.dispatchEvent(new Event('input',{bubbles:true}));}document.querySelector('[data-extras=qt-add]').click();");
+ await until("fetch('/api/settings').then(r=>r.json()).then(s=>s.quickTexts.some(q=>q.label==='Test notice'&&q.heading==='Choir practice'))",'the quick text saved');
+ await until("[...document.querySelectorAll('#quickTextsSection .quick-text-row strong')].some(s=>s.textContent==='Test notice')",'the quick text listed');
+ assert.equal(await run("document.querySelector('#qtLabel').value"),'','the add form clears');
+ // Backups: a backup with a different show title, restored with the two-step button.
+ const state=await (await fetch(site+'api/state')).json(),saved=structuredClone(state.library);
+ saved.shows.find(s=>s.id===saved.activeShowId).draft.title='Restored From Backup';
+ await writeFile(path.join(dir,'data','backups','session-2099-01-01T00-00-00-000Z.json'),JSON.stringify({library:saved,draft:saved.shows[0].draft}));
+ await run("document.querySelector('[data-extras=backups-refresh]').click()");
+ await until("[...document.querySelectorAll('#backupsSection .backup-row')].some(r=>r.textContent.includes('Restored From Backup'))",'the backup listed');
+ await run("[...document.querySelectorAll('#backupsSection .backup-row')].find(r=>r.textContent.includes('Restored From Backup')).querySelector('[data-extras=backup-restore]').click()");
+ await until("document.querySelector('[data-extras=backup-confirm]')&&document.querySelector('[data-extras=backup-cancel]')",'the confirm step');
+ assert.notEqual(await run("document.querySelector('#sessionTitle').value"),'Restored From Backup','nothing restored before Confirm');
+ await run("document.querySelector('[data-extras=backup-confirm]').click()");
+ await until("document.querySelector('#sessionTitle').value==='Restored From Backup'",'the studio to follow the restored shows');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Restored From Backup'))",'the companion to keep the restored shows');
+ await wait(1200);
+ assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.find(x=>x.id===s.library.activeShowId).draft.title)"),'Restored From Backup','the studio does not save its older shows over the restore');
+ await run("document.querySelector('#settingsDialog').close()");
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('The phone: a stage message is sent, hidden and cleared, and a quick text chip fills the text and sends it',{skip},async()=>{
+ await open();
+ await run("fetch('/api/remote/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'batch two pass'})})");
+ await run("fetch('/api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true})})");
+ await cdp('Page.navigate',{url:'http://127.0.0.1:'+(port+5)+'/remote'});
+ await until("document.querySelector('#password')&&!document.querySelector('#login').hidden",'phone login');
+ await run("document.querySelector('#password').value='batch two pass';document.querySelector('#login').requestSubmit()");
+ await until("!document.querySelector('#remote').hidden",'phone signed in');
+ await run("document.querySelector('#tab-more').click()");
+ const stage=async()=>(await (await fetch(site+'api/stage')).json()).message;
+ await run("document.querySelector('#stageMessageInput').value='Two minutes left';document.querySelector('#stageForm').requestSubmit()");
+ for(let i=0;i<100&&(await stage())?.text!=='Two minutes left';i++)await wait(50);
+ assert.equal((await stage())?.text,'Two minutes left');assert.equal((await stage()).hidden,false);
+ await until("!document.querySelector('#stageToggle').hidden&&document.querySelector('#stageToggle').textContent==='Hide'",'the Hide button');
+ await run("document.querySelector('#stageToggle').click()");
+ for(let i=0;i<100&&!(await stage())?.hidden;i++)await wait(50);
+ assert.equal((await stage()).hidden,true,'the message hidden from the stage');
+ await until("document.querySelector('#stageMessageStatus').textContent.includes('hidden')",'the phone to say it is hidden');
+ await run("document.querySelector('#stageClear').click()");
+ for(let i=0;i<100&&await stage();i++)await wait(50);
+ assert.equal(await stage(),null,'the message cleared');
+ // A preset chip fills the text form (one tap selects by default), and Send to live puts it on screen.
+ await until("[...document.querySelectorAll('#quickTexts button')].some(b=>b.textContent==='Car alert')",'the quick text chips');
+ await run("[...document.querySelectorAll('#quickTexts button')].find(b=>b.textContent==='Car alert').click()");
+ assert.equal(await run("document.querySelector('#textHeading').value"),'Parking notice');
+ assert.match(await run("document.querySelector('#textBody').value"),/blocking the exit/);
+ await run("document.querySelector('#textForm').requestSubmit()");
+ for(let i=0;i<100&&!(await (await fetch(site+'api/state')).text()).includes('Parking notice');i++)await wait(50);
+ const live=(await (await fetch(site+'api/state')).json()).live;
+ assert.match(JSON.stringify(live.slides[live.index]),/Parking notice/,'the quick text on screen');assert.equal(live.blank,false);
+ await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json',Origin:site.slice(0,-1)},body:JSON.stringify({enabled:false})});
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+ await open();
+});
+
+test('The stage display shows a highlighted word in the verse on screen and the next verse below it',{skip},async()=>{
+ await open();
+ await run('document.activeElement?.blur()');
+ await openQuickJump();
+ await cdp('Input.insertText',{text:'John 3:16'});
+ await until("document.querySelector('.palette-item.active .palette-title')?.textContent==='John 3:16'",'the verse in Quick jump');
+ await key('Enter',{modifiers:SHIFT});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.blank&&s.live.slides.length===1&&s.live.slides[0].text.includes('Sample verse 16'))",'John 3:16 alone on screen');
+ // Light up one word on screen, as a click in the Words panel does.
+ await run("fetch('/api/state').then(r=>r.json()).then(s=>{const highlights=[{word:'Sample',color:'#e5c68b',emphasis:'highlight',bold:false,italic:false}];return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,style:{...s.live.style,highlights,highlightWords:['Sample']},updated:Math.max(Date.now(),Number(s.live.updated||0))+1}})});})");
+ await cdp('Page.navigate',{url:site+'stage'});
+ await until("document.querySelector('#nowText mark')?.textContent==='Sample'",'the highlighted word on the stage screen');
+ assert.match(await run("document.querySelector('#nowText').textContent"),/Sample verse 16/);
+ await until("document.querySelector('#nextText')?.textContent.includes('Sample verse 17')",'the next verse on the stage screen');
+ assert.match(await run("document.querySelector('#nextLabel').parentElement.textContent"),/Next verse/);
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+ await open();
 });
