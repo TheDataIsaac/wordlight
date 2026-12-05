@@ -131,8 +131,8 @@ test('Import keeps library ids: the same file twice adds once, and repeats withi
 });
 test('An import over the library limit is refused whole',async()=>{
  const before=(await noFs('/api/songs')).body.native,tiny=song('Bulk');
- // 6,000 different songs (the same song repeated would be skipped as a duplicate).
- const big=await noFs('/api/songs/library/import',{method:'POST',body:{format:'wordlight-song-library',version:1,songs:Array.from({length:6000},(_,i)=>({...tiny,title:'Bulk '+i,id:undefined}))}});
+ // 20,000 different songs (the same song repeated would be skipped as a duplicate).
+ const big=await noFs('/api/songs/library/import',{method:'POST',body:{format:'wordlight-song-library',version:1,songs:Array.from({length:20000},(_,i)=>({...tiny,title:'Bulk '+i,id:undefined}))}});
  assert.equal(big.status,409);assert.match(big.body.error,/Nothing was imported/);assert.equal(big.body.added,0);
  assert.equal((await noFs('/api/songs')).body.native,before);
  assert.equal((await readdir(path.join(dir,'data-alone','songs'))).filter(f=>f.endsWith('.json')&&f!=='index.json').length,before,'no song files were left behind');

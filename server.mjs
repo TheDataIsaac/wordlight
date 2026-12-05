@@ -267,7 +267,7 @@ async function handleAssetsInner(req,res,url,trusted=false){
 // one queue with atomic writes; a damaged index is kept and reported, never replaced. Saving checks the modified time
 // the studio last saw, so an older copy cannot overwrite a newer one. Removed songs move to songs/removed/.
 // If the index cannot be written, the song files are put back as they were, so a failed change changes nothing.
-const SONG_LIBRARY_LIMIT=6000,SEARCH_BATCH=40,SONG_FILE_BYTES=50_000_000,songDir=path.join(dataDir,'songs'),songIndexFile=path.join(songDir,'index.json'),songUsageFile=path.join(songDir,'usage.json');
+const SONG_LIBRARY_LIMIT=20000,SEARCH_BATCH=40,SONG_FILE_BYTES=50_000_000,songDir=path.join(dataDir,'songs'),songIndexFile=path.join(songDir,'index.json'),songUsageFile=path.join(songDir,'usage.json');
 let easyWorshipImporting=false;
 const nativeId=id=>typeof id==='string'&&/^wl-[a-z0-9-]{8,60}$/.test(id);
 const songPath=id=>path.join(songDir,id+'.json');
