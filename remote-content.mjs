@@ -154,6 +154,8 @@ export function toggleWord(live,word){
  const look={accent:style.accent,theme:style.theme},color=nextHighlightColor({...look,notes:list});
  return {...live,style:withWords(style,[...list,...getHighlights({...look,notes:[{word,color}]})])};
 }
+// Clears every word lit on the screen showing now, in one tap.
+export function clearWords(live){return {...live,style:withWords(live.style||{},[])};}
 export function songScreen(live,song,position,line=''){
  // A search match opens at the slide holding that line, however the song is split on screen.
  const entryId='phone',matched=matchedSlide(songSlides(song,entryId).filter(s=>s.position===position),line);
@@ -162,7 +164,8 @@ export function songScreen(live,song,position,line=''){
  if(!screen.slides.some(s=>s.id===first))throw fail(404,'That part of the song is no longer there.');
  return {...screen,showTitle:song.title};
 }
+// Text typed on the phone may use simple Markdown: **bold**, - bullets, > quotes and ## headings.
 export function textScreen(live,heading,body){
- const slide=cleanTextSlide({id:'phone',heading,body,align:'center',fit:true});
+ const slide=cleanTextSlide({id:'phone',heading,body,align:'center',fit:true,markdown:true});
  return {...snapshot(draftWithLook(live,{title:heading||'Text',textSlides:[slide]})),showTitle:heading||'Text'};
 }

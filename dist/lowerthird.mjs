@@ -32,13 +32,17 @@ export function lowerThirdFlow(text,slide){
  const value=String(text??'');
  return slide?.song?value.trim():value.replace(/\s*\n\s*/g,' ').replace(/[ \t\u00a0]+/g,' ').trim();
 }
+import {stripMarkdown} from './markdown.mjs';
 // What a live slide shows in the band: heading, subheading, the slide text, a word study's explanation,
 // reference and version, and the credit. The decorative small heading and page numbers are left out.
 export function lowerThirdContent(slide,style={}){
  if(!slide)return null;
  const f=slide.format||{},credit=slide.type==='text'?f.attribution||'':style.scriptureAttribution||'';
  // A song's footer is its title, section and slide count, which the band leaves out: only the words go on camera.
- if(slide.type==='text')return {heading:slide.heading||f.heading||'',subtitle:slide.subtitle||f.subtitle||'',text:slide.text||'',reference:slide.song?'':f.footer||slide.reference||'',translation:'',credit};
+ if(slide.type==='text'){
+  const bodyText=f.markdown&&!slide.song?stripMarkdown(slide.text||'',{bullet:'• ',join:' · '}):slide.text||'';
+  return {heading:slide.heading||f.heading||'',subtitle:slide.subtitle||f.subtitle||'',text:bodyText,reference:slide.song?'':f.footer||slide.reference||'',translation:'',credit};
+ }
  if(slide.type==='study'&&slide.note){
   const n=slide.note;
   return {heading:n.word||'',subtitle:[n.original,n.transliteration,n.strong].filter(Boolean).join(' · '),text:slide.text||'',detail:n.meaning||'',reference:slide.reference||'',translation:slide.translation||'',credit};

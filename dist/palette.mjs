@@ -16,17 +16,25 @@ export function setupPalette(h){
  dialog.innerHTML='<div class="palette-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 21l-6-6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0"/></svg>'+
   '<input id="paletteQuery" class="palette-input" type="text" autocomplete="off" spellcheck="false" maxlength="120" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" aria-label="Quick jump" placeholder="Jump to a verse (John 3:16), song, item, quick message or action…"></div>'+
   '<ul id="paletteList" class="palette-list" role="listbox" aria-label="Results"></ul>'+
-  '<p class="palette-footer">↑↓ navigate · Enter open · Shift+Enter send · Esc close</p>';
+  '<p class="palette-footer">↑↓ navigate · Enter / Click open · Shift+Enter / Double-click send · Esc close</p>';
  const input=dialog.querySelector('#paletteQuery');
  input.addEventListener('input',()=>refresh(true));
  input.addEventListener('keydown',onKey);
  const list=dialog.querySelector('#paletteList');
- list.addEventListener('click',ev=>{const row=ev.target.closest('[data-index]');if(row)activate(Number(row.dataset.index),ev.shiftKey);});
+ let clickTimer=0,clickIdx=-1;
+ list.addEventListener('click',ev=>{
+  const row=ev.target.closest('[data-index]');if(!row)return;
+  const idx=Number(row.dataset.index),item=results[idx];
+  if(ev.shiftKey||!item?.send){clearTimeout(clickTimer);clickIdx=-1;activate(idx,ev.shiftKey);return;}
+  if(clickIdx===idx&&clickTimer){clearTimeout(clickTimer);clickIdx=-1;activate(idx,true);return;}
+  active=idx;paintActive(false);clickIdx=idx;
+  clearTimeout(clickTimer);clickTimer=setTimeout(()=>{clickTimer=0;clickIdx=-1;activate(idx,false);},260);
+ });
  list.addEventListener('mousemove',ev=>{const row=ev.target.closest('[data-index]');if(row&&Number(row.dataset.index)!==active){active=Number(row.dataset.index);paintActive(false);}});
  // A click on the backdrop (outside the box) closes it, as Esc does.
  dialog.addEventListener('click',ev=>{if(ev.target===dialog)closePalette();});
  dialog.addEventListener('close',()=>{
-  clearTimeout(songTimer);songRequest++;
+  clearTimeout(songTimer);clearTimeout(clickTimer);clickIdx=-1;songRequest++;
   const back=returnFocus;returnFocus=null;
   // Back to where the operator was, unless that place is now behind another open window.
   const top=[...document.querySelectorAll('dialog[open]')].pop();
@@ -66,13 +74,13 @@ function refresh(typed){
  const reference=bibleReference(query),list=[];
  if(reference)list.push({kind:'bible',group:'Bible',title:reference,detail:'Enter shows it in the preview · Shift+Enter sends it',send:true,run:sendNow=>hooks.lookupReference(reference,sendNow)});
  const add=(kind,group,rows)=>{let n=0;for(const row of rows){if(n>=LIMITS[kind])break;list.push({kind,group,...row});n++;}};
- add('item','Items in this show',(hooks.getShowItems?.()||[]).filter(i=>matches(words,i.title,i.detail,'item')).map(i=>({title:i.title,detail:i.detail,run:()=>i.jump()})));
+ add('item','Items in this show',(hooks.getShowItems?.()||[]).filter(i=>matches(words,i.title,i.detail,'item')).map(i=>({title:i.title,detail:i.detail,send:!!i.send,run:sendNow=>i.jump(sendNow)})));
  add('quick','Quick text',(hooks.getQuickTexts?.()||[]).filter(q=>matches(words,q.label,q.heading,q.body,'quick text message announcement')).map(q=>({title:q.label,detail:'Puts it on screen · '+[q.heading,q.body].filter(Boolean).join(' · '),run:()=>hooks.sendQuickText(q)})));
  const obs=hooks.getObsStatus?.();
  if(obs?.connected)add('scene','OBS scenes',(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',run:()=>hooks.switchObsScene(n)})));
  add('action','Actions',(hooks.getActions?.()||[]).filter(a=>matches(words,a.title,a.detail||'',a.keywords||'')).map(a=>({title:a.title,detail:a.detail||'',run:()=>a.run()})));
  // Song results arrive later, so they go last and never move what the arrow keys are on.
- if(!reference&&query===songQuery)add('song','Songs',songHits.map(hit=>({title:hit.name,detail:[hit.category,hit.line].filter(Boolean).join(' · ')||'Song',send:true,run:sendNow=>hooks.openSong(hit,sendNow)})));
+ if(!reference&&query===songQuery)add('song','Songs',songHits.map(hit=>({title:hit.name,detail:[hit.category,hit.line||hit.preview?.first].filter(Boolean).join(' · ')||'Song',send:true,run:sendNow=>hooks.openSong(hit,sendNow)})));
  const before=results[active];results=list;
  // Typing starts again at the top; songs arriving keep the highlighted row where it was.
  if(typed)active=0;else{const same=before?list.findIndex(r=>r.kind===before.kind&&r.title===before.title):-1;active=same>=0?same:Math.min(active,Math.max(0,list.length-1));}

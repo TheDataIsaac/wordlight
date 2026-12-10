@@ -25,11 +25,15 @@ import {setupGettingStarted,paintGettingStarted,reopenGettingStarted} from './ge
 import {showUpdates,refreshUpdates} from './update-setup.mjs';
 import {mountSettingsExtras,updateObsStatus,getObsStatus,sceneButtons,switchObsScene} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
-import {FONTS,THEMES,DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
+import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
+import {stripMarkdown} from './markdown.mjs';
+import {slidesPanelMarkup,applyMarkdownFormat} from './studio-slides.mjs';
+import {songViewControlsMarkup,songResultsMarkup,songSplitPreviewMarkup,songDetailMarkup} from './studio-songs.mjs';
+import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=v=>JSON.parse(JSON.stringify(v));
-const icons={book:'M3 4c4-1 6 0 9 2 3-2 5-3 9-2v15c-4-1-6 0-9 2-3-2-5-3-9-2zM12 6v15',screen:'M3 4h18v13H3zM8 21h8M12 17v4',arrow:'M5 12h14M14 7l5 5-5 5',plus:'M12 5v14M5 12h14',download:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',upload:'M12 16V3M7 8l5-5 5 5M4 16v5h16v-5',chevron:'M9 5l7 7-7 7',left:'M15 5l-7 7 7 7',check:'M5 12l4 4L19 6',spark:'M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z',search:'M21 21l-6-6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',copy:'M8 8h13v13H8zM16 8V3H3v13h5',expand:'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12'};
+const icons={book:'M3 4c4-1 6 0 9 2 3-2 5-3 9-2v15c-4-1-6 0-9 2-3-2-5-3-9-2zM12 6v15',screen:'M3 4h18v13H3zM8 21h8M12 17v4',arrow:'M5 12h14M14 7l5 5-5 5',plus:'M12 5v14M5 12h14',download:'M12 3v12M7 10l5 5 5-5M4 16v5h16v-5',upload:'M12 16V3M7 8l5-5 5 5M4 16v5h16v-5',chevron:'M9 5l7 7-7 7',left:'M15 5l-7 7 7 7',check:'M5 12l4 4L19 6',spark:'M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z',search:'M21 21l-6-6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',copy:'M8 8h13v13H8zM16 8V3H3v13h5',expand:'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',moon:'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12',sun:'M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0'};
 const icon=name=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(icons[name]||icons.book)+'"/></svg>';
 function load(key){try{return JSON.parse(localStorage.getItem(key));}catch{return null;}}
 let draft;try{draft=cleanDraft(load('wordlight-draft')||clone(DEFAULT));}catch{draft=clone(DEFAULT);}
@@ -38,8 +42,30 @@ const outputPage=['output','lower','graphics'].includes(new URLSearchParams(loca
 let library,libraryError='',recoveredLibrary=false;try{if(outputPage)throw null;const saved=readLibrary(localStorage,draft);library=saved.library;recoveredLibrary=saved.recovered;draft=activeShow(library).draft;}catch(err){if(err)libraryError=err.message;library=cleanLibrary(null,draft);}
 let saveStatusText=libraryError?'Saved data needs recovery':recoveredLibrary?'Recovered previous save':'Saved in this browser';
 const cachedLive=load('wordlight-live');let live=validLive(cachedLive)?cachedLive:{...snapshot(draft),blank:true};
-// Deck selection mode, the last thumbnail click (for double-click) and the last removed scene.
+// Deck selection mode, universal double-click detector, and the last removed scene.
 let deckSelecting=false,deckSelection=new Set(),lastCardClick=null,removedScene=null;
+let lastIntent={key:'',time:0,x:0,y:0};
+function dblIntent(key,ev){
+ if(!ev||ev.detail===0){lastIntent={key:'',time:0,x:0,y:0};return false;}
+ const near=Math.abs(ev.clientX-lastIntent.x)<16&&Math.abs(ev.clientY-lastIntent.y)<16;
+ const hit=lastIntent.key===key&&near&&(ev.detail>=2||(ev.timeStamp-lastIntent.time)<550);
+ lastIntent=hit?{key:'',time:0,x:0,y:0}:{key,time:ev.timeStamp,x:ev.clientX,y:ev.clientY};
+ return hit;
+}
+function resetIntent(){lastIntent={key:'',time:0,x:0,y:0};lastCardClick=null;}
+let uiTheme='dark';try{if(localStorage.getItem('wordlight-ui-theme')==='light')uiTheme='light';}catch{}
+function applyUiTheme(){
+ if(isOutput)return;
+ document.documentElement.dataset.uiTheme=uiTheme;
+ const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=uiTheme==='light'?'#f3f6fa':'#0f141b';
+ const btn=$('#uiThemeToggle');
+ if(btn){btn.innerHTML=icon(uiTheme==='dark'?'sun':'moon')+(uiTheme==='dark'?'Light':'Dark');btn.title=uiTheme==='dark'?'Switch to light studio theme':'Switch to dark studio theme';}
+}
+function toggleUiTheme(){
+ uiTheme=uiTheme==='dark'?'light':'dark';
+ try{localStorage.setItem('wordlight-ui-theme',uiTheme);}catch{}
+ applyUiTheme();
+}
 // Web studio pairing with the local companion, and its last known state (also shown in the live bar).
 let pairing=null;try{pairing=readPairing(localStorage);}catch{}
 let companion={state:pairing?'checking':'unpaired'},shownCompanionState='';
@@ -51,7 +77,19 @@ let pendingLive=null,latestSend=null;
 let graphicsAssets=[],graphicsUpload='logo',graphicsDraft=null,previewBackground=false,designAssets=false;
 // Previous/Next verse clicks waiting to be applied, and whether a step is running.
 let verseSteps=0,verseStepping=false,verseIntent=0;
-const songState={source:'all',native:0,query:'',category:'',items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[]};
+let savedSongView='cards';try{const v=localStorage.getItem('wordlight-song-view');if(['cards','compact','split'].includes(v))savedSongView=v;}catch{}
+const songState={source:'all',native:0,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false};
+const songPreviewCache=new Map();
+function cacheSong(id,song){songPreviewCache.delete(id);songPreviewCache.set(id,song);if(songPreviewCache.size>40)songPreviewCache.delete(songPreviewCache.keys().next().value);}
+// Non-destructive scratch preview when browsing songs from a Scripture or Presentation item (creates zero stray items).
+let songScratch=null;
+function buildScratchDraft(song,arrangementId){
+ const copy={...song,arrangementId:arrangementId||song.arrangementId};
+ return cleanDraft({schema:1,title:song.title,passage:'',reference:'',translation:'',includePassage:false,theme:draft.theme,font:draft.font,fontSize:draft.fontSize,bold:draft.bold,italic:draft.italic,brand:draft.brand,accent:draft.accent,fit:draft.fit,fitPadding:draft.fitPadding,backgroundAssetId:draft.backgroundAssetId,backgroundDim:draft.backgroundDim,referenceSize:draft.referenceSize,lowerReferenceSize:draft.lowerReferenceSize,referenceColor:draft.referenceColor,songs:[{entryId:'scratch-'+song.id,song:copy}]});
+}
+function previewDraft(){return songScratch?songScratch.draft:draft;}
+function clearSongScratch(){songScratch=null;}
+function refreshScratchLook(){if(!songScratch)return;const prev=songScratch.draft.previewId;songScratch.draft=buildScratchDraft(songScratch.song,songScratch.arrangementId);songScratch.draft.previewId=prev;}
 // The song being captured, and the chain of library saves so they reach the laptop in order.
 const capture={entryId:'',saving:Promise.resolve()};
 // Rundown state: the last item action that can be undone, whether Item actions is open, and item summaries.
@@ -194,33 +232,94 @@ function tip(text){return '<details class="tip"><summary aria-label="Help" title
 function label(text,id){return '<label class="label" for="'+id+'">'+text+'</label>';}
 function input(id,value,extra=''){return '<input class="input" id="'+id+'" value="'+e(value)+'" '+extra+'>';}
 function getNote(){const scope=activeTextSlide()?.id||'';return draft.notes.find(n=>n.id===draft.selectedNoteId&&(n.slideId||'')===scope);}
-function render(){
+function render(opts={}){
  if(isOutput){renderOutput();return;}
- // Rebuilding the studio would reset every scroll position; put them back afterwards. The side panel keeps
- // its position unless the tab changed.
- // The strip's position is stored for the item it shows; renderDeck restores the right item's position afterwards.
  const deck=$('#deck');if(deck&&deckScrollItem)deckScrolls.set(deckScrollItem,deck.scrollLeft);
- const sameTab=renderedTab===tab,spots=[['.main','scrollTop'],...(sameTab?[['.sidebar','scrollTop'],['#panel','scrollTop']]:[])].map(([sel,prop])=>[sel,prop,$(sel)?.[prop]||0]),pageX=window.scrollX,pageY=window.scrollY;
- renderStudio();renderedTab=tab;
- for(const [sel,prop,value] of spots){const el=$(sel);if(el&&value)el[prop]=value;}
- if(pageX||pageY)window.scrollTo(pageX,pageY);
+ const sameTab=renderedTab===tab,panelScroll=sameTab?($('#panel')?.scrollTop||0):0;
+ ensureStudioShell();
+ syncStudioChrome();
+ if(opts.panel!==false)renderPanel();
+ renderedTab=tab;
+ if(sameTab&&panelScroll&&$('#panel'))$('#panel').scrollTop=panelScroll;
+ renderPreview();renderSceneBar();renderDeck();renderLive();paintLiveObsBar();paintListenBar();paintNotices();paintGettingStarted();
 }
-let renderedTab=null;
-function renderStudio(){
- document.title=APP_NAME+(appInfo?.preview?' (preview)':'');
- $('#app').innerHTML='<header class="topbar"><a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span>CHURCH MEDIA'+(appInfo?.preview?' · PREVIEW':'')+'</span></a><div class="top-divider"></div><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" maxlength="100"><div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Export show file','export','download')+button('Present','present','screen','primary')+'<button class="button" data-action="refresh-presentation" title="Fetch fresh app files and reload the audience window. Saved shows stay intact. The screen may briefly flash.">Reload projector</button>'+'</div></header>'+
- '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div><div class="show-switch-bar"><label for="showSwitcher">CURRENT SHOW</label><select id="showSwitcher" aria-label="Current show">'+library.shows.map(s=>'<option value="'+e(s.id)+'" '+(s.id===library.activeShowId?'selected':'')+'>'+e(s.draft.title)+'</option>').join('')+'</select><span>'+library.shows.length+' saved show'+(library.shows.length===1?'':'s')+'</span></div><div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
- '<main class="main"><div class="main-heading">'+'<button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button>'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+(isLocal?button('Listen','listen-open')+button('Stage','stage-open')+button('Phone remote','phone-remote')+button('Settings','settings-open'):'')+'</div><div class="stage-pair"><section class="stage-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 &nbsp; / &nbsp; 1920 × 1080</span></div><div id="verseNav"></div><div id="preview" class="stage-frame" aria-label="Slide preview"></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">This copy shows:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full screen</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower third</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower third settings</button></div><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></section></div><div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','gold')+'</div></div><div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div><div class="deck-heading"><h2>Slides in this item</h2><span id="deckCount"></span></div><div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize slides','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate slide</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete slide</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo deletion</button><span class="deck-hint">Click to preview. Double-click to send to screen.</span></div><div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
- renderPanel();renderPreview();renderSceneBar();renderDeck();renderLive();paintLiveObsBar();paintListenBar();paintNotices();paintGettingStarted();
+let renderedTab=null,studioMounted=false,lastLocalTools=false,lastShowListSig='';
+function ensureStudioShell(){
+ if(studioMounted&&$('#panel')&&$('#preview'))return;
+ studioMounted=true;lastLocalTools=false;lastShowListSig='';
+ applyUiTheme();
+ $('#app').innerHTML='<header class="topbar">'+
+  '<a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span id="brandTag">CHURCH MEDIA</span></a>'+
+  '<div class="top-divider"></div>'+
+  '<div class="show-controls"><select id="showSwitcher" class="show-switcher" aria-label="Current show"></select><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" maxlength="100" placeholder="Show title"></div>'+
+  '<div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Export','export','download')+'<button class="button ghost" id="uiThemeToggle" data-action="ui-theme-toggle" type="button"></button><button class="button" data-action="refresh-presentation" title="Fetch fresh app files and reload the audience window. Saved shows stay intact. The screen may briefly flash.">Reload projector</button>'+button('Present','present','screen','primary')+'</div>'+
+ '</header>'+
+ '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div>'+
+ '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
+ '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+'<span id="localTools" class="local-tools"></span></div></div>'+
+ '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></section>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower 3rd setup</button></div><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></section></div>'+
+ '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
+ '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
+ '<div class="deck-heading"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div>'+
+ '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span></div>'+
+ '<div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
  $('#showSwitcher').addEventListener('change',ev=>switchShow(ev.target.value));
  $('#sessionTitle').addEventListener('input',ev=>{draft.title=ev.target.value;remember();});
+ applyUiTheme();
+}
+function syncStudioChrome(){
+ document.title=APP_NAME+(appInfo?.preview?' (preview)':'');
+ const tag=$('#brandTag');if(tag)tag.textContent='CHURCH MEDIA'+(appInfo?.preview?' · PREVIEW':'');
+ const title=$('#sessionTitle');if(title&&document.activeElement!==title&&title.value!==draft.title)title.value=draft.title;
+ const status=$('#saveStatus');if(status&&status.textContent!==saveStatusText)status.textContent=saveStatusText;
+ const sig=library.activeShowId+'|'+library.shows.map(s=>s.id+':'+s.draft.title).join('|');
+ if(sig!==lastShowListSig){
+  lastShowListSig=sig;
+  const sw=$('#showSwitcher');
+  if(sw){
+   sw.hidden=library.shows.length<2;
+   sw.innerHTML=library.shows.map(s=>'<option value="'+e(s.id)+'" '+(s.id===library.activeShowId?'selected':'')+'>'+e(s.draft.title)+'</option>').join('');
+  }
+ }
+ if(isLocal!==lastLocalTools){
+  lastLocalTools=isLocal;
+  const lt=$('#localTools');
+  if(lt)lt.innerHTML=isLocal?button('Listen','listen-open')+button('Stage','stage-open')+button('Phone','phone-remote')+button('Settings','settings-open'):'';
+ }
+ document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
 }
 function renderPanel(){
  if(tab==='slides')renderSlides();else if(tab==='passage')renderPassage();else if(tab==='songs')renderSongs();else if(tab==='words')renderWords();else renderDesign();
 }
+function bibleHistoryKey(h){return String(h?.reference||'').trim()+'|'+String(h?.translation||'').trim();}
+function captureBibleSnapshot(d){
+ return {
+  reference:d.reference||'',translation:d.translation||'',passage:d.passage||'',
+  verseRange:d.verseRange?clone(d.verseRange):null,
+  bibleVerses:Array.isArray(d.bibleVerses)?clone(d.bibleVerses):[],
+  scriptureAttribution:d.scriptureAttribution||'',
+  scriptureSource:d.scriptureSource?clone(d.scriptureSource):null,
+  notes:(d.notes||[]).filter(n=>!n.slideId).map(clone)
+ };
+}
+function recordBibleHistory(d,snap,trim=true){
+ if(!snap?.reference||!String(snap.passage||'').trim())return;
+ const list=Array.isArray(d.bibleHistory)?[...d.bibleHistory]:[],key=bibleHistoryKey(snap);
+ const existing=list.findIndex(h=>bibleHistoryKey(h)===key);
+ if(existing>=0)list[existing]=snap;else list.push(snap);
+ d.bibleHistory=trim?list.slice(-10):list;
+}
+function bibleHistoryMarkup(){
+ const hist=Array.isArray(draft.bibleHistory)?draft.bibleHistory:[];
+ if(!hist.length)return '';
+ const curKey=bibleHistoryKey(draft);
+ return '<div class="bible-history" id="bibleHistory"><span class="mini-label">Passages in this item (click preview · double-click send)</span><div class="note-chips">'+
+  hist.map((h,idx)=>{const active=bibleHistoryKey(h)===curKey;return '<button type="button" class="note-chip'+(active?' active':'')+'" data-action="bible-history-open" data-history-index="'+idx+'" title="Click to preview, double-click to send to screen">'+e(h.reference)+(h.translation?' <small>'+e(h.translation)+'</small>':'')+'</button>';}).join('')+
+ '</div></div>';
+}
 function renderPassage(){
- $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button primary" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select>'+button('Versions…','versions-open')+'</div>'+(isLocal?label('Second version under each verse','secondVersion')+'<select id="secondVersion">'+secondVersionOptions()+'</select>':'')+'<p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licences</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 licence</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details>';
+ $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button primary" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select>'+button('Versions…','versions-open')+'</div>'+(isLocal?label('Second version under each verse','secondVersion')+'<select id="secondVersion">'+secondVersionOptions()+'</select>':'')+'<p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licences</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 licence</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details>';
  $('#lookupStatus').insertAdjacentHTML('beforebegin',label('Passage layout','passageLayout')+'<select id="passageLayout"><option value="verses" '+(draft.passageLayout!=='flow'?'selected':'')+'>One verse per slide</option><option value="flow" '+(draft.passageLayout==='flow'?'selected':'')+'>Flowing text (split by length)</option></select>'+tip('Choose how this show displays a range. You can switch after lookup without downloading it again.')+'');
  $('#passageLayout').addEventListener('change',ev=>{draft.passageLayout=ev.target.value;draft.previewId='';remember();renderPreview();renderDeck();renderVerseNavigation();updateStats();});
  $('#lookupStatus').insertAdjacentHTML('afterend','<div id="panelVerseNav"></div>'+button('Add passage as new item','keep-passage','plus')+''+tip('Looks up the reference above as a separate Scripture item, for example a second reading. Look up changes the current Scripture item.')+'');renderVerseNavigation();
@@ -385,36 +484,20 @@ function bindBackgroundSection(){
  $('#bgDim')?.addEventListener('input',ev=>{draft.backgroundDim=Number(ev.target.value);$('label[for=bgDim]').textContent='Image overlay · '+draft.backgroundDim+' %';remember();renderPreview();});
 }
 document.addEventListener('click',ev=>{if(ev.target.closest('[data-action="background-upload"]')){graphicsUpload='slide-background';chooseFile($('#graphicsFile'));}});
-function highlight(text,words,fallback){return highlightSegments(text,words,fallback).map(s=>s.color?'<mark data-emphasis="'+safeEmphasis(s.emphasis)+'" style="--word-color:'+s.color+';--mark-ink:'+contrastInk(s.color)+';font-weight:'+(s.bold?'700':'inherit')+';font-style:'+(s.italic?'italic':'inherit')+'">'+e(s.text)+'</mark>':e(s.text)).join('');}
 function applyTokenStyle(b,h){b.dataset.emphasis=safeEmphasis(h.emphasis);b.style.setProperty('--word-color',h.color);b.style.setProperty('--mark-ink',contrastInk(h.color));b.style.fontWeight=h.bold?'700':'';b.style.fontStyle=h.italic?'italic':'';}
-function activeTextSlide(){const slide=deckFor(draft).find(s=>s.id===draft.previewId);return (draft.textSlides||[]).find(s=>s.id===slide?.sourceId);}
-function getStudyText(){const s=activeTextSlide();return s?[s.heading,s.subtitle,s.body].filter(Boolean).join('\n'):draft.passage;}
+function activeTextSlide(){if(songScratch)return null;const slide=deckFor(draft).find(s=>s.id===draft.previewId);return (draft.textSlides||[]).find(s=>s.id===slide?.sourceId);}
+function getStudyText(){const s=activeTextSlide();if(!s)return draft.passage;const body=s.markdown?stripMarkdown(s.body,{bullet:'',join:'\n'}):s.body;return [s.kicker,s.heading,s.subtitle,body].filter(Boolean).join('\n');}
 let observer;const observed=new WeakSet(),drawnStages=new WeakMap();
 function drawStage(frame,slide,style,blank=false,words=[]){
  if(!frame)return;
- words=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
- if(slide?.type==='text')style={...style,...Object.fromEntries(Object.entries(cleanTextSlide(slide.format)).filter(([k,v])=>['theme','font'].includes(k)&&v))};
- const t=THEMES[style.theme]||THEMES.midnight;
- const colors={...t,accent:safeColor(style.accent)||t.accent};const font=(FONTS[style.font]||FONTS.serif).css;
- if(slide?.type==='text'&&safeColor(slide.format?.background))colors.bg=safeColor(slide.format.background);
- const custom=Object.entries(colors).filter(([k])=>k!=='name').map(([k,v])=>'--'+k+':'+v).join(';');
- const note=slide?.note;const highlights=words.length?words:(note?[{word:note.word,color:safeColor(note.color)||colors.accent}]:[]);const noteColor=safeColor(note?.color)||highlights.find(h=>h?.word?.toLowerCase()===note?.word?.toLowerCase())?.color||colors.accent;
- const credit=slide?.type==='text'?slide.format?.attribution:[style.scriptureAttribution,slide?.second?style.secondAttribution:''].filter(Boolean).join(' · ');
  const transparent=frame.id==='outputStage'&&isTransparent;
- const slidePicture=!blank&&slide?.type==='text'?assetId(slide.format?.image):'',slidePictureFit=slide?.format?.imageFit==='cover'?'cover':'contain';
- const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(style.backgroundAssetId||'')&&!(slide.type==='text'&&safeColor(slide.format?.background))?style.backgroundAssetId:'',dim=Math.max(0,Math.min(80,Number(style.backgroundDim)||0));
- const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" decoding="sync" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" decoding="sync" alt="" src="'+e(assetUrl(slidePicture))+'">':'')+'<div class="stage-inner">'+
- (slide?.type==='text'?textSlideMarkup(slide,colors,words):(slide?'<div class="slide-kicker">'+e(style.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(style.fit?' fit-mode':'')+'" data-fit="'+!!style.fit+'" data-fit-pad="'+fitPadding(style.fitPadding)+'" style="--fit-pad:'+fitPadding(style.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'px;font-weight:'+(style.bold?'700':'400')+';font-style:'+(style.italic?'italic':'normal')+'">'+highlight(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlight(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'+
- (note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlight(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+e(note.original)+'</div>':'')+'<div class="study-meta">'+e([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+e(note.meaning)+'</p>':'')+'</div>':'')+'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(style.referenceSize)+'px'+(safeColor(style.referenceColor)?';color:'+safeColor(style.referenceColor)+';opacity:1':'')+'"><span>'+e(slide.reference)+' &nbsp; <span class="scripture-version">'+e(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+e(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>':'<div class="empty-stage">Add text or a Bible passage to begin.</div>'))+'</div></div>';
- // Same slide, style and credit: keep the fitted DOM (and timer overlay) instead of rebuilding and refitting.
- // Edits that don't show on the slide, and repeated live messages, used to redraw the screen each time.
- const key=html+'|'+(credit||'');
+ const {html,credit,key}=stageMarkup(slide,style,{blank,words,transparent,assetUrl,emptyHint:isOutput?'':'Add a slide, song, or Bible passage to begin.'});
  if(drawnStages.get(frame)===key&&frame.firstElementChild){if(frame.id==='preview')showFitNotice(frame);return;}
  const cover=fadeCover(frame);
  drawnStages.set(frame,key);frame.innerHTML=html;
- // A missing image (removed, or the companion is not running) leaves the theme color.
- frame.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;ev.target.nextElementSibling.hidden=true;},{once:true});
+ frame.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;if(ev.target.nextElementSibling)ev.target.nextElementSibling.hidden=true;},{once:true});
  frame.querySelector('.text-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
+ frame.querySelector('.split-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
  if(credit){const note=document.createElement('div');note.className='scripture-credit';note.textContent=credit+(credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'');frame.firstElementChild.append(note);}
  startFade(frame,cover);
  if(!observer)observer=new ResizeObserver(entries=>{for(const entry of entries)scaleFrame(entry.target);});
@@ -434,25 +517,31 @@ const refitStages=()=>document.querySelectorAll('.stage-frame').forEach(f=>{scal
 document.fonts?.ready.then(refitStages);document.fonts?.addEventListener?.('loadingdone',refitStages);
 {const fonts=document.createElement('link');fonts.rel='stylesheet';fonts.href='https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap';document.head.append(fonts);}
 function renderPreview(){
- const deck=deckFor(draft);const slide=deck.find(s=>s.id===draft.previewId)||deck[0];if(slide)draft.previewId=slide.id;
- drawStage($('#preview'),slide,draft,false,getHighlights(draft));renderVerseNavigation();paintTimers();updatePreviewCaption();
+ if(songScratch)refreshScratchLook();
+ const active=previewDraft(),deck=deckFor(active);
+ const slide=deck.find(s=>s.id===active.previewId)||deck[0];if(slide)active.previewId=slide.id;
+ drawStage($('#preview'),slide,active,false,songScratch?[]:getHighlights(draft));renderVerseNavigation();paintTimers();updatePreviewCaption();
 }
 function renderDeck(){
- const el=$('#deck');if(!el)return;const deck=deckFor(draft);
- const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length;
+ const el=$('#deck');if(!el)return;
+ const active=previewDraft(),deck=deckFor(active),scratching=!!songScratch;
+ const head=$('#deckHeadingTitle');if(head)head.textContent=scratching?'Previewing: '+songScratch.song.title:'Slides in this item';
+ const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
  const send=$('[data-action=send]');if(send)send.disabled=!deck.length;
- const del=$('#deletePreview');if(del){del.disabled=!deck.length;const selected=deck.find(s=>s.id===draft.previewId);del.textContent=selected?.song?'Delete song':'Delete slide';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
- const undo=$('#undoPreview');if(undo)undo.hidden=!(lastRemovedSlide||lastRemovedBible);const liveSlide=live.slides[live.index];
- $('#deckCount').textContent=deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights');
- const cards=deck.map((s,i)=>'<button class="slide-card '+(draft.previewId===s.id?'active':'')+(deckSelecting?' selecting':'')+(deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+draft.theme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.text].filter(Boolean).join(' · '):s.text))+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span>'+e(s.title.slice(0,36))+(liveInCurrentScene()&&liveSlide?.id===s.id&&!live.blank?'<span class="live-pin">'+(sameLiveVisual(s)?'ON SCREEN':'SENT COPY')+'</span>':'')+'</div></button>').join('')+ '<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>';
+ const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
+ const undo=$('#undoPreview');if(undo)undo.hidden=scratching||!(lastRemovedSlide||lastRemovedBible);const liveSlide=live.slides[live.index];
+ $('#deckCount').textContent=scratching?(deck.length+(deck.length===1?' slide':' slides')+' · Previewing from search (not added to show)'):(deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights'));
+ const cards=deck.map((s,i)=>{
+  const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
+  const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:active.theme;
+  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span>'+e(s.title.slice(0,36))+(!scratching&&liveInCurrentScene()&&liveSlide?.id===s.id&&!live.blank?'<span class="live-pin">'+(sameLiveVisual(s)?'ON SCREEN':'SENT COPY')+'</span>':'')+'</div></button>';
+ }).join('')+(scratching?'':'<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>');
  if(drawnDecks.get(el)!==cards){
   const left=el.scrollLeft,focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
   drawnDecks.set(el,cards);el.innerHTML=cards;
   if(!el.dataset.scrollMemory){el.dataset.scrollMemory='1';el.addEventListener('scroll',()=>{if(deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);},{passive:true});}
-  // Same item, same strip: keep where it was. Otherwise use this item's saved position.
-  const key=deckKey(),saved=key===deckScrollItem&&left?left:deckScrolls.get(key);deckScrollItem=key;
+  const key=scratching?'scratch:'+songScratch.song.id:deckKey(),saved=key===deckScrollItem&&left?left:deckScrolls.get(key);deckScrollItem=key;
   el.scrollLeft=saved??0;
-  // Show the selected slide if it is out of view (or on a first visit), scrolling only the strip.
   const card=el.querySelector('.slide-card.active');
   if(card&&(saved===undefined||card.offsetLeft<el.scrollLeft||card.offsetLeft+card.offsetWidth>el.scrollLeft+el.clientWidth))el.scrollLeft=Math.max(0,card.offsetLeft-24);
   if(focused)el.querySelector('[data-slide="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
@@ -515,19 +604,7 @@ function renderOutput(){
 // The live slide in a band over a transparent canvas. Blank, or nothing sent, leaves the canvas fully transparent.
 function drawLowerThird(frame,slide,style,blank,words,settings){
  if(!frame)return;
- const lt=cleanLowerThird(settings),content=blank?null:lowerThirdContent(slide,style);
- words=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
- const t=THEMES[style.theme]||THEMES.midnight,accent=safeColor(style.accent)||t.accent,font=(FONTS[(slide?.type==='text'&&slide.format?.font)||style.font]||FONTS.serif).css;
- const h=text=>highlight(text,words.length?words:(slide?.note?[{word:slide.note.word,color:safeColor(slide.note.color)||accent}]:[]),accent);
- const reference=lt.showReference?[content?.reference,content?.translation].filter(Boolean).join(' · '):'';
- // Keep the live slide's bold and italic: the text slide's own settings, or the Design settings for Bible slides.
- const f=slide?.type==='text'?cleanTextSlide(slide.format):null,weight=b=>b?'700':'400',slant=i=>i?'italic':'normal';
- const bodyStyle='font-weight:'+weight(f?f.bold:style.bold)+';font-style:'+slant(f?f.italic:style.italic);
- const headingStyle=f?'font-weight:'+weight(f.headingBold)+';font-style:'+slant(f.headingItalic):'',subtitleStyle=f?'font-weight:'+weight(f.subtitleBold)+';font-style:'+slant(f.subtitleItalic):'';
- const band=content&&(content.heading||content.subtitle||content.text||reference||content.credit)?'<div class="lower-band" data-fit="'+lt.fit+'" data-base-size="'+lt.fontSize+'" data-band-height="'+lt.height+'" style="'+lowerThirdBandStyle(lt)+';font-size:'+lt.fontSize+'px;text-align:'+(lt.align==='right'?'right':lt.align==='left'?'left':'center')+'">'+
-  (content.heading?'<div class="lower-heading" style="'+headingStyle+'">'+h(content.heading)+'</div>':'')+(content.subtitle?'<div class="lower-subtitle" style="'+subtitleStyle+'">'+h(content.subtitle)+'</div>':'')+(content.text?'<div class="lower-text'+(slide?.song?' lower-lines':'')+'" style="'+bodyStyle+'">'+h(lowerThirdFlow(content.text,slide))+'</div>':'')+(content.detail?'<div class="lower-detail">'+e(lowerThirdFlow(content.detail))+'</div>':'')+
-  (reference?'<div class="lower-ref" style="font-size:'+lowerReferenceSize(style.lowerReferenceSize)+'px">'+e(reference)+'</div>':'')+(content.credit?'<div class="lower-credit">'+e(content.credit)+(content.credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'')+'</div>':'')+'</div>':'';
- mountStage(frame,'<div class="stage-canvas lower-canvas'+(blank?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>');
+ mountStage(frame,lowerThirdMarkup(slide,style,{blank,words,settings}));
 }
 // The projector and OBS outputs fade from one slide to the next (0.4 s), as presentation apps do; Settings can turn it
 // off. A copy of the old slide is laid over the new one and faded out, so two opaque slides never dip to black halfway.
@@ -858,14 +935,27 @@ async function lookupPassage(delta=0,options={}){
   // or with Add passage as new item, it becomes a new Scripture item, checked complete before it is added. The screen
   // is unchanged either way.
   {const show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind,scene=activeScene(show);
+   clearSongScratch();
    if((options.newItem&&!isEmptyDraft(draft))||kind==='Song'||kind==='Presentation'){
     draft=addContent(show,reference,d=>applyBiblePassage(d,{...data,reference},tr),{reuseEmpty:false});summaryCache=new WeakMap();
    }else{
+    if(oldReference&&oldText.trim()&&oldReference!==reference){
+     recordBibleHistory(draft,captureBibleSnapshot(draft));
+    }
     if(autoName(scene.name)||scene.name===oldReference)renameScene(show,scene.id,reference);
     applyBiblePassage(draft,{...data,reference},tr);
    }}
   rememberRecent(localStorage,reference,tr);
-  remember();render();if(fellBack)toast('The companion is not reachable, so '+tr.toUpperCase()+' was looked up online.');else if(secondProblem)toast(secondProblem);else if(!options.quiet)toast(reference+' loaded in preview. Send to screen when ready.');
+  const keepVerseList=!!(options.fromResult&&tab==='passage'&&$('#verseResults')?.querySelector('[data-action=verse-result]'));
+  remember();render({panel:!keepVerseList});
+  if(keepVerseList){
+   const pt=$('#passageText'),rl=$('#referenceLabel'),vl=$('#versionLabel');
+   if(pt)pt.value=draft.passage;if(rl)rl.value=draft.reference;if(vl)vl.value=draft.translation;
+   updateStats();renderVerseNavigation();
+   const bh=$('#bibleHistory'),vr=$('#verseResults');
+   if(bh)bh.outerHTML=bibleHistoryMarkup();else if(vr&&draft.bibleHistory?.length)vr.insertAdjacentHTML('afterend',bibleHistoryMarkup());
+  }
+  if(fellBack)toast('The companion is not reachable, so '+tr.toUpperCase()+' was looked up online.');else if(secondProblem)toast(secondProblem);else if(!options.quiet)toast(reference+' loaded in preview. Send to screen when ready.');
   return true;
  }catch(err){if(request===lookupId&&showId===library.activeShowId){const el=$('#lookupStatus');if(el){el.textContent=err.message;el.className='small-note status-error';offerInstalledBibles(el,tr);}toast(err.message);}}
  finally{if(request===lookupId){lookupBusy=false;renderVerseNavigation();}}
@@ -876,6 +966,13 @@ async function lookupPassage(delta=0,options={}){
 // for a guess or for a short quote found word for word in several verses ("fear not").
 let verseSearch=null,verseSearchId=0,lastVerseClick=null,verseLoading=Promise.resolve(false);
 function paintVerseResults(){const el=$('#verseResults');if(el)el.innerHTML=verseResultsMarkup(verseSearch,draft.reference);}
+function syncVerseResultsSelection(){
+ const el=$('#verseResults');if(!el||!verseSearch?.results)return;
+ el.querySelectorAll('[data-action=verse-result]').forEach(btn=>{
+  const hit=verseSearch.results[Number(btn.dataset.resultIndex)];
+  btn.classList.toggle('active',!!hit&&hit.reference===draft.reference);
+ });
+}
 async function searchVerses(query){
  const request=++verseSearchId;
  if(!companionReady()){verseSearch={query,results:[],searched:[],error:'Finding a verse by its words needs the Wordlight companion with an installed Bible. Type the reference instead.'};paintVerseResults();return false;}
@@ -897,7 +994,8 @@ async function loadVerseResult(index){
  const hit=verseSearch?.results[index];if(!hit)return false;
  const field=$('#referenceLookup');if(field)field.value=hit.reference;
  const found=await lookupPassage(0,{fromResult:true});
- paintVerseResults();return found;
+ if($('#verseResults')?.querySelector('[data-action=verse-result]'))syncVerseResultsSelection();else paintVerseResults();
+ return found;
 }
 // An online version can fail mid-service. Another version is never used on its own; the operator gets one click to choose it.
 function offerInstalledBibles(el,tr){
@@ -1058,7 +1156,13 @@ async function restoreImages(images){
  designAssets=false;
 }
 async function exportSession(){remember();const show=activeShow(library),name=draft.title;try{downloadJSON(await withImages({format:'wordlight-library',version:1,savedAt:Date.now(),activeShowId:show.id,shows:[show]},[show]),name);}catch(err){toast(err.message);}}
-function currentSnapshot(id=draft.previewId){const show=activeShow(library);return {...snapshot(draft,id),timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),showId:show.id,showTitle:draft.title,sceneId:show.activeSceneId,sceneName:activeScene(show).name};}
+function currentSnapshot(id){
+ if(songScratch){
+  const targetId=id||songScratch.draft.previewId;
+  return {...snapshot(songScratch.draft,targetId),timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),showTitle:songScratch.song.title};
+ }
+ const show=activeShow(library);return {...snapshot(draft,id||draft.previewId),timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),showId:show.id,showTitle:draft.title,sceneId:show.activeSceneId,sceneName:activeScene(show).name};
+}
 // Live slides sent before scenes existed belong to the first scene.
 function liveInCurrentScene(){const show=activeShow(library);return live.showId===show.id&&(live.sceneId||MAIN_SCENE)===show.activeSceneId;}
 // The look of this item as a send would put it on screen (the same clean-ups as snapshot), so an unset value and its
@@ -1109,15 +1213,16 @@ document.addEventListener('click',async ev=>{
  if(t.dataset.wordColor){setWordColor(t.dataset.wordColor);renderWords();return;}
  if(t.dataset.theme){draft.theme=t.dataset.theme;draft.accent='';remember();render();return;}
  if(t.dataset.slide){
+  if(songScratch){
+   if(dblIntent('slide:'+t.dataset.slide,ev)){sendSlideToScreen(t.dataset.slide);return;}
+   songScratch.draft.previewId=t.dataset.slide;renderPreview();renderDeck();return;
+  }
   // Selecting never sends: select mode and Ctrl/Shift/Cmd-click only toggle the slide's item.
   if(deckSelecting||ev.shiftKey||ev.ctrlKey||ev.metaKey){toggleDeckSelection(t.dataset.slide);return;}
-  // Our own double-click detection: the first click can redraw the deck, which would lose a native dblclick.
-  // Keyboard activation (detail 0) never counts. timeStamp is input time, so a slow redraw does not matter.
-  const double=ev.detail>0&&lastCardClick?.id===t.dataset.slide&&ev.timeStamp-lastCardClick.time<450&&Math.abs(ev.clientX-lastCardClick.x)<8&&Math.abs(ev.clientY-lastCardClick.y)<8;
-  lastCardClick=double||!ev.detail?null:{id:t.dataset.slide,time:ev.timeStamp,x:ev.clientX,y:ev.clientY};
-  if(double){sendSlideToScreen(t.dataset.slide);return;}
+  if(dblIntent('slide:'+t.dataset.slide,ev)){sendSlideToScreen(t.dataset.slide);return;}
   draft.previewId=t.dataset.slide;const s=deckFor(draft).find(s=>s.id===draft.previewId);if(s?.note)draft.selectedNoteId=s.note.id;remember();renderPreview();renderDeck();if(s?.type==='text'&&!s.song){tab='slides';render();}else if(tab==='words')renderWords();else if(tab==='slides')renderSlides();return;}
  const a=t.dataset.action;if(!a)return;
+ if(a==='ui-theme-toggle'){toggleUiTheme();return;}
  if(a==='timer'||a.startsWith('timer-')){await handleTimerAction(a);return;}
  if(a==='clear-live-words'){clearLiveWords();return;}
  if(a==='copy-url'){try{await navigator.clipboard.writeText(t.dataset.url);toast(t.dataset.copied||'Copied. Paste it into the URL box in OBS.');}catch{toast('Select the address and press Ctrl+C to copy it.');}return;}
@@ -1135,33 +1240,50 @@ document.addEventListener('click',async ev=>{
  if(a==='verse-prev'||a==='verse-next'){stepVerse(a==='verse-prev'?-1:1);return;}
  if(a==='verse-results-close'){verseSearch=null;++verseSearchId;paintVerseResults();return;}
  if(a==='verse-result'){
-  const index=Number(t.dataset.resultIndex),double=ev.detail>0&&lastVerseClick?.index===index&&ev.timeStamp-lastVerseClick.time<450;
-  lastVerseClick=double||!ev.detail?null:{index,time:ev.timeStamp};
+  const index=Number(t.dataset.resultIndex),double=dblIntent('verse-result:'+index,ev);
   // The second click waits for the first click's verse to arrive, then sends it.
   if(double){const base=live.updated;await verseLoading;if(draft.reference!==verseSearch?.results[index]?.reference&&!await loadVerseResult(index))return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));return;}
   verseLoading=loadVerseResult(index);return;
  }
+ if(a==='bible-history-open'){
+  const idx=Number(t.dataset.historyIndex),entry=(draft.bibleHistory||[])[idx];if(!entry)return;
+  const key=bibleHistoryKey(entry),double=dblIntent('bible-hist:'+key,ev);
+  if(double){
+   const base=live.updated;
+   if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
+   const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));
+   return;
+  }
+  if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
+  return;
+ }
  if(a==='keep-passage'){lookupPassage(0,{newItem:true});return;}
- if(a.startsWith('item-')){handleItemAction(a,t);return;}
+ if(a.startsWith('item-')){handleItemAction(a,t,ev);return;}
  if(a==='phone-remote'){openPhoneRemote();return;}
  if(a==='palette-open'){openPalette();return;}
  if(a==='stage-open'){openStageDisplay();return;}
  if(a==='listen-open'){openListening();return;}
  if(a==='new-text'){addTextSlide('content');return;}
  if(a==='new-pictures'){if(!companionReady())return toast('Pictures are kept by the Wordlight companion. Start Wordlight on this computer first.');chooseFile($('#pictureFiles'));return;}
+ if(a==='slide-attach-picture'){if(!companionReady())return toast('Pictures are kept by the Wordlight companion. Start Wordlight on this computer first.');graphicsUpload='slide-picture';chooseFile($('#graphicsFile'));return;}
  if(a.startsWith('template-')){addTextSlide(a.slice(9));return;}
+ if(a==='slide-preset'){applySlidePreset(t.dataset.preset);return;}
+ if(a==='slide-header-style'){const s=activeTextSlide();if(s){s.headerStyle=t.dataset.headerStyle||'plain';s.preset='';remember();renderSlides();renderPreview();renderDeck();}return;}
+ if(a==='md-fmt'){const s=activeTextSlide(),ta=$('#textBody');if(s&&ta){const next=applyMarkdownFormat(ta,t.dataset.md);if(next!==null){s.body=next;forgetPages('text-'+s.id+'-page-');remember();renderPreview();renderDeck();}}return;}
+ if(a==='reset-header-color'){const s=activeTextSlide();if(s){s.headerColor='';remember();renderSlides();renderPreview();renderDeck();}return;}
  if(a==='remove-picture'){const s=activeTextSlide();if(s){s.image='';s.name='';remember();render();toast('Picture removed from this slide. It stays in the image library.');}return;}
- if(a==='reset-text-colors'){const s=activeTextSlide();if(s){s.headingColor='';s.bodyColor='';s.background='';remember();render();}return;}
+ if(a==='reset-text-colors'){const s=activeTextSlide();if(s){s.headingColor='';s.subtitleColor='';s.bodyColor='';s.background='';s.headerColor='';s.accent='';s.scrimColor='';s.lineHeight=null;s.tracking=null;remember();render();}return;}
  if(a==='duplicate-text'){duplicateTextSlide();return;}
  if(a==='delete-text'){deleteTextSlide();return;}
  if(a==='undo-slide'){restoreTextSlide();return;}
  if(a==='slide-earlier'||a==='slide-later'){movePreparedSlide(a==='slide-earlier'?-1:1);return;}
  if(a==='mark-selection'){markSelectedText();return;}
- if(a==='words'){tab='words';render();}
+ if(a==='words'){clearSongScratch();tab='words';render();}
  else if(a==='send'){
   // While a passage is still loading, the preview holds the one before it, which must not go up in its place.
-  if(lookupBusy&&!verseStepping&&draft.previewId.startsWith('passage'))return toast('Still finding that passage. Press again in a moment.');
-  const next=currentSnapshot(),sent=await publish(next);if(sent)toast(sentMessage('Your preview',sent));
+  if(!songScratch&&lookupBusy&&!verseStepping&&draft.previewId.startsWith('passage'))return toast('Still finding that passage. Press again in a moment.');
+  const next=currentSnapshot(),sent=await publish(next);
+  if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(songScratch?songScratch.song.title:'Your preview',sent));}
  }
  else if(a==='present')present();
  else if(a==='refresh-presentation')refreshPresentation();
@@ -1200,20 +1322,26 @@ $('#importFile').addEventListener('change',async ev=>{
 // base: the screen as it stood when the operator asked, so a song still loading cannot undo a Hide made meanwhile.
 async function sendPreview(base=live.updated){
  await songState.peeking.catch(()=>{});
- if(lookupBusy){toast('Still finding that passage. Press again in a moment.');return;}
- if(deckFor(draft).length)publish(currentSnapshot(),base);
+ if(!songScratch&&lookupBusy){toast('Still finding that passage. Press again in a moment.');return;}
+ const active=previewDraft();
+ if(deckFor(active).length){
+  const sent=await publish(currentSnapshot(),base);
+  if(sent&&songScratch)markSongUsed(songScratch.song.id);
+ }
 }
+const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open]';
 document.addEventListener('keydown',ev=>{
  // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
  if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();togglePalette();return;}
- if(document.querySelector('dialog[open]'))return;
+ if(document.querySelector(MODAL_LOCK_DIALOGS))return;
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
- if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput){ev.preventDefault();sendPreview();return;}
+ if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();sendPreview();return;}
  // A clicker sends Page Up and Page Down, so they work from any box or list, except where text is being edited.
  if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();moveLive(ev.key==='PageDown'?1:-1,true);return;}
- if(ev.target.closest('input,textarea,select,[contenteditable=true]')||$('#helpDialog').open)return;
+ if(ev.target.closest('input,textarea,select,[contenteditable=true]'))return;
  if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
- if(ev.key==='?'){ev.preventDefault();openSettings();return;}
+ if(ev.key==='?'&&!document.querySelector('dialog[open]')){ev.preventDefault();openSettings();return;}
+ if(ev.target.closest('dialog[open]'))return;
  if(jumpToSongSection(ev.key)){ev.preventDefault();return;}
  // Space steps the screen forward, as in other presentation apps, whatever button was last clicked.
  if(ev.key===' '&&!ev.target.closest('summary')){ev.preventDefault();moveLive(1,true);return;}
@@ -1221,37 +1349,72 @@ document.addEventListener('keydown',ev=>{
 });
 
 function fontOptions(value,follow=false){return (follow?'<option value="">Follow slide font</option>':'')+Object.entries(FONTS).map(([id,f])=>'<option value="'+id+'" '+(value===id?'selected':'')+'>'+f.name+'</option>').join('');}
-function typeControls(prefix,s){return '<div class="field-row"><div>'+label(prefix==='heading'?'Heading font':'Subheading font',prefix+'Font')+'<select id="'+prefix+'Font">'+fontOptions(s[prefix+'Font'],true)+'</select></div><div class="body-tools"><label><input id="'+prefix+'Bold" type="checkbox" '+(s[prefix+'Bold']?'checked':'')+'> <b>Bold</b></label><label><input id="'+prefix+'Italic" type="checkbox" '+(s[prefix+'Italic']?'checked':'')+'> <i>Italic</i></label></div></div>';}
 let lastRemovedSlide=null,lastRemovedBible=null,selectedTextPhrase='';
-function slideField(labelText,id,value,extra=''){return label(labelText,id)+input(id,value,extra);}
+function restoreBibleHistory(index){
+ const hist=draft.bibleHistory||[],entry=hist[index];if(!entry)return;
+ clearSongScratch();
+ const prevRef=draft.reference,prevKey=bibleHistoryKey(draft),nextKey=bibleHistoryKey(entry);
+ // Preserve the current passage in history without removing or reordering the clicked chip, so double-clicking hits the same passage.
+ if(prevRef&&draft.passage.trim()&&prevKey!==nextKey)recordBibleHistory(draft,captureBibleSnapshot(draft),false);
+ draft.reference=entry.reference;draft.translation=entry.translation||'';draft.passage=entry.passage;
+ draft.verseRange=entry.verseRange?clone(entry.verseRange):null;
+ draft.bibleVerses=Array.isArray(entry.bibleVerses)?clone(entry.bibleVerses):[];
+ draft.scriptureAttribution=entry.scriptureAttribution||'';
+ draft.scriptureSource=entry.scriptureSource?clone(entry.scriptureSource):null;
+ const slideNotes=(draft.notes||[]).filter(n=>n.slideId);
+ const restoredNotes=(entry.notes||[]).map(clone);
+ draft.notes=[...slideNotes,...restoredNotes];
+ draft.selectedNoteId=restoredNotes[0]?.id||slideNotes[0]?.id||'';
+ draft.includePassage=true;draft.previewId='passage-0';
+ const show=activeShow(library),scene=activeScene(show);
+ if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,entry.reference);
+ remember();render();
+}
+function applySlidePreset(presetId){
+ const preset=SLIDE_PRESETS.find(p=>p.id===presetId);if(!preset)return;
+ const s=activeTextSlide();
+ if(!s){addTextSlide(preset.patch.layout||'content',{...preset.patch,preset:preset.id,markdown:true});return;}
+ Object.assign(s,preset.patch,{preset:preset.id});
+ remember();renderSlides();renderPreview();renderDeck();
+}
 function renderSlides(){
  const s=activeTextSlide();
- $('#panel').innerHTML='<h3 class="section-title">Slides</h3><div class="template-buttons">'+[['title','Title'],['content','Heading + text'],['quote','Quote'],['split','Split layout']].map(([id,name])=>button(name,'template-'+id)).join('')+'</div><label class="toggle-row"><input id="includePassage" type="checkbox" '+(draft.includePassage!==false?'checked':'')+'>Include Bible / pasted passage</label>'+
- (lastRemovedSlide?button('Undo removed slide','undo-slide'):'')+
- (s?'<div class="slide-edit-toolbar">'+button('Duplicate','duplicate-text')+button('Earlier','slide-earlier')+button('Later','slide-later')+button('Delete slide','delete-text','','danger')+'</div>'+
- (s.image?'<div class="picture-controls">'+label('Picture'+(s.name?' · '+e(s.name):''),'textImageFit')+'<div class="field-row"><select id="textImageFit"><option value="contain" '+(s.imageFit!=='cover'?'selected':'')+'>Show the whole picture</option><option value="cover" '+(s.imageFit==='cover'?'selected':'')+'>Fill the screen (edges may be cut)</option></select>'+button('Remove picture','remove-picture')+'</div><p class="small-note">Text typed below appears over the picture.</p></div>':'')+
- slideField('Heading','textHeading',s.heading,'maxlength="400" placeholder="Add a heading"')+
- typeControls('heading',s)+slideField('Subheading','textSubtitle',s.subtitle,'maxlength="600" placeholder="Add a subheading (optional)"')+
- typeControls('subtitle',s)+label('Body text','textBody')+'<textarea id="textBody" rows="8" maxlength="30000" placeholder="Type or paste any text. Use a new line for each bullet.">'+e(s.body)+'</textarea><p class="small-note">Leave a blank line to start a new slide.</p>'+
- '<div class="body-tools"><label><input id="textBold" type="checkbox" '+(s.bold?'checked':'')+'> <b>Bold</b></label><label><input id="textItalic" type="checkbox" '+(s.italic?'checked':'')+'> <i>Italic</i></label><label><input id="textBullets" type="checkbox" '+(s.bullets?'checked':'')+'> Bullets</label></div>'+
- button('Format selected word or phrase','mark-selection')+''+tip('Select text in any field above, then click this button to highlight, underline, recolor, or outline it.')+''+
- '<div class="field-row"><div>'+label('Layout','textLayout')+'<select id="textLayout">'+[['title','Title'],['content','Heading + text'],['quote','Quote'],['split','Split layout']].map(([id,name])=>'<option value="'+id+'" '+(s.layout===id?'selected':'')+'>'+name+'</option>').join('')+'</select></div><div>'+label('Alignment','textAlign')+'<select id="textAlign">'+['left','center','right'].map(id=>'<option value="'+id+'" '+(s.align===id?'selected':'')+'>'+id[0].toUpperCase()+id.slice(1)+'</option>').join('')+'</select></div></div>'+
- '<div class="size-fields">'+[['Heading size','textHeadingSize',s.headingSize,36,160],['Subheading size','textSubtitleSize',s.subtitleSize,24,90],['Body size','textBodySize',s.bodySize,28,112]].map(([name,id,value,min,max])=>'<div>'+slideField(name,id,value,'type="number" min="'+min+'" max="'+max+'" step="2"')+'</div>').join('')+'</div><div class="field-row"><label class="toggle-row"><input id="textFit" type="checkbox" '+(s.fit?'checked':'')+'>Fit to screen</label><div>'+slideField('Fit padding (px)','textFitPadding',s.fitPadding,'type="number" min="'+FIT_PADDING.min+'" max="'+FIT_PADDING.max+'" step="4"')+'</div></div><p class="small-note" id="fitNotice">Sizes are in pixels on the 1920 × 1080 canvas.</p>'+tip('Fit scales heading, subheading and body together to fill the slide inside the padding. Turn it off to use the sizes above.')+''+
- '<div class="field-row"><div>'+label('Slide theme','textTheme')+'<select id="textTheme"><option value="">Follow Design</option>'+Object.entries(THEMES).map(([id,t])=>'<option value="'+id+'" '+(s.theme===id?'selected':'')+'>'+t.name+'</option>').join('')+'</select></div><div>'+label('Slide font','textFont')+'<select id="textFont">'+'<option value="">Follow Design</option>'+fontOptions(s.font)+'</select></div></div>'+
- '<div class="slide-colors">'+[['Heading color','textHeadingColor',s.headingColor||THEMES[s.theme||draft.theme].fg],['Text color','textBodyColor',s.bodyColor||THEMES[s.theme||draft.theme].fg],['Background','textBackground',s.background||THEMES[s.theme||draft.theme].bg]].map(([name,id,value])=>'<div>'+label(name,id)+'<input id="'+id+'" type="color" value="'+value+'"></div>').join('')+'</div>'+button('Reset slide colors','reset-text-colors')+
- slideField('Footer / credit','textFooter',s.footer,'maxlength="150" placeholder="Optional source, name, or reference"')+
- ''+tip('Long body text continues on additional slides. Your wording is kept.')+'':
- '<div class="subtle-card"><strong>Start with a layout above.</strong><p class="hint">Bible passages stay in the deck. Turn off “Include Bible / pasted passage” for a text-only presentation.</p></div>');
+ $('#panel').innerHTML=slidesPanelMarkup({slide:s,draft,lastRemovedSlide,companionReady:companionReady(),tip,button});
  $('#includePassage').addEventListener('change',ev=>{draft.includePassage=ev.target.checked;remember();renderPreview();renderDeck();});
  if(!s)return;
  $('#textImageFit')?.addEventListener('change',ev=>{s.imageFit=ev.target.value==='cover'?'cover':'contain';remember();renderPreview();renderDeck();});
- for(const [id,key] of [['headingFont','headingFont'],['headingBold','headingBold'],['headingItalic','headingItalic'],['subtitleFont','subtitleFont'],['subtitleBold','subtitleBold'],['subtitleItalic','subtitleItalic'],['textHeading','heading'],['textSubtitle','subtitle'],['textBody','body'],['textFooter','footer'],['textLayout','layout'],['textAlign','align'],['textHeadingSize','headingSize'],['textSubtitleSize','subtitleSize'],['textBodySize','bodySize'],['textTheme','theme'],['textFont','font'],['textHeadingColor','headingColor'],['textBodyColor','bodyColor'],['textBackground','background'],['textBold','bold'],['textItalic','italic'],['textBullets','bullets'],['textFit','fit'],['textFitPadding','fitPadding']]){
-  const el=$('#'+id);el.addEventListener('input',()=>{s[key]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;if(key==='fitPadding')s.fitPadding=fitPadding(el.value);if(key==='body')forgetPages('text-'+s.id+'-page-');if(s.attribution&&['heading','subtitle','body'].includes(key))s.attribution=adaptedCredit(s.attribution);remember();renderPreview();renderDeck();});
-  if(['textHeading','textSubtitle','textBody'].includes(id))el.addEventListener('select',()=>{selectedTextPhrase=el.value.slice(el.selectionStart,el.selectionEnd).trim();});
+ $('#textMarkdown')?.addEventListener('change',ev=>{s.markdown=ev.target.checked;remember();renderSlides();renderPreview();renderDeck();});
+ $('#textScrim')?.addEventListener('change',ev=>{s.scrim=ev.target.value;s.preset='';remember();renderSlides();renderPreview();renderDeck();});
+ const bindings=[
+  ['headingFont','headingFont'],['headingBold','headingBold'],['headingItalic','headingItalic'],
+  ['subtitleFont','subtitleFont'],['subtitleBold','subtitleBold'],['subtitleItalic','subtitleItalic'],
+  ['textKicker','kicker'],['textHeading','heading'],['textSubtitle','subtitle'],['textBody','body'],['textFooter','footer'],
+  ['textLayout','layout'],['textDisplay','display'],['textHeaderColor','headerColor'],['textAlign','align'],['textValign','valign'],
+  ['textHeadingSize','headingSize'],['textSubtitleSize','subtitleSize'],['textBodySize','bodySize'],
+  ['textLineHeight','lineHeight'],['textTracking','tracking'],
+  ['textShadow','shadow'],['textScrimColor','scrimColor'],['textScrimOpacity','scrimOpacity'],
+  ['textTheme','theme'],['textFont','font'],['textHeadingColor','headingColor'],['textSubtitleColor','subtitleColor'],['textBodyColor','bodyColor'],['textBackground','background'],
+  ['textBold','bold'],['textItalic','italic'],['textBullets','bullets'],['textFit','fit'],['textFitPadding','fitPadding']
+ ];
+ for(const [id,key] of bindings){
+  const el=$('#'+id);if(!el)continue;
+  el.addEventListener('input',()=>{
+   s[key]=el.type==='checkbox'?el.checked:(el.type==='number'||el.type==='range')?Number(el.value):el.value;
+   if(key==='fitPadding')s.fitPadding=fitPadding(el.value);
+   if(key==='lineHeight'){const lab=$('label[for=textLineHeight]');if(lab)lab.textContent='Line height · '+s.lineHeight;}
+   if(key==='tracking'){const lab=$('label[for=textTracking]');if(lab)lab.textContent='Letter spacing · '+s.tracking+'em';}
+   if(key==='scrimOpacity'){const lab=$('label[for=textScrimOpacity]');if(lab)lab.textContent='Scrim opacity · '+s.scrimOpacity+'%';}
+   if(['layout','display','align','valign','shadow'].includes(key))s.preset='';
+   if(key==='body')forgetPages('text-'+s.id+'-page-');
+   if(s.attribution&&['heading','subtitle','body'].includes(key))s.attribution=adaptedCredit(s.attribution);
+   remember();renderPreview();renderDeck();
+  });
+  if(['textHeading','textSubtitle','textBody','textKicker'].includes(id))el.addEventListener('select',()=>{selectedTextPhrase=el.value.slice(el.selectionStart,el.selectionEnd).trim();});
  }
 }
 function addTextSlide(layout,fields={}){
- const s=cleanTextSlide({id:crypto.randomUUID(),layout,align:layout==='title'||layout==='quote'?'center':'left',...fields});
+ clearSongScratch();
+ const s=cleanTextSlide({id:crypto.randomUUID(),layout,markdown:fields.markdown!==undefined?fields.markdown:!fields.image,align:layout==='title'||layout==='quote'||layout==='statement'||layout==='announce'?'center':'left',...fields});
  // Text slides belong to a Presentation item: from a Song or Scripture item a new one is made, checked complete
  // before it is added. The screen is unchanged.
  const show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind,scene=activeScene(show);
@@ -1283,21 +1446,14 @@ function deleteTextSlide(){const s=activeTextSlide();if(!s)return;lastRemovedBib
 function restoreTextSlide(){if(!lastRemovedSlide)return;if(draft.textSlides.length>=200)return toast('Remove a slide before restoring this one.');draft.textSlides.splice(lastRemovedSlide.index,0,lastRemovedSlide.slide);draft.slideOrder=lastRemovedSlide.order;draft.notes.push(...lastRemovedSlide.notes);draft.previewId='text-'+lastRemovedSlide.slide.id;lastRemovedSlide=null;remember();render();}
 function movePreparedSlide(delta){const s=deckFor(draft).find(x=>x.id===draft.previewId);if(!s)return;moveGroups(draft,[groupKey(s)],delta);remember();renderDeck();}
 function markSelectedText(){if(!selectedTextPhrase)return toast('Select a word or phrase in the heading, subheading, or body first.');if(selectedTextPhrase.length>200)return toast('Select up to 200 characters for one phrase.');addWord(selectedTextPhrase);}
-function textSlideMarkup(slide,colors,words){
- const f=cleanTextSlide(slide.format),h=(text)=>highlight(text,words,colors.accent);
- const heading=f.heading?'<h1 class="text-heading" data-base-size="'+f.headingSize+'" style="font-size:'+f.headingSize+'px;color:'+(f.headingColor||colors.fg)+';font-family:'+((FONTS[f.headingFont]||{}).css||'inherit')+';font-weight:'+(f.headingBold?'700':'400')+';font-style:'+(f.headingItalic?'italic':'normal')+'">'+h(f.heading)+'</h1>':'';
- const subtitle=f.subtitle?'<div class="text-subtitle" data-base-size="'+f.subtitleSize+'" style="font-size:'+f.subtitleSize+'px;font-family:'+((FONTS[f.subtitleFont]||{}).css||'inherit')+';font-weight:'+(f.subtitleBold?'700':'400')+';font-style:'+(f.subtitleItalic?'italic':'normal')+'">'+h(f.subtitle)+'</div>':'';
- const bodyStyle='font-size:'+f.bodySize+'px;font-weight:'+(f.bold?'700':'400')+';font-style:'+(f.italic?'italic':'normal')+';color:'+(f.bodyColor||colors.fg);
- const body=slide.text?(f.bullets?'<ul class="text-body text-bullets" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+slide.text.split(/\n/).filter(t=>t.trim()).map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>':'<div class="text-body" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+h(slide.text)+'</div>'):'';
- return '<div class="text-slide-layout layout-'+f.layout+(f.fit?' fit-mode':'')+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="text-align:'+f.align+';--fit-pad:'+f.fitPadding+'px"><div class="text-heading-group">'+heading+subtitle+'</div>'+body+'</div><div class="slide-footer"><span>'+e(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
-}
 
 let lookupBusy=false;
 let removedShow=null,organizerUndo=null,organizerSelection=new Set(),showSearch='';
 function switchShow(id){
  const show=library.shows.find(s=>s.id===id);if(!show)return;
+ clearSongScratch();songState.peekEntryId='';
  ++lookupId;++wordLookupId;lookupBusy=false;library.activeShowId=id;draft=show.draft;
- lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;tab='slides';
+ lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();tab='slides';
  remember();render();
 }
 function renderVerseNavigation(){
@@ -1305,7 +1461,7 @@ function renderVerseNavigation(){
  const nav='<div class="verse-navigation"><button class="button" data-action="verse-prev" title="Puts the previous verse on the live screen" '+(!ready?'disabled':'')+'>'+icon('left')+'Send previous verse</button><button class="button" data-action="verse-next" title="Puts the next verse on the live screen" '+(!ready?'disabled':'')+'>Send next verse'+icon('chevron')+'</button></div>';
  const message=lookupBusy?'Loading verse…':draft.verseRange?(draft.passageLayout==='flow'?'Previous and Next verse put the verse on screen. Flowing text is split by length.':'Previous and Next verse put the verse on screen, starting from the selected verse.'):ready?'Navigation follows the reference and version labels. Pasted text will be replaced.':'Look up a Bible reference to enable verse navigation.';
  const panel=$('#panelVerseNav');if(panel)panel.innerHTML=nav+'<p class="small-note">'+message+'</p>';
- const bar=$('#verseNav'),slide=deckFor(draft).find(s=>s.id===draft.previewId);
+ const bar=$('#verseNav'),slide=songScratch?null:deckFor(draft).find(s=>s.id===draft.previewId);
  if(bar)bar.innerHTML=slide&&slide.type!=='text'?'<div class="preview-verse-row"><span>'+e(slide.reference||draft.reference||'Bible passage')+'</span><span class="goes-live">These go live</span>'+nav+'</div>':'';
  const lookup=$('#lookupButton');if(lookup)lookup.disabled=lookupBusy;
 }
@@ -1714,9 +1870,14 @@ function forgetPages(prefix){
  draft.excludedSlides=(draft.excludedSlides||[]).filter(id=>!stale(id));draft.slideOrder=(draft.slideOrder||[]).filter(id=>!stale(id));
 }
 function sendSlideToScreen(id){
- const slide=deckFor(draft).find(s=>s.id===id);if(!slide)return;
- draft.previewId=id;remember();renderPreview();renderDeck();
- publish(currentSnapshot(id)).then(sent=>{if(sent)toast(sentMessage(slide.title||'Slide',sent));});
+ const active=previewDraft();
+ const slide=deckFor(active).find(s=>s.id===id);if(!slide)return;
+ active.previewId=id;
+ if(!songScratch)remember();
+ renderPreview();renderDeck();
+ publish(currentSnapshot(id)).then(sent=>{
+  if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(slide.title||'Slide',sent));}
+ });
 }
 function destinationOptions(){
  const show=activeShow(library);
@@ -1760,9 +1921,17 @@ function liveStillIn(show,scene){
  const deck=scene.id===show.activeSceneId?deckFor(draft):deckFor(scene.draft);
  return deck.some(x=>x.id===onScreen.id&&x.text===onScreen.text);
 }
-// The caption under the preview says when it shows the very slide that is on screen.
+// The caption under the preview says when it shows the very slide that is on screen, or when previewing a scratch song.
 function updatePreviewCaption(){
  const cap=$('#previewCaption');if(!cap)return;
+ if(songScratch){
+  const tag='scratch:'+songScratch.song.id;
+  if(cap.dataset.same!==tag){
+   cap.dataset.same=tag;
+   cap.innerHTML=icon('eye')+'<span>Previewing <strong>'+e(songScratch.song.title)+'</strong> · not in show</span> <button type="button" class="link-button" data-action="song-scratch-keep">+ Add item</button> <button type="button" class="link-button" data-action="song-scratch-close">Back</button>';
+  }
+  return;
+ }
  const same=sameLiveVisual(deckFor(draft).find(x=>x.id===draft.previewId));
  if(cap.dataset.same!==String(same)){cap.dataset.same=String(same);cap.innerHTML=icon('eye')+(same?'Same as on screen':'Preview only');}
 }
@@ -1771,16 +1940,21 @@ function renderSceneBar(){
  // A live change can redraw the list while a row has focus; focus returns to the same row.
  const had=document.activeElement?.closest?.('#rundown [data-action]'),focusKey=had?had.dataset.action+'|'+(had.dataset.item||''):'';
  const show=activeShow(library),liveId=liveItemId(show),scene=activeScene(show),current=summaryOf(show,scene);
- const rows=show.scenes.map(s=>{const {kind,count}=summaryOf(show,s),selected=s.id===show.activeSceneId;
-  return '<li><button class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+'><span class="item-kind">'+kind+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===liveId?(liveStillIn(show,s)?'<span class="item-live">LIVE</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button></li>';}).join('');
+ const many=show.scenes.length>1;
+ const rows=show.scenes.map((s,idx)=>{
+  const {kind,count}=summaryOf(show,s),selected=s.id===show.activeSceneId;
+  const kindCls=kind.toLowerCase();
+  const quick=many?'<span class="item-quick">'+(idx>0?'<button type="button" class="item-qbtn" data-action="item-row-up" data-item="'+e(s.id)+'" title="Move up" aria-label="Move '+e(s.name)+' up">↑</button>':'')+(idx<show.scenes.length-1?'<button type="button" class="item-qbtn" data-action="item-row-down" data-item="'+e(s.id)+'" title="Move down" aria-label="Move '+e(s.name)+' down">↓</button>':'')+'<button type="button" class="item-qbtn danger" data-action="item-row-remove" data-item="'+e(s.id)+'" title="Remove item" aria-label="Remove '+e(s.name)+'">×</button></span>':'';
+  return '<li class="item-li'+(selected?' selected':'')+'"><button type="button" class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+' title="Click to preview · Double-click to send to screen"><span class="item-kind kind-'+kindCls+'">'+kind+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===liveId?(liveStillIn(show,s)?'<span class="item-live">LIVE</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button>'+quick+'</li>';
+ }).join('');
  const plan=current.kind==='Mixed'?planSplit(draft,liveSlideIdFor(show)):null;
  const split=!plan?'':plan.error?'<p class="small-note">'+e(plan.error)+'</p>':'<p class="small-note">Split into '+plan.pieces.length+' items: '+e(plan.pieces.map(p=>(p.kind==='Song'?p.name:p.kind)+' ('+p.count+')').join(', '))+'.</p>'+button('Split into items','item-split');
  const listTop=el.querySelector('.item-list')?.scrollTop||0;
- el.innerHTML='<div class="rundown-head"><h3 class="section-title">Items</h3><div class="rundown-head-actions">'+(liveId&&liveId!==show.activeSceneId&&show.scenes.some(s=>s.id===liveId)?button('Go to live item','item-live'):'')+button('New item','item-new','plus')+'</div></div>'+
+ el.innerHTML='<div class="rundown-head"><h3 class="section-title">Items</h3><div class="rundown-head-actions">'+(liveId&&liveId!==show.activeSceneId&&show.scenes.some(s=>s.id===liveId)?button('Live item','item-live'):'')+button('New item','item-new','plus')+'</div></div>'+
   '<ol class="item-list">'+rows+'</ol>'+(itemUndo?.showId===show.id?button(itemUndo.label,'item-undo'):'')+
-  '<details class="item-actions"'+(itemMenuOpen?' open':'')+'><summary>Item actions</summary>'+label('Item name','itemName')+input('itemName',scene.name,'maxlength="80"')+
+  '<details class="item-actions"'+(itemMenuOpen?' open':'')+'><summary>Item settings &amp; bulk style</summary>'+label('Item name','itemName')+input('itemName',scene.name,'maxlength="80"')+
   '<div class="item-buttons">'+button('Earlier','item-earlier')+button('Later','item-later')+button('Duplicate','item-duplicate')+'<button class="button danger" data-action="item-remove"'+(show.scenes.length<2?' disabled':'')+'>Remove</button></div>'+split+
-  '<div class="item-buttons">'+button('Use this design in all items','item-design-all')+button('Use these word styles in all items','item-words-all')+'</div><p class="small-note">Items change the preview only. The screen keeps what you last sent.</p></details>';
+  '<div class="item-buttons">'+button('Apply design to all items','item-design-all')+button('Apply word styles to all','item-words-all')+'</div><p class="small-note">Click an item to preview; double-click to send its first slide straight to screen.</p></details>';
  // The list keeps its scroll when redrawn and moves only enough to show the current item.
  el.querySelector('.item-list').scrollTop=listTop;revealCurrentItem();
  el.querySelector('.item-actions').addEventListener('toggle',ev=>{itemMenuOpen=ev.target.open;});
@@ -1795,30 +1969,41 @@ function revealCurrentItem(){
 }
 window.addEventListener('resize',revealCurrentItem);
 function afterItemChange(message){
+ clearSongScratch();songState.peekEntryId='';
  const show=activeShow(library);draft=show.draft;summaryCache=new WeakMap();
- ++lookupId;++wordLookupId;lookupBusy=false;organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
+ ++lookupId;++wordLookupId;lookupBusy=false;organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();
  remember();render();if(message)toast(message);
 }
-function handleItemAction(action,t){
+function handleItemAction(action,t,ev){
  const show=activeShow(library),keep=(label,undo)=>{itemUndo={showId:show.id,label,undo};};
  try{
-  if(action==='item-open'){changeScene(t.dataset.item);return;}
-  if(action==='item-live'){const id=liveItemId(show);if(show.scenes.some(s=>s.id===id))changeScene(id);return;}
-  if(action==='item-new'){addItem(show,'');afterItemChange('New empty item. The screen is unchanged.');return;}
-  if(action==='item-duplicate'){const scene=addScene(show,activeScene(show).name+' copy',draft);switchScene(show,scene.id);afterItemChange('Item duplicated. The screen is unchanged.');return;}
+  if(action==='item-open'){
+   const id=t.dataset.item,double=dblIntent('item:'+id,ev);
+   changeScene(id,{quiet:true});
+   if(double){const first=deckFor(draft)[0];if(first)sendSlideToScreen(first.id);}
+   return;
+  }
+  if(action==='item-row-up'||action==='item-row-down'){moveScene(show,t.dataset.item,action==='item-row-up'?-1:1);remember();renderSceneBar();return;}
+  if(action==='item-row-remove'){const target=show.scenes.find(s=>s.id===t.dataset.item);if(!target||show.scenes.length<2)return;const name=target.name,removed=removeScene(show,target.id);keep('Undo remove',()=>restoreScene(show,removed));afterItemChange(name+' removed. Undo is under Items.');return;}
+  if(action==='item-live'){const id=liveItemId(show);if(show.scenes.some(s=>s.id===id))changeScene(id,{quiet:true});return;}
+  if(action==='item-new'){addItem(show,'');afterItemChange();return;}
+  if(action==='item-duplicate'){const scene=addScene(show,activeScene(show).name+' copy',draft);switchScene(show,scene.id);afterItemChange('Item duplicated.');return;}
   if(action==='item-earlier'||action==='item-later'){moveScene(show,show.activeSceneId,action==='item-earlier'?-1:1);remember();renderSceneBar();return;}
   if(action==='item-remove'){const name=activeScene(show).name,removed=removeScene(show,show.activeSceneId);keep('Undo remove',()=>restoreScene(show,removed));afterItemChange(name+' removed. Undo is under Items.');return;}
-  if(action==='item-split'){const undo=splitItem(show,liveSlideIdFor(show));keep('Undo split',()=>undoSplit(show,undo));afterItemChange('Split into '+undo.pieceIds.length+' items. The screen is unchanged.');return;}
+  if(action==='item-split'){const undo=splitItem(show,liveSlideIdFor(show));keep('Undo split',()=>undoSplit(show,undo));afterItemChange('Split into '+undo.pieceIds.length+' items.');return;}
   if(action==='item-design-all'){const before=applyDesignToAll(show);keep('Undo design for all items',()=>undoDesignToAll(show,before));afterItemChange('This design is now used in every item.');return;}
   if(action==='item-words-all'){const before=wordsToAll(show);keep('Undo word styles for all items',()=>undoWordsToAll(show,before));afterItemChange('These word styles are now in every item.');return;}
   if(action==='item-undo'&&itemUndo?.showId===show.id){const undo=itemUndo.undo;itemUndo=null;undo();afterItemChange('Undone.');}
  }catch(err){toast(err.message);}
 }
-function changeScene(id){
- const show=activeShow(library);if(id===show.activeSceneId)return;
+function changeScene(id,opts={}){
+ const show=activeShow(library);
+ const wasScratch=!!songScratch;clearSongScratch();songState.peekEntryId='';
+ if(id===show.activeSceneId){if(wasScratch)render();return;}
  ++lookupId;++wordLookupId;lookupBusy=false;switchScene(show,id);draft=show.draft;
  lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
- remember();render();toast(activeScene(show).name+' is in the preview. The screen is unchanged.');
+ remember();render();
+ if(!opts.quiet)toast(activeScene(show).name+' is in the preview.');
 }
 function handleDeckAction(action,t){
  if(!['deck-select','deck-all','deck-clear','page-earlier','page-later','page-duplicate','page-remove','page-copy','page-move','scene-new','scene-duplicate','scene-remove','scene-undo'].includes(action))return false;
@@ -1887,9 +2072,9 @@ function setupBookAutocomplete(field){
    // Sent from the screen as it stood now: if it is hidden or changed while the passage loads, nothing is sent.
    const base=live.updated;
    lookupPassage().then(async found=>{
-    // Loading a passage rebuilds the panel. The cursor goes back into the new box with its text selected, so the
+    // Loading a passage updates the panel. Keep the cursor in the box with its text selected, so the
     // next reference can be typed straight away and no letter lands on the page as a shortcut (B hides the screen).
-    const box=$('#referenceLookup');if(box&&document.activeElement===document.body){box.focus();box.select();}
+    const box=$('#referenceLookup');if(box&&(document.activeElement===document.body||document.activeElement===box)){box.focus();box.select();}
     if(!found||!send)return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));
    });
   }}
@@ -1957,7 +2142,7 @@ function showCompanion(result){
  const state=$('#pairingState');if(state)state.textContent=companionText()||'Not connected.';
  const viewers=$('#pairingViewers');if(viewers&&isLocal)viewers.textContent=companion.state==='connected'?describeViewers(companion.viewers):'';
 }
-function forgetCompanionSongs(){Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,freeshow:undefined});}
+function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,freeshow:undefined,highlight:0});}
 function forgetCompanionData(){installedBibles=null;nkjvState=null;designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
 async function mirrorCompanionLive(){
  const before=live,remote=await companionLive(pairing);
@@ -2012,8 +2197,8 @@ function renderPicker(){
   '<div class="picker-books" role="group" aria-label="Books">'+SECTIONS.map(([id,name])=>'<div class="picker-section sec-'+id+'" title="'+e(name)+'">'+books.filter(b=>b.section===id).map(b=>'<button type="button" class="book-chip'+(b.id===picker.book?' active':'')+(matches.has(b.id)?'':' dim')+'" data-action="picker-book" data-picker-book="'+b.id+'" title="'+e(b.english+(b.name!==b.english?' · '+b.name:''))+'" aria-pressed="'+(b.id===picker.book)+'">'+e(b.short)+'</button>').join('')+'</div>').join('')+'</div>'+
   '<div class="picker-body"><div><h3>'+(book?e(book.english)+' · chapter':'Chapter')+'</h3><div class="picker-grid" role="group" aria-label="Chapters">'+(book?Array.from({length:book.chapters},(_,i)=>'<button type="button" class="'+(picker.chapter===i+1?'active':'')+'" data-action="picker-chapter" data-picker-chapter="'+(i+1)+'" aria-pressed="'+(picker.chapter===i+1)+'">'+(i+1)+'</button>').join(''):'<p class="small-note">Choose a book.</p>')+'</div></div>'+
   '<div><h3>Verse</h3><div class="picker-grid" role="group" aria-label="Verses">'+(book&&picker.chapter?Array.from({length:versesIn(book.id,picker.chapter,tr)},(_,i)=>{const v=i+1,edge=sel?.start&&((sel.start.chapter===picker.chapter&&sel.start.verse===v)||(sel.end&&sel.end.chapter===picker.chapter&&sel.end.verse===v));return '<button type="button" class="'+(edge?'edge':inRange(picker.chapter,v)?'range':'')+'" data-action="picker-verse" data-picker-verse="'+v+'" aria-pressed="'+inRange(picker.chapter,v)+'">'+v+'</button>';}).join(''):'<p class="small-note">Choose a chapter.</p>')+'</div></div></div>'+
-  '<div class="picker-footer"><strong id="pickerReference">'+e(reference||'No passage chosen')+'</strong><span class="small-note">Click the first and last verse (Shift extends). Select only a chapter to load it all. Shift+Enter sends it to the screen.</span>'+button('Clear','picker-clear')+'<button class="button primary" data-action="picker-load"'+(reference?'':' disabled')+'>Load preview</button><button class="button gold" data-action="picker-send"'+(reference?'':' disabled')+'>'+icon('arrow')+'Send to screen</button></div>'+
-  (recent.length?'<div class="picker-recent"><span class="small-note">Recent</span>'+recent.map((r,i)=>'<button type="button" class="note-chip" data-action="picker-recent" data-picker-recent="'+i+'">'+e(r.reference)+' <small>'+e(r.translation.toUpperCase())+'</small></button>').join('')+'</div>':'');
+  '<div class="picker-footer"><strong id="pickerReference">'+e(reference||'No passage chosen')+'</strong><span class="small-note">Click verse to pick (double-click to send, Shift extends range). Shift+Enter sends to screen.</span>'+button('Clear','picker-clear')+'<button class="button primary" data-action="picker-load"'+(reference?'':' disabled')+'>Load preview</button><button class="button send-primary" data-action="picker-send"'+(reference?'':' disabled')+'>'+icon('arrow')+'Send to screen</button></div>'+
+  (recent.length?'<div class="picker-recent"><span class="small-note">Recent (double-click sends)</span>'+recent.map((r,i)=>'<button type="button" class="note-chip" data-action="picker-recent" data-picker-recent="'+i+'" title="Click to preview · Double-click to send">'+e(r.reference)+' <small>'+e(r.translation.toUpperCase())+'</small></button>').join('')+'</div>':'');
  const filter=$('#pickerFilter');
  filter.addEventListener('input',()=>{picker.filter=filter.value;renderPicker();});
  filter.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();const first=matchingBooks(filter.value,1)[0];if(first){picker.book=first.id;picker.chapter=0;picker.selection=null;picker.filter='';renderPicker();dialog.querySelector('[data-picker-chapter]')?.focus();}}});
@@ -2052,10 +2237,21 @@ function handlePickerAction(action,t,ev){
  if(action==='picker-close'){$('#pickerDialog').close();return;}
  if(action==='picker-book'){if(picker.book!==t.dataset.pickerBook){picker.book=t.dataset.pickerBook;picker.chapter=0;picker.selection=null;}renderPicker();return;}
  if(action==='picker-chapter'){picker.chapter=Number(t.dataset.pickerChapter);renderPicker();return;}
- if(action==='picker-verse'){picker.selection=pickVerse(picker.selection,{chapter:picker.chapter,verse:Number(t.dataset.pickerVerse)},ev.shiftKey);renderPicker();return;}
+ if(action==='picker-verse'){
+  const v=Number(t.dataset.pickerVerse);
+  if(!ev.shiftKey&&dblIntent('picker-verse:'+picker.book+':'+picker.chapter+':'+v,ev)){
+   picker.selection={start:{chapter:picker.chapter,verse:v},end:{chapter:picker.chapter,verse:v}};
+   const ref=pickedReference();if(ref)loadPickedReference(ref,undefined,true);
+   return;
+  }
+  picker.selection=pickVerse(picker.selection,{chapter:picker.chapter,verse:v},ev.shiftKey);renderPicker();return;
+ }
  if(action==='picker-clear'){picker.selection=null;renderPicker();return;}
  if(action==='picker-load'||action==='picker-send'){const ref=pickedReference();if(ref)loadPickedReference(ref,undefined,action==='picker-send');return;}
- if(action==='picker-recent'){const r=readRecent(localStorage)[Number(t.dataset.pickerRecent)];if(r)loadPickedReference(r.reference,r.translation);}
+ if(action==='picker-recent'){
+  const idx=Number(t.dataset.pickerRecent),r=readRecent(localStorage)[idx];if(!r)return;
+  loadPickedReference(r.reference,r.translation,dblIntent('picker-recent:'+idx,ev));
+ }
 }
 
 // Songs: search the song library by any lyric line and FreeShow by title, through the local companion, and copy a song into the show.
@@ -2064,21 +2260,45 @@ async function songApi(path){const r=await localFetch(path,{cache:'no-store',sig
 function songCreditLine(song){return [song.meta.author||song.meta.artist,song.meta.copyright,song.meta.ccli?'CCLI '+song.meta.ccli:''].filter(Boolean).join(' · ');}
 function songsInShow(){
  const entries=draft.songs||[];
- return '<h3 class="section-title song-subtitle">In this item</h3>'+(entries.length?entries.map(({entryId,song})=>'<div class="song-entry"><strong>'+e(song.title)+'</strong>'+(song.arrangements.length>1?'<select data-song-arrangement="'+e(entryId)+'" aria-label="Arrangement for '+e(song.title)+'">'+song.arrangements.map(a=>'<option value="'+e(a.id)+'" '+(a.id===song.arrangementId?'selected':'')+'>'+e(a.name)+' ('+a.order.length+')</option>').join('')+'</select>':'')+'<button class="button" data-action="song-preview" data-song-entry="'+e(entryId)+'">Preview</button><button class="button" data-action="song-edit" data-song-entry="'+e(entryId)+'">Edit</button><button class="button" data-action="song-export" data-song-entry="'+e(entryId)+'">Export</button><button class="button danger" data-action="song-remove" data-song-entry="'+e(entryId)+'">Remove</button></div>').join(''):'<p class="small-note">No songs yet.</p>')+(removedSong?button('Undo removed song','song-undo'):'')+'<div class="song-tools">'+button('New song','song-new','plus')+button('Import song file','song-import','upload')+(isLocal?button('Export library','song-library-export','download')+button('Import library','song-library-import','upload'):'')+'</div>';
+ return '<h3 class="section-title song-subtitle">In this item</h3>'+(entries.length?entries.map(({entryId,song})=>'<div class="song-entry"><button type="button" class="song-entry-name" data-action="song-preview" data-song-entry="'+e(entryId)+'" title="Click to preview · Double-click to send to screen"><strong>'+e(song.title)+'</strong></button>'+(song.arrangements.length>1?'<select data-song-arrangement="'+e(entryId)+'" aria-label="Arrangement for '+e(song.title)+'">'+song.arrangements.map(a=>'<option value="'+e(a.id)+'" '+(a.id===song.arrangementId?'selected':'')+'>'+e(a.name)+' ('+a.order.length+')</option>').join('')+'</select>':'')+'<button class="button sm" data-action="song-edit" data-song-entry="'+e(entryId)+'">Edit</button><button class="button sm" data-action="song-export" data-song-entry="'+e(entryId)+'">Export</button><button class="button sm danger" data-action="song-remove" data-song-entry="'+e(entryId)+'">Remove</button></div>').join(''):'<p class="small-note">No songs in this item yet.</p>')+(removedSong?button('Undo removed song','song-undo'):'')+'<div class="song-tools">'+button('New song','song-new','plus')+button('Import song file','song-import','upload')+(isLocal?button('Export library','song-library-export','download')+button('Import library','song-library-import','upload'):'')+'</div>';
+}
+function paintSongsInShow(){const el=$('#songsInItem');if(el){el.innerHTML=songsInShow();bindSongEntries();}}
+async function fetchSongCached(id){
+ if(songPreviewCache.has(id))return songPreviewCache.get(id);
+ const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(id));
+ cacheSong(id,song);return song;
 }
 function renderSongs(){
  const panel=$('#panel');
- if(!companionReady()){panel.innerHTML='<h3 class="section-title">Songs</h3><p class="hint">Connect OBS to search the song library on this computer. Songs already in this item still play here.</p>'+button('Connect OBS','help','screen')+songsInShow();bindSongEntries();return;}
- panel.innerHTML='<h3 class="section-title">Songs</h3><div class="lookup-row">'+input('songQuery',songState.query,'placeholder="Type any line you hear" maxlength="100" autocomplete="off" aria-label="Search songs by any line"')+'</div>'+tip('One click or Enter shows a song in the preview, at the line that matched. Another result replaces it, so the show stays tidy. Double-click, Shift+Enter or Send puts it on screen. Ctrl+Enter or + adds it to the show for later.')+
-  '<select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow']].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select>'+
-  '<p id="songStatus" class="small-note" aria-live="polite"></p><div id="songResults" class="song-results"></div><div id="songDetail"></div>'+captureTools()+songsInShow();
- $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),120);});
- $('#songQuery').addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();clearTimeout(songState.timer);topResult(ev.ctrlKey||ev.metaKey,ev.altKey||ev.shiftKey);}});
+ if(!companionReady()){panel.innerHTML='<h3 class="section-title">Songs</h3><p class="hint">Connect OBS to search the song library on this computer. Songs already in this item still play here.</p>'+button('Connect OBS','help','screen')+'<div id="songsInItem">'+songsInShow()+'</div>';bindSongEntries();return;}
+ if($('#songQuery')&&$('#songResults')){
+  const vb=$('#songViewBar');if(vb)vb.innerHTML=songViewControlsMarkup(songState.view);
+  paintSongResults();paintSongSplit();paintSongDetail();paintSongsInShow();
+  return;
+ }
+ panel.innerHTML='<div class="panel-head"><h3 class="section-title">Songs</h3><div id="songViewBar">'+songViewControlsMarkup(songState.view)+'</div></div>'+
+  '<div class="lookup-row">'+input('songQuery',songState.query,'placeholder="Search title or any lyric line…" maxlength="100" autocomplete="off" aria-label="Search songs by any line"')+'</div>'+
+  '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow']].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
+  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Click a song or section to preview in place. Double-click or Shift+Enter sends straight to screen. Ctrl+Enter or + Item adds as a separate item.')+'</div>'+
+  '<div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
+ $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),120);});
+ $('#songQuery').addEventListener('keydown',ev=>{
+  if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+   if(!songState.items.length)return;
+   ev.preventDefault();
+   songState.highlight=(songState.highlight+(ev.key==='ArrowDown'?1:-1)+songState.items.length)%songState.items.length;
+   paintSongResults();
+   const hit=songState.items[songState.highlight];
+   if(hit&&songState.view==='split')peekSong(hit,{scratchOnly:true});
+   $('#songResults .song-hit.active')?.scrollIntoView({block:'nearest'});
+   return;
+  }
+  if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();clearTimeout(songState.timer);topResult(ev.ctrlKey||ev.metaKey,ev.altKey||ev.shiftKey);}
+ });
  bindCaptureTools();
- $('#songCategory').addEventListener('change',ev=>{songState.category=ev.target.value;searchSongLibrary(false);});
- $('#songSource').addEventListener('change',ev=>{songState.source=ev.target.value;songState.category='';searchSongLibrary(false);});
- bindSongEntries();paintSongResults();paintSongDetail();
- // Only the list is filled in: redrawing the panel here would take the cursor out of the search box mid-word.
+ $('#songCategory').addEventListener('change',ev=>{songState.category=ev.target.value;songState.highlight=0;searchSongLibrary(false);});
+ $('#songSource').addEventListener('change',ev=>{songState.source=ev.target.value;songState.category='';songState.highlight=0;searchSongLibrary(false);});
+ bindSongEntries();paintSongResults();paintSongSplit();paintSongDetail();
  if(!songState.categories)songApi('/api/songs/categories').then(d=>{songState.categories=d.categories;songState.library=d.library;const list=$('#songCategory');if(list)list.innerHTML=songCategoryOptions();}).catch(err=>{songState.error=err.message;paintSongResults();});
  if(!songState.items.length&&!songState.error)searchSongLibrary(false);
 }
@@ -2092,49 +2312,114 @@ async function searchSongLibrary(append){
   const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source='+songState.source+'&category='+encodeURIComponent(songState.category)+'&offset='+offset+'&limit=50');songState.native=d.native;if('freeshow' in d){songState.freeshow=d.freeshow;songState.freeshowError=d.freeshowError;}
   if(request!==songState.request)return;
   songState.items=append?[...songState.items,...d.items]:d.items;songState.total=d.total;songState.library=d.library;songState.error='';
+  if(!append)songState.highlight=0;
  }catch(err){if(request===songState.request){songState.error=err.message;songState.items=[];}}
- paintSongResults();
+ paintSongResults();paintSongSplit();
  return request===songState.request;
 }
 function paintSongResults(){
  const list=$('#songResults'),status=$('#songStatus');if(!list)return;
- if(status)status.textContent=songState.error||(songState.freeshow===undefined?'Loading the song library…':songState.total+' found · '+songState.native+' in your library'+(songState.freeshow===null?(songState.freeshowError?' · '+songState.freeshowError:''):' · '+songState.freeshow+' in FreeShow'));
- if(!songState.error&&songState.freeshow!==undefined&&!songState.native&&!songState.freeshow&&!songState.query){list.innerHTML='<div class="empty-songs"><p><strong>No songs yet.</strong> Bring in the songs you already have (EasyWorship, ProPresenter, SongSelect, OpenLyrics, ChordPro, plain text or a Wordlight song library file), or type a new one.</p>'+button('Import songs','song-import-open','upload','primary')+' '+button('New song','song-new','plus')+'</div>';return;}
- if(songState.error){list.innerHTML=button('Retry','song-retry');return;}
- list.innerHTML=songState.items.map((s,i)=>'<div class="song-hit"><button class="song-row'+(songState.selected?.source.id===s.id?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen."><span>'+e(s.name)+'</span><small>'+songBadge(s)+e(s.artist||s.category)+'</small>'+(s.line?'<em>'+e(s.section?s.section+': ':'')+e(s.line)+'</em>':'')+'</button><button class="button" data-action="song-keep" data-song-index="'+i+'" title="Add to this show for later, without sending" aria-label="Add '+e(s.name)+' to this show">Add to show</button><button class="button" data-action="song-send" data-song-index="'+i+'" title="Put this part on screen">Send</button></div>').join('')+(songState.items.length<songState.total?button('Show more','song-more'):'');
- // Nothing found: the words can still go up, and the song is kept for next time.
- if(!songState.items.length&&songState.query.trim()&&songState.freeshow!==undefined)list.innerHTML='<p class="small-note">Not in the library.</p>'+button('Put these words on screen','song-capture-query','arrow','gold');
+ list.className='song-results view-'+songState.view;
+ if(status)status.textContent=songState.error||(songState.freeshow===undefined?'Loading the song library…':songState.total+' found · '+songState.native+' in library'+(songState.freeshow===null?(songState.freeshowError?' · '+songState.freeshowError:''):' · '+songState.freeshow+' in FreeShow'));
+ const selectedId=songScratch?.song?.id||songState.selected?.source?.id||songState.selected?.id||'';
+ list.innerHTML=songResultsMarkup({state:songState,view:songState.view,selectedId,highlightIndex:songState.highlight,button});
 }
-function songBadge(s){return s.source!=='wordlight'?'':s.status==='reserve'?'<b class="song-badge warn">Check first</b> ':s.status==='draft'?'<b class="song-badge warn">Draft</b> ':'<b class="song-badge">Library</b> ';}
+function syncSongResultsSelection(){
+ const list=$('#songResults');if(!list)return;
+ const selectedId=songScratch?.song?.id||songState.selected?.source?.id||songState.selected?.id||'';
+ list.querySelectorAll('.song-hit').forEach((card,i)=>{
+  const hit=songState.items[i];
+  const active=!!hit&&(selectedId===hit.id||(songState.highlight===i&&songState.view==='split'));
+  card.classList.toggle('active',active);
+  card.querySelector('.song-row')?.classList.toggle('active',active);
+ });
+}
+function paintSongSplit(){
+ const el=$('#songSplit');if(!el)return;
+ if(songState.view!=='split'){el.innerHTML='';return;}
+ const activeSong=songScratch?{...songScratch.song,arrangementId:songScratch.arrangementId}:songState.selected;
+ el.innerHTML=songSplitPreviewMarkup({song:activeSong,hit:songState.hit,loading:songState.splitLoading,creditLine:activeSong?songCreditLine(activeSong):''});
+}
 function songHit(t){return songState.items[Number(t.dataset.songIndex)];}
 function markSongUsed(id){if(/^wl-/.test(id))localFetch('/api/songs/library/used',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});}
-// One rule for everything: one click or Enter looks, double-click or Shift+Enter goes to the screen.
-// Looking at a song puts it in a temporary item, which the next look replaces, so browsing leaves no trail in the show.
-// Sending it or pressing + makes it a normal item.
-function showMatch(entryId,hit){
- const own=deckFor(draft).filter(x=>x.song?.entryId===entryId),part=own.filter(x=>x.song.position===hit?.position);
- draft.previewId=matchedSlide(part,hit?.line)?.id||part[0]?.id||own[0]?.id||draft.previewId;
+// Jumps previewDraft to the matched lyric line, a requested section label, or an explicit section position.
+function showMatch(targetDraft,entryId,hit,opts={}){
+ const own=deckFor(targetDraft).filter(x=>x.song?.entryId===entryId);
+ if(Number.isInteger(opts.position)){
+  const byPos=own.find(x=>x.song.position===opts.position);
+  if(byPos){targetDraft.previewId=byPos.id;return;}
+ }
+ if(opts.section){
+  const want=opts.section.toLowerCase();
+  const bySec=own.find(x=>String(x.song.section||'').toLowerCase()===want);
+  if(bySec){targetDraft.previewId=bySec.id;return;}
+ }
+ const part=own.filter(x=>x.song.position===hit?.position);
+ targetDraft.previewId=matchedSlide(part,hit?.line)?.id||part[0]?.id||own[0]?.id||targetDraft.previewId;
 }
-function peekSong(hit){
+function peekSong(hit,opts={}){
  const mine=++songState.peekRequest,startedIn=activeShow(library).id+':'+activeShow(library).activeSceneId;
+ songState.splitLoading=songState.view==='split'&&!songPreviewCache.has(hit.id);
+ if(songState.splitLoading)paintSongSplit();
  songState.peeking=(async()=>{
-  const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(hit.id));
-  // A newer look has started, or the operator has moved to another show or item, so this answer is out of date.
+  const loaded=await fetchSongCached(hit.id);
+  const song=clone(loaded);
   if(mine!==songState.peekRequest||startedIn!==activeShow(library).id+':'+activeShow(library).activeSceneId)return false;
-  const show=activeShow(library),entry={entryId:crypto.randomUUID(),song},old=(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId);
-  if(old&&draft.songs.length===1){
+  songState.splitLoading=false;
+  const show=activeShow(library),scene=activeScene(show),kind=itemSummary(draft,deckFor(draft)).kind;
+  const existingOne=kind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
+  const inPlace=!opts.scratchOnly&&(kind==='Empty'||!!existingOne);
+  if(inPlace){
+   clearSongScratch();
+   // Clicking a section pill or re-clicking the song already in this item just jumps preview without rewriting or saving.
+   if(existingOne&&existingOne.song.id===song.id){
+    songState.selected=existingOne.song;songState.hit=hit;songState.arrangementId=existingOne.song.arrangementId;
+    showMatch(draft,existingOne.entryId,hit,opts);
+    renderPreview();renderDeck();
+    if(tab==='songs'){syncSongResultsSelection();paintSongSplit();paintSongDetail();}
+    return true;
+   }
+   const wasCommitted=!!existingOne&&existingOne.entryId!==songState.peekEntryId;
+   const prevEntry=wasCommitted?clone(existingOne):null,prevSceneName=scene.name,prevTitle=existingOne?.song?.title||'';
+   const entry={entryId:crypto.randomUUID(),song};
    cleanDraft({...draft,songs:[entry]});
-   if(activeScene(show).name===old.song.title)renameScene(show,show.activeSceneId,song.title);
+   if(autoName(scene.name)||scene.name===prevTitle)renameScene(show,show.activeSceneId,song.title);
    draft.songs=[entry];
-  }else draft=addContent(show,song.title,d=>{d.songs=[...(d.songs||[]),entry];});
-  summaryCache=new WeakMap();
-  songState.peekEntryId=entry.entryId;songState.selected=song;songState.hit=hit;songState.arrangementId=song.arrangementId;
-  showMatch(entry.entryId,hit);remember();render();
+   summaryCache=new WeakMap();
+   songState.peekEntryId=entry.entryId;songState.selected=song;songState.hit=hit;songState.arrangementId=song.arrangementId;
+   showMatch(draft,entry.entryId,hit,opts);
+   remember();
+   render({panel:tab!=='songs'});
+   if(tab==='songs'){syncSongResultsSelection();paintSongSplit();paintSongDetail();paintSongsInShow();}
+   if(wasCommitted&&prevEntry){
+    const targetShowId=show.id,targetSceneId=show.activeSceneId;
+    toast('Replaced '+prevTitle+' with '+song.title+' in this item.',{action:{label:'Undo',run:()=>{
+     const s=library.shows.find(x=>x.id===targetShowId);
+     const d=s&&sceneDraft(s,targetSceneId);
+     if(!d||d.songs?.length!==1||d.songs[0].entryId!==entry.entryId)return;
+     d.songs=[prevEntry];renameScene(s,targetSceneId,prevSceneName);
+     if(s.id===library.activeShowId&&s.activeSceneId===targetSceneId){
+      draft=d;songState.peekEntryId='';songState.selected=prevEntry.song;songState.arrangementId=prevEntry.song.arrangementId;
+      draft.previewId=deckFor(draft)[0]?.id||'';summaryCache=new WeakMap();
+     }
+     remember();render();
+    }}});
+   }
+  }else{
+   // Non-destructive scratch preview when working in a Scripture or Presentation item: zero stray items added!
+   const scDraft=buildScratchDraft(song,song.arrangementId);
+   const entryId='scratch-'+song.id;
+   songScratch={song,hit,entryId,arrangementId:song.arrangementId,draft:scDraft};
+   songState.selected=song;songState.hit=hit;songState.arrangementId=song.arrangementId;
+   showMatch(scDraft,entryId,hit,opts);
+   renderPreview();renderDeck();
+   if(tab==='songs'){syncSongResultsSelection();paintSongSplit();paintSongDetail();}
+  }
   return true;
  })();
  return songState.peeking;
 }
-// Sending the temporary item turns it into a normal one and counts the song as used.
+// Sending marks the song as used and clears the temporary peek flag.
 function songWentLive(){
  const id=live.slides[live.index]?.song?.entryId;if(!id||id!==songState.peekEntryId)return;
  const entry=(draft.songs||[]).find(x=>x.entryId===id);if(entry)markSongUsed(entry.song.id);
@@ -2142,26 +2427,32 @@ function songWentLive(){
 }
 async function sendPeeked(hit,base){
  if(hit.status==='reserve'&&settings().checkFirst){toast('Read these words first, then press Shift+Enter. This song has not been checked.');return;}
- const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(hit.name,sent));
+ const sent=await publish(currentSnapshot(),base);
+ if(sent){markSongUsed(hit.id);toast(sentMessage(hit.name,sent));}
 }
 async function keepSong(hit){
- // The song being looked at only needs to stop being temporary.
- const peeked=(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId);
- if(peeked?.song.id===hit.id){songState.peekEntryId='';markSongUsed(hit.id);toast(hit.name+' stays in this show.');return;}
- const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(hit.id));
+ if(songScratch&&songScratch.song.id===hit.id){
+  const songCopy={...clone(songScratch.song),arrangementId:songScratch.arrangementId};
+  clearSongScratch();
+  addSongEntry(songCopy,false,hit);markSongUsed(hit.id);return;
+ }
+ const inItem=(draft.songs||[]).length===1&&draft.songs[0].song.id===hit.id;
+ if(inItem){songState.peekEntryId='';markSongUsed(hit.id);toast(hit.name+' is in this item.');return;}
+ const song=clone(await fetchSongCached(hit.id));
  addSongEntry(song,false,hit);markSongUsed(hit.id);
 }
-// Enter in the search box looks at the best match; Ctrl+Enter adds it to the show.
+// Enter in the search box looks at the highlighted (or top) match; Ctrl+Enter adds it as a new item.
 async function topResult(keep,send=false){
  if(!songState.query.trim()){if(send)sendPreview();return;}
  const base=live.updated;
- // Typing again while this search runs makes its answer old, and an old list must not choose the song.
  try{
   if(!await searchSongLibrary(false))return;
-  const hit=songState.items[0];if(!hit)return;
-  // The song already in the preview has been read, so a second Shift+Enter sends even a Check first song.
-  const peeked=(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId);
-  if(send&&peeked?.song.id===hit.id){showMatch(peeked.entryId,hit);remember();renderPreview();renderDeck();await sendPreview(base);return;}
+  const hit=songState.items[songState.highlight]||songState.items[0];if(!hit)return;
+  const activeSongId=songScratch?.song?.id||(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId)?.song?.id||'';
+  if(send&&activeSongId===hit.id){
+   const active=previewDraft(),eid=songScratch?songScratch.entryId:songState.peekEntryId;
+   showMatch(active,eid,hit);if(!songScratch)remember();renderPreview();renderDeck();await sendPreview(base);return;
+  }
   if(keep)await keepSong(hit);else if(await peekSong(hit)&&(send||settings().resultClick==='send'))await sendPeeked(hit,base);
   $('#songQuery')?.focus();
  }catch(err){toast(err.message);}
@@ -2233,29 +2524,58 @@ function paintSetlist(){
 function paintSongDetail(){
  const el=$('#songDetail'),song=songState.selected;if(!el)return;
  if(!song){el.innerHTML='';return;}
- const arrangement=song.arrangements.find(a=>a.id===songState.arrangementId)||song.arrangements[0],byId=new Map(song.sections.map(x=>[x.id,x]));
- el.innerHTML='<div class="song-detail"><strong>'+e(song.title)+'</strong><p class="small-note">'+e(songCreditLine(song)||'No author or copyright stored')+'</p>'+
-  (song.arrangements.length>1?'<select id="songArrangement" aria-label="Arrangement">'+song.arrangements.map(a=>'<option value="'+e(a.id)+'" '+(a.id===arrangement.id?'selected':'')+'>'+e(a.name)+'</option>').join('')+'</select>':'')+
-  '<div class="song-order">'+arrangement.order.map(id=>{const x=byId.get(id);return x?'<span class="note-chip">'+e(x.label)+(x.slides.length>1?' ×'+x.slides.length:'')+'</span>':'';}).join('')+'</div>'+
-  (isLocal&&song.source.app==='wordlight'?'<button class="button danger" data-action="song-library-remove" title="Remove from your song library (kept in songs/removed)">Remove from library</button>':'')+(song.skipped.length?tip('Not carried over from FreeShow: '+e(song.skipped.join('; '))+'.'):'')+'</div>';
+ el.innerHTML=songDetailMarkup({song,arrangementId:songState.arrangementId,isLocal,creditLine:songCreditLine(song),tip});
  $('#songArrangement')?.addEventListener('change',ev=>{
   songState.arrangementId=ev.target.value;
-  const entry=(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId);
+  if(songScratch&&songScratch.song.id===song.id){
+   songScratch.arrangementId=ev.target.value;
+   songScratch.draft=buildScratchDraft(songScratch.song,songScratch.arrangementId);
+   songScratch.draft.previewId=deckFor(songScratch.draft)[0]?.id||'';
+   renderPreview();renderDeck();paintSongSplit();paintSongDetail();return;
+  }
+  const entry=(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId)||(draft.songs||[]).find(x=>x.song.id===song.id);
   if(entry){entry.song.arrangementId=ev.target.value;draft.previewId=deckFor(draft).find(x=>x.song?.entryId===entry.entryId)?.id||draft.previewId;remember();renderPreview();renderDeck();}
-  paintSongDetail();
+  paintSongSplit();paintSongDetail();
  });
 }
 async function handleSongAction(action,t,ev){
  try{
+  if(action==='song-view'){
+   const next=t.dataset.view;if(!['cards','compact','split'].includes(next)||next===songState.view)return;
+   songState.view=next;try{localStorage.setItem('wordlight-song-view',next);}catch{}
+   const vb=$('#songViewBar');if(vb)vb.innerHTML=songViewControlsMarkup(next);
+   paintSongResults();paintSongSplit();
+   if(next==='split'&&!songState.selected&&songState.items[0])peekSong(songState.items[0],{scratchOnly:true});
+   return;
+  }
+  if(action==='song-scratch-close'){clearSongScratch();renderPreview();renderDeck();syncSongResultsSelection();paintSongSplit();return;}
+  if(action==='song-scratch-keep'){if(songScratch)await keepSong(songScratch.hit||{id:songScratch.song.id,name:songScratch.song.title});return;}
+  if(action==='song-jump-position'){
+   const pos=Number(t.dataset.position),active=previewDraft();
+   const slide=deckFor(active).find(x=>x.song?.position===pos);if(!slide)return;
+   const double=dblIntent('song-pos:'+pos,ev);
+   if(double){sendSlideToScreen(slide.id);return;}
+   active.previewId=slide.id;if(!songScratch)remember();renderPreview();renderDeck();return;
+  }
+  if(action==='song-peek-section'){
+   const hit=songHit(t),sec=t.dataset.section||'';if(!hit)return;
+   const double=dblIntent('song-sec:'+hit.id+':'+sec,ev),base=live.updated;
+   if(double){if(await songState.peeking.catch(()=>false)!==false)await sendPeeked(hit,base);return;}
+   if(await peekSong(hit,{section:sec})&&settings().resultClick==='send')await sendPeeked(hit,base);
+   return;
+  }
   if(action==='song-live-jump'){const i=Number(t.dataset.liveIndex);if(live.slides[i]?.song)await publishChange({...live,index:i,blank:false});return;}
   if(action==='song-more'){await searchSongLibrary(true);return;}
   if(action==='song-retry'){forgetCompanionSongs();renderSongs();return;}
   if(action==='song-peek'){
    const hit=songHit(t);if(!hit)return;
-   // Our own double-click check, as on the slides: the first click redraws the list.
-   const last=songState.lastClick,double=last?.id===hit.id&&ev.timeStamp-last.time<450;songState.lastClick=double?null:{id:hit.id,time:ev.timeStamp};
-   const base=live.updated;
-   if(double){if(await songState.peeking.catch(()=>false)!==false)await sendPeeked(hit,base);return;}
+   songState.highlight=Number(t.dataset.songIndex)||0;
+   const double=dblIntent('song-peek:'+hit.id,ev),base=live.updated;
+   if(double){
+    if(settings().resultClick==='send')return;
+    if(await songState.peeking.catch(()=>false)!==false)await sendPeeked(hit,base);
+    return;
+   }
    if(await peekSong(hit)&&settings().resultClick==='send')await sendPeeked(hit,base);
    return;
   }
@@ -2291,7 +2611,15 @@ async function handleSongAction(action,t,ev){
    songState.setlist=[];songState.setlistText='';render();toast(added+' song'+(added===1?'':'s')+' added, each as its own item.');return;
   }
   const entryId=t?.dataset.songEntry,index=(draft.songs||[]).findIndex(x=>x.entryId===entryId);
-  if(action==='song-preview'&&index>=0){draft.previewId=deckFor(draft).find(x=>x.song?.entryId===entryId)?.id||draft.previewId;remember();renderPreview();renderDeck();return;}
+  if(action==='song-preview'&&index>=0){
+   clearSongScratch();
+   const slide=deckFor(draft).find(x=>x.song?.entryId===entryId);
+   if(slide){
+    if(dblIntent('song-entry:'+entryId,ev)){sendSlideToScreen(slide.id);return;}
+    draft.previewId=slide.id;remember();renderPreview();renderDeck();
+   }
+   return;
+  }
   if(action==='song-remove'&&index>=0){removedSong={entry:draft.songs[index],index};draft.songs=draft.songs.filter(x=>x.entryId!==entryId);remember();render();toast('Song removed from this show. Undo is available in Songs.');return;}
   if(action==='song-new'){
    const show=activeShow(library),scenes=show.scenes.length;addSongEntry(newSong('New song'),true);
@@ -2416,11 +2744,12 @@ function openImportGuide(){
 }
 // Adds a song snapshot to the show (checked against the show's limits first) and previews it.
 function addSongEntry(song,edit=false,hit=null,quiet=false){
+ clearSongScratch();
  // Each song gets its own item (an empty current item is reused). The complete item is checked before anything
  // changes, so a song that cannot be added leaves the show as it was. The screen is unchanged.
  const show=activeShow(library),entry={entryId:crypto.randomUUID(),song};
  draft=addContent(show,song.title,d=>{d.songs=[...(d.songs||[]),entry];});summaryCache=new WeakMap();
- showMatch(entry.entryId,hit);
+ showMatch(draft,entry.entryId,hit);
  remember();render();
  if(edit)openSongEditor(entry.entryId);else if(!quiet)toast(song.title+' added as its own item. Send to screen when ready.');
 }
@@ -2620,6 +2949,7 @@ $('#graphicsFile')?.addEventListener('change',async ev=>{
  try{
   const logo=graphicsUpload==='logo',data={asset:await storeImage(file,{logo})};
   if(graphicsUpload==='slide-background'){await loadGraphicsAssets();draft.backgroundAssetId=data.asset.id;remember();if(tab==='design')renderDesign();renderPreview();toast('Background image stored and used for this item.');return;}
+  if(graphicsUpload==='slide-picture'){const s=activeTextSlide();if(s){await loadGraphicsAssets();s.image=data.asset.id;s.name=file.name.replace(/\.[^.]+$/,'').slice(0,100);remember();renderSlides();renderPreview();renderDeck();toast('Picture attached to slide.');}return;}
   readGraphicsForm();await loadGraphicsAssets();
   if(logo)graphicsDraft.logo.assetId=data.asset.id;else{graphicsDraft.background.assetId=data.asset.id;graphicsDraft.background.kind='image';}
   renderGraphicsPanel();toast('Image stored. Apply settings or Show to use it.');
@@ -2678,7 +3008,7 @@ function paintLiveObsBar(){
 async function sendQuickText(preset){
  const heading=String(preset?.heading||'').trim(),body=String(preset?.body||'').trim();
  if(!heading&&!body)return toast('That quick text has no words.');
- const slide=cleanTextSlide({id:'quick-'+String(preset.id||'text').replace(/[^A-Za-z0-9_-]/g,''),heading,body,align:'center',fit:true});
+ const slide=cleanTextSlide({id:'quick-'+String(preset.id||'text').replace(/[^A-Za-z0-9_-]/g,''),heading,body,align:'center',fit:true,markdown:true});
  const look=cleanDraft({schema:1,passage:'',reference:'',translation:'',includePassage:false,theme:draft.theme,font:draft.font,fontSize:draft.fontSize,bold:draft.bold,italic:draft.italic,brand:draft.brand,accent:draft.accent,fit:draft.fit,fitPadding:draft.fitPadding,backgroundAssetId:draft.backgroundAssetId,backgroundDim:draft.backgroundDim,referenceSize:draft.referenceSize,lowerReferenceSize:draft.lowerReferenceSize,referenceColor:draft.referenceColor,title:heading||preset.label||'Text',textSlides:[slide]});
  const next={...snapshot(look),showTitle:heading||preset.label||'Text',timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),updated:Math.max(Date.now(),Number(live.updated||0))+1};
  const sent=await publish(next,live.updated);
@@ -2696,7 +3026,7 @@ async function copyProblemReport(){
 // Quick jump: what it can reach in this studio.
 if(!isOutput)setupPalette({
  toast,
- getShowItems:()=>{const show=activeShow(library);return show.scenes.map(scene=>{const sum=summaryOf(show,scene);return {id:scene.id,title:scene.name,detail:(scene.id===show.activeSceneId?'Open now · ':'')+sum.kind+' · '+sum.count+(sum.count===1?' slide':' slides'),jump:()=>{changeScene(scene.id);}};});},
+ getShowItems:()=>{const show=activeShow(library);return show.scenes.map(scene=>{const sum=summaryOf(show,scene);return {id:scene.id,title:scene.name,detail:(scene.id===show.activeSceneId?'Open now · ':'')+sum.kind+' · '+sum.count+(sum.count===1?' slide':' slides'),send:sum.count>0,jump:sendNow=>{changeScene(scene.id,{quiet:true});if(sendNow){const first=deckFor(draft)[0];if(first)sendSlideToScreen(first.id);}}};});},
  getQuickTexts:()=>isLocal?(settings().quickTexts||[]):[],
  sendQuickText,
  lookupReference:(reference,sendNow)=>loadPickedReference(reference,'',sendNow),

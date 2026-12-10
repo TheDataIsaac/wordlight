@@ -3,6 +3,7 @@
 // and a stage screen never receives more than it needs.
 import {timerSummary} from './timer.mjs';
 import {highlightSegments,safeColor,safeEmphasis,contrastInk,THEMES} from './core.mjs';
+import {stripMarkdown} from './markdown.mjs';
 
 const clip=(value,length)=>String(value??'').slice(0,length);
 export const STAGE_NEXT_LINES=[1,2,0];
@@ -16,7 +17,10 @@ function slideLabel(slide){
 // The words a singer or preacher needs to read. A word study shows its word and explanation.
 function slideText(slide){
  if(slide.type==='study')return [slide.note?.word,slide.note?.meaning].filter(Boolean).join(': ')||slide.text;
- if(slide.type==='text'&&!slide.song)return [slide.heading,slide.subtitle,slide.text].filter(Boolean).join('\n')||(slide.format?.image?'(Picture'+(slide.format.name?': '+slide.format.name:'')+')':'');
+ if(slide.type==='text'&&!slide.song){
+  const body=slide.format?.markdown?stripMarkdown(slide.text,{bullet:'• ',join:'\n'}):slide.text;
+  return [slide.heading,slide.subtitle,body].filter(Boolean).join('\n')||(slide.format?.image?'(Picture'+(slide.format.name?': '+slide.format.name:'')+')':'');
+ }
  return slide.text;
 }
 // The highlighted words for this slide, picked the same way the audience screen picks them: words for every slide,

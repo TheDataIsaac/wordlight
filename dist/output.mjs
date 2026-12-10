@@ -1,12 +1,12 @@
 // Lightweight audience output page for OBS Browser sources, projector kiosk and presentation windows.
 // Loads only slide, lower-third, graphics and timer rendering — no studio editor, song importer, or web fonts.
-import {THEMES,FONTS,DEFAULT,snapshot,validLive,applyLiveOp,safeColor,safeEmphasis,highlightSegments,contrastInk,cleanTextSlide,fitPadding,assetId,referenceSize,lowerReferenceSize} from './core.mjs';
+import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsMarkup,graphicsTimerShown} from './graphics.mjs';
 import {freshPresentationFiles} from './refresh.mjs';
+import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 
 const $=s=>document.querySelector(s);
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -44,19 +44,6 @@ let buildSeen='',reloadTimer=null,reloadTries=0;
 let observer=null;const observed=new WeakSet(),drawnStages=new WeakMap();
 const channel='BroadcastChannel' in window?new BroadcastChannel('wordlight-screen-v1'):null;
 const assetUrl=id=>'/api/assets/'+id;
-
-function highlight(text,words,fallback){
- return highlightSegments(text,words,fallback).map(s=>s.color?'<mark data-emphasis="'+safeEmphasis(s.emphasis)+'" style="--word-color:'+s.color+';--mark-ink:'+contrastInk(s.color)+';font-weight:'+(s.bold?'700':'inherit')+';font-style:'+(s.italic?'italic':'inherit')+'">'+e(s.text)+'</mark>':e(s.text)).join('');
-}
-
-function textSlideMarkup(slide,colors,words){
- const f=cleanTextSlide(slide.format),h=text=>highlight(text,words,colors.accent);
- const heading=f.heading?'<h1 class="text-heading" data-base-size="'+f.headingSize+'" style="font-size:'+f.headingSize+'px;color:'+(f.headingColor||colors.fg)+';font-family:'+((FONTS[f.headingFont]||{}).css||'inherit')+';font-weight:'+(f.headingBold?'700':'400')+';font-style:'+(f.headingItalic?'italic':'normal')+'">'+h(f.heading)+'</h1>':'';
- const subtitle=f.subtitle?'<div class="text-subtitle" data-base-size="'+f.subtitleSize+'" style="font-size:'+f.subtitleSize+'px;font-family:'+((FONTS[f.subtitleFont]||{}).css||'inherit')+';font-weight:'+(f.subtitleBold?'700':'400')+';font-style:'+(f.subtitleItalic?'italic':'normal')+'">'+h(f.subtitle)+'</div>':'';
- const bodyStyle='font-size:'+f.bodySize+'px;font-weight:'+(f.bold?'700':'400')+';font-style:'+(f.italic?'italic':'normal')+';color:'+(f.bodyColor||colors.fg);
- const body=slide.text?(f.bullets?'<ul class="text-body text-bullets" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+slide.text.split(/\n/).filter(t=>t.trim()).map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>':'<div class="text-body" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+h(slide.text)+'</div>'):'';
- return '<div class="text-slide-layout layout-'+f.layout+(f.fit?' fit-mode':'')+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="text-align:'+f.align+';--fit-pad:'+f.fitPadding+'px"><div class="text-heading-group">'+heading+subtitle+'</div>'+body+'</div><div class="slide-footer"><span>'+e(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
-}
 
 function scaleFrame(frame){
  const canvas=frame?.firstElementChild;
@@ -102,46 +89,18 @@ function mountStage(frame,html,key=html,afterMount=null){
 
 function drawStage(frame,slide,style,blank=false,words=[]){
  if(!frame)return;
- words=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
- if(slide?.type==='text')style={...style,...Object.fromEntries(Object.entries(cleanTextSlide(slide.format)).filter(([k,v])=>['theme','font'].includes(k)&&v))};
- const t=THEMES[style.theme]||THEMES.midnight;
- const colors={...t,accent:safeColor(style.accent)||t.accent};
- const font=(FONTS[style.font]||FONTS.serif).css;
- if(slide?.type==='text'&&safeColor(slide.format?.background))colors.bg=safeColor(slide.format.background);
- const custom=Object.entries(colors).filter(([k])=>k!=='name').map(([k,v])=>'--'+k+':'+v).join(';');
- const note=slide?.note;
- const highlights=words.length?words:(note?[{word:note.word,color:safeColor(note.color)||colors.accent}]:[]);
- const noteColor=safeColor(note?.color)||highlights.find(h=>h?.word?.toLowerCase()===note?.word?.toLowerCase())?.color||colors.accent;
- const credit=slide?.type==='text'?slide.format?.attribution:[style.scriptureAttribution,slide?.second?style.secondAttribution:''].filter(Boolean).join(' · ');
- const transparent=isTransparent;
- const slidePicture=!blank&&slide?.type==='text'?assetId(slide.format?.image):'',slidePictureFit=slide?.format?.imageFit==='cover'?'cover':'contain';
- const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(style.backgroundAssetId||'')&&!(slide.type==='text'&&safeColor(slide.format?.background))?style.backgroundAssetId:'',dim=Math.max(0,Math.min(80,Number(style.backgroundDim)||0));
- const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" decoding="sync" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" decoding="sync" alt="" src="'+e(assetUrl(slidePicture))+'">':'')+'<div class="stage-inner">'+
- (slide?.type==='text'?textSlideMarkup(slide,colors,words):(slide?'<div class="slide-kicker">'+e(style.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(style.fit?' fit-mode':'')+'" data-fit="'+!!style.fit+'" data-fit-pad="'+fitPadding(style.fitPadding)+'" style="--fit-pad:'+fitPadding(style.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'px;font-weight:'+(style.bold?'700':'400')+';font-style:'+(style.italic?'italic':'normal')+'">'+highlight(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlight(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'+
- (note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlight(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+e(note.original)+'</div>':'')+'<div class="study-meta">'+e([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+e(note.meaning)+'</p>':'')+'</div>':'')+'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(style.referenceSize)+'px'+(safeColor(style.referenceColor)?';color:'+safeColor(style.referenceColor)+';opacity:1':'')+'"><span>'+e(slide.reference)+' &nbsp; <span class="scripture-version">'+e(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+e(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>':'<div class="empty-stage"></div>'))+'</div></div>';
- const key=html+'|'+(credit||'');
+ const {html,credit,key}=stageMarkup(slide,style,{blank,words,transparent:isTransparent,assetUrl});
  mountStage(frame,html,key,f=>{
   f.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;if(ev.target.nextElementSibling)ev.target.nextElementSibling.hidden=true;},{once:true});
   f.querySelector('.text-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
+  f.querySelector('.split-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
   if(credit){const el=document.createElement('div');el.className='scripture-credit';el.textContent=credit+(credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'');f.firstElementChild.append(el);}
  });
 }
 
 function drawLowerThird(frame,slide,style,blank,words,ltSettings){
  if(!frame)return;
- const lt=cleanLowerThird(ltSettings),content=blank?null:lowerThirdContent(slide,style);
- words=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
- const t=THEMES[style.theme]||THEMES.midnight,accent=safeColor(style.accent)||t.accent;
- const font=(FONTS[(slide?.type==='text'&&slide.format?.font)||style.font]||FONTS.serif).css;
- const h=text=>highlight(text,words.length?words:(slide?.note?[{word:slide.note.word,color:safeColor(slide.note.color)||accent}]:[]),accent);
- const reference=lt.showReference?[content?.reference,content?.translation].filter(Boolean).join(' · '):'';
- const f=slide?.type==='text'?cleanTextSlide(slide.format):null,weight=b=>b?'700':'400',slant=i=>i?'italic':'normal';
- const bodyStyle='font-weight:'+weight(f?f.bold:style.bold)+';font-style:'+slant(f?f.italic:style.italic);
- const headingStyle=f?'font-weight:'+weight(f.headingBold)+';font-style:'+slant(f.headingItalic):'',subtitleStyle=f?'font-weight:'+weight(f.subtitleBold)+';font-style:'+slant(f.subtitleItalic):'';
- const band=content&&(content.heading||content.subtitle||content.text||reference||content.credit)?'<div class="lower-band" data-fit="'+lt.fit+'" data-base-size="'+lt.fontSize+'" data-band-height="'+lt.height+'" style="'+lowerThirdBandStyle(lt)+';font-size:'+lt.fontSize+'px;text-align:'+(lt.align==='right'?'right':lt.align==='left'?'left':'center')+'">'+
-  (content.heading?'<div class="lower-heading" style="'+headingStyle+'">'+h(content.heading)+'</div>':'')+(content.subtitle?'<div class="lower-subtitle" style="'+subtitleStyle+'">'+h(content.subtitle)+'</div>':'')+(content.text?'<div class="lower-text'+(slide?.song?' lower-lines':'')+'" style="'+bodyStyle+'">'+h(lowerThirdFlow(content.text,slide))+'</div>':'')+(content.detail?'<div class="lower-detail">'+e(lowerThirdFlow(content.detail))+'</div>':'')+
-  (reference?'<div class="lower-ref" style="font-size:'+lowerReferenceSize(style.lowerReferenceSize)+'px">'+e(reference)+'</div>':'')+(content.credit?'<div class="lower-credit">'+e(content.credit)+(content.credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'')+'</div>':'')+'</div>':'';
- mountStage(frame,'<div class="stage-canvas lower-canvas'+(blank?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>');
+ mountStage(frame,lowerThirdMarkup(slide,style,{blank,words,settings:ltSettings}));
 }
 
 function applyTimerAppearance(element,timer,scale=1){

@@ -1,0 +1,348 @@
+// WordLight 2.0 feature tests: Markdown parser & XSS safety, rich slide customization & shared renderer,
+// song preview column & migration, 3-mode song search views, in-place song editing & scratch preview,
+// universal double-click send, and dark/light booth toggle.
+import {test,describe,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {parseSlideMarkdown,renderMarkdownHtml,stripMarkdown,markdownBlocksPlain} from './dist/markdown.mjs';
+import {THEMES,SLIDE_PRESETS,cleanTextSlide,cleanDraft,highlightPalette,makeDeck} from './dist/core.mjs';
+import {stageMarkup,lowerThirdMarkup} from './dist/slide-render.mjs';
+import {applyMarkdownFormat} from './dist/studio-slides.mjs';
+import {songResultsMarkup,songSplitPreviewMarkup} from './dist/studio-songs.mjs';
+import {createSongStore} from './song-store.mjs';
+import {newSong,editSong} from './dist/songs.mjs';
+
+const cwd=path.dirname(fileURLToPath(import.meta.url));
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+
+test('Markdown parser renders blocks, inline styles, strips cleanly and escapes XSS payloads',()=>{
+ const md='# Main Title\n## Section\nA **bold** and *italic* ==key== `tag` line\n> Faith comes by hearing\n- First bullet\n- Second bullet\n1. Step one\n2. Step two\n---\n<script>alert(1)</script> <img src=x onerror=alert(2)>';
+ const blocks=parseSlideMarkdown(md);
+ assert.equal(blocks[0].type,'h1');
+ assert.equal(blocks[1].type,'h2');
+ assert.equal(blocks[2].type,'p');
+ assert.equal(blocks[3].type,'quote');
+ assert.equal(blocks[4].type,'ul');
+ assert.equal(blocks[5].type,'ol');
+ assert.equal(blocks[6].type,'hr');
+ const html=renderMarkdownHtml(md,{bodySize:56,bodyColor:'#ffffff'});
+ assert.match(html,/class="md-h1"/);
+ assert.match(html,/class="md-h2"/);
+ assert.match(html,/<strong>bold<\/strong>/);
+ assert.match(html,/<em>italic<\/em>/);
+ assert.match(html,/class="md-mark">key<\/mark>/);
+ assert.match(html,/class="md-pill">tag<\/code>/);
+ assert.match(html,/class="md-quote"/);
+ assert.match(html,/data-base-size="/);
+ assert.ok(!/<script/i.test(html),'script tag must be escaped');
+ assert.ok(!/<img/i.test(html),'img tag must be escaped');
+ assert.match(html,/&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+
+ const stripped=stripMarkdown('## Grace\n**Saved** by ==faith==\n- Love\n> Peace');
+ assert.ok(!stripped.includes('##')&&!stripped.includes('**')&&!stripped.includes('=='));
+ assert.match(stripped,/Grace/);assert.match(stripped,/Saved by faith/);assert.match(stripped,/Peace/);
+
+ const plain=markdownBlocksPlain(md,4,40);
+ assert.equal(plain.length,4);
+ assert.ok(plain.every(b=>b.text.length<=40));
+});
+
+test('Core themes, highlightPalette (no gold) and cleanTextSlide keep defaults backward-compatible',()=>{
+ for(const id of ['obsidian','cobalt','ember','alabaster','midnight','forest','plum','parchment']){
+  assert.ok(THEMES[id],'theme '+id+' exists');
+ }
+ const palette=highlightPalette({theme:'obsidian'});
+ assert.ok(palette.length>=6);
+ assert.ok(!palette.some(p=>/gold/i.test(p.name)),'no gold in highlight palette');
+
+ const legacy=cleanTextSlide({id:'old',heading:'Welcome',body:'Hello church'});
+ assert.equal(legacy.markdown,false);
+ assert.equal(legacy.headerStyle,'plain');
+ assert.equal(legacy.display,'standard');
+ assert.equal(legacy.valign,'center');
+ assert.equal(legacy.shadow,'none');
+ assert.equal(legacy.scrim,'none');
+
+ const rich=cleanTextSlide({
+  id:'r1',kicker:'SUNDAY',heading:'Faith Moves Mountains',subtitle:'Mark 11:23',
+  body:'## Three truths\n- **Pray** boldly\n- ==Believe== fully',
+  layout:'image-left',headerStyle:'banner',headerColor:'#38bdf8',display:'caps',
+  align:'left',valign:'bottom',lineHeight:1.6,tracking:0.05,shadow:'strong',
+  scrim:'card',scrimColor:'#0f141b',scrimOpacity:75,markdown:true,image:'0123456789abcdef'
+ });
+ assert.equal(rich.kicker,'SUNDAY');
+ assert.equal(rich.layout,'image-left');
+ assert.equal(rich.headerStyle,'banner');
+ assert.equal(rich.display,'caps');
+ assert.equal(rich.valign,'bottom');
+ assert.equal(rich.lineHeight,1.6);
+ assert.equal(rich.tracking,0.05);
+ assert.equal(rich.shadow,'strong');
+ assert.equal(rich.scrim,'card');
+ assert.equal(rich.scrimOpacity,75);
+ assert.equal(rich.markdown,true);
+
+ const deck=makeDeck(cleanDraft({schema:1,passage:'',includePassage:false,textSlides:[rich]}));
+ const stage=stageMarkup(deck[0],{theme:'obsidian',font:'sans',fontSize:96},{});
+ assert.match(stage.html,/header-banner/);
+ assert.match(stage.html,/display-caps/);
+ assert.match(stage.html,/valign-bottom/);
+ assert.match(stage.html,/shadow-strong/);
+ assert.match(stage.html,/scrim-card/);
+ assert.match(stage.html,/layout-image-left/);
+ assert.match(stage.html,/text-split-media/);
+ assert.match(stage.html,/class="md-h2"/);
+ assert.match(stage.html,/class="md-mark"/);
+
+ const lt=lowerThirdMarkup(deck[0],{theme:'obsidian',font:'sans'},{});
+ assert.ok(!lt.includes('##')&&!lt.includes('**')&&!lt.includes('=='),'lower third strips markdown');
+ assert.match(lt,/Three truths/);
+
+ assert.ok(SLIDE_PRESETS.length>=6);
+});
+
+test('Markdown formatting toolbar wraps selections and toggles line prefixes cleanly',()=>{
+ const makeTa=(value,s,e)=>({value,selectionStart:s,selectionEnd:e,focus(){},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b;}});
+ const ta1=makeTa('Praise the Lord',7,10);
+ assert.equal(applyMarkdownFormat(ta1,'bold'),'Praise **the** Lord');
+ const ta2=makeTa('First point\nSecond point',0,24);
+ assert.equal(applyMarkdownFormat(ta2,'ul'),'- First point\n- Second point');
+ assert.equal(applyMarkdownFormat(ta2,'ul'),'First point\nSecond point');
+ const ta3=makeTa('Heading',0,7);
+ assert.equal(applyMarkdownFormat(ta3,'h2'),'## Heading');
+ const ta4=makeTa('key',0,3);
+ assert.equal(applyMarkdownFormat(ta4,'mark'),'==key==');
+});
+
+test('Song store populates preview snippets and migrates older SQLite DBs without preview column',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-v2-songs-'));
+ try{
+  const store=createSongStore({dataDir:dir});
+  const song=editSong(newSong('Grace Like Rain'),{
+   meta:{artist:'Worship Team',status:'checked'},
+   lyrics:'[Verse 1]\nAmazing grace how sweet the sound\nThat saved a wretch like me\n\n[Chorus]\nHallelujah grace like rain\nFalls down on me\n\n[Bridge]\nI once was lost',
+   arrangement:'Verse 1, Chorus, Bridge'
+  });
+  await store.save(song);
+
+  const browse=await store.search({query:''});
+  assert.equal(browse.items.length,1);
+  assert.equal(browse.items[0].preview.first,'Amazing grace how sweet the sound');
+  assert.equal(browse.items[0].preview.second,'That saved a wretch like me');
+  assert.equal(browse.items[0].preview.chorus,'Hallelujah grace like rain');
+  assert.deepEqual(browse.items[0].preview.order,['Verse 1','Chorus','Bridge']);
+
+  const matched=await store.search({query:'grace like rain'});
+  assert.equal(matched.items[0].section,'Chorus');
+  assert.equal(matched.items[0].line,'Hallelujah grace like rain');
+  assert.equal(matched.items[0].nextLine,'Falls down on me');
+
+  // Cards, compact and split view markup helpers render expected previews and pills.
+  const btn=(t,a)=>'<button data-action="'+a+'">'+t+'</button>';
+  const cardsHtml=songResultsMarkup({state:{items:browse.items,total:1,native:1,freeshow:0,query:'',error:''},view:'cards',selectedId:'',highlightIndex:0,button:btn});
+  assert.match(cardsHtml,/Amazing grace how sweet the sound/);
+  assert.match(cardsHtml,/Chorus:/);
+  assert.match(cardsHtml,/data-action="song-peek-section"[^>]*data-section="Bridge"/);
+  const splitHtml=songSplitPreviewMarkup({song,hit:matched.items[0],loading:false,creditLine:'Worship Team'});
+  assert.match(splitHtml,/data-action="song-jump-position" data-position="1"/);
+  assert.match(splitHtml,/Falls down on me/);
+
+  store.close();
+
+  // Simulate an older pre-2.0 songs.db lacking the preview column and verify migration backfills it.
+  const oldDir=await mkdtemp(path.join(tmpdir(),'wordlight-v2-olddb-'));
+  try{
+   await mkdir(path.join(oldDir,'songs'),{recursive:true});
+   const dbPath=path.join(oldDir,'songs','songs.db');
+   const raw=new DatabaseSync(dbPath);
+   raw.exec(`
+    CREATE TABLE songs (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, title TEXT NOT NULL,
+     author TEXT NOT NULL, artist TEXT NOT NULL, ccli TEXT NOT NULL, collection TEXT NOT NULL,
+     category TEXT NOT NULL, status TEXT NOT NULL, modified INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0,
+     base_rank INTEGER NOT NULL DEFAULT 0, head TEXT NOT NULL, all_lyrics TEXT NOT NULL,
+     squeezed TEXT NOT NULL, dedupe_key TEXT NOT NULL, lines_json TEXT NOT NULL, song_json TEXT NOT NULL
+    );
+    CREATE TABLE removed_songs (id TEXT PRIMARY KEY, title TEXT NOT NULL, removed_at INTEGER NOT NULL, song_json TEXT NOT NULL);
+    CREATE VIRTUAL TABLE songs_fts USING fts5(head, all_lyrics, content='songs', content_rowid='seq', tokenize='unicode61');
+    CREATE VIRTUAL TABLE songs_squeezed_fts USING fts5(squeezed, content='songs', content_rowid='seq', tokenize='trigram');
+   `);
+   const lines=JSON.stringify([['Opening line one','opening line one','Verse 1',0,0],['Opening line two','opening line two','Verse 1',0,0],['Chorus line one','chorus line one','Chorus',1,0]]);
+   raw.prepare('INSERT INTO songs (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,song_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run('wl-legacy1','Legacy Song','','Choir','','','Hymns','checked',1000,0,20,'legacy song','opening line one chorus line one','legacy','legacy|opening',lines,JSON.stringify({...song,id:'wl-legacy1',title:'Legacy Song'}));
+   raw.close();
+
+   const migrated=createSongStore({dataDir:oldDir});
+   const res=await migrated.search({query:''});
+   assert.equal(res.items.length,1);
+   assert.equal(res.items[0].preview.first,'Opening line one');
+   assert.equal(res.items[0].preview.chorus,'Chorus line one');
+   assert.deepEqual(res.items[0].preview.order,['Verse 1','Chorus']);
+   migrated.close();
+  }finally{await rm(oldDir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
+ }finally{await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
+});
+
+// ---- End-to-end headless Chrome tests for WordLight 2.0 Studio & Output ----
+const browserPath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/google-chrome','/usr/bin/chromium'].find(p=>p&&existsSync(p));
+if(!browserPath&&process.env.WORDLIGHT_RELEASE_CHECK)throw new Error('The release check needs Chrome or Edge for the v2 studio tests.');
+const skipBrowser=browserPath?false:'No Chrome or Edge on this computer';
+const port=18862,debugPort=18863,site='http://127.0.0.1:'+port+'/';
+
+describe('Studio 2.0 browser',{skip:skipBrowser},()=>{
+let bDir,bServer,bChrome,bSocket,bNextId=0;const bWaiting=new Map(),bErrors=[];
+
+function cdp(method,params={}){const id=++bNextId;bSocket.send(JSON.stringify({id,method,params}));return new Promise((resolve,reject)=>bWaiting.set(id,{resolve,reject}));}
+async function run(expr){const r=await cdp('Runtime.evaluate',{expression:expr,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
+async function until(expr,what){for(let i=0;i<160;i++){if(await run(expr))return;await wait(50);}assert.fail('Timed out waiting for '+what);}
+async function dblClick(selector){
+ const box=await run('(()=>{const el=document.querySelector('+JSON.stringify(selector)+');el.scrollIntoView({block:"center"});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+ for(const count of [1,2]){
+  for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:box.x,y:box.y,button:'left',clickCount:count});
+ }
+}
+
+before(async()=>{
+ bDir=await mkdtemp(path.join(tmpdir(),'wordlight-v2-browser-'));
+ await mkdir(path.join(bDir,'data','bibles','kjv'),{recursive:true});
+ await writeFile(path.join(bDir,'data','bibles','kjv','manifest.json'),JSON.stringify({id:'kjv',abbreviation:'KJV',name:'King James Version',credit:'Public Domain',verses:3}));
+ await writeFile(path.join(bDir,'data','bibles','kjv','JHN.json'),JSON.stringify([['In the beginning was the Word','The same was in the beginning','All things were made by him']]));
+ bServer=spawn(process.execPath,['server.mjs','--no-open'],{cwd,env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_REMOTE_PORT:String(port+5),WORDLIGHT_REMOTE_BIND:'127.0.0.1',WORDLIGHT_DATA_DIR:path.join(bDir,'data'),WORDLIGHT_FREESHOW_INDEX:path.join(bDir,'none.json')},stdio:'ignore'});
+ for(let i=0;i<60;i++){try{if((await fetch(site+'api/health')).ok)break;}catch{}await wait(100);}
+ const songA=editSong(newSong('Alpha Grace'),{meta:{artist:'Choir A',status:'checked'},lyrics:'[Verse 1]\nAlpha opening line one\nAlpha opening line two\n\n[Chorus]\nAlpha chorus soaring high\n\n[Bridge]\nAlpha bridge forever',arrangement:'Verse 1, Chorus, Bridge'});
+ const songB=editSong(newSong('Beta Praise'),{meta:{artist:'Choir B',status:'checked'},lyrics:'[Verse 1]\nBeta opening line one\n\n[Chorus]\nBeta chorus rejoicing',arrangement:'Verse 1, Chorus'});
+ for(const song of [songA,songB]){
+  await fetch(site+'api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song})});
+ }
+ bChrome=spawn(browserPath,['--headless=new','--remote-debugging-port='+debugPort,'--user-data-dir='+path.join(bDir,'browser'),'--no-first-run','--disable-gpu','--window-size=1440,900','about:blank'],{stdio:'ignore'});
+ let target;for(let i=0;i<100&&!target;i++){try{target=(await (await fetch('http://127.0.0.1:'+debugPort+'/json')).json()).find(t=>t.type==='page');}catch{}await wait(100);}
+ bSocket=new WebSocket(target.webSocketDebuggerUrl);await new Promise(r=>{bSocket.onopen=r;});
+ bSocket.onmessage=ev=>{const m=JSON.parse(ev.data);if(m.id&&bWaiting.has(m.id)){const w=bWaiting.get(m.id);bWaiting.delete(m.id);w.resolve(m.result||{});}if(m.method==='Runtime.exceptionThrown')bErrors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);};
+ await cdp('Runtime.enable');await cdp('Page.enable');
+ await cdp('Page.navigate',{url:site});
+ await until("document.querySelector('[data-action=settings-open]')!==null",'studio loaded');
+});
+
+after(async()=>{
+ bSocket?.close();bChrome?.kill();bServer?.kill();await wait(400);await rm(bDir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});
+});
+
+test('Studio 2.0: song cards show previews & pills, in-place song swap creates zero extra items, scratch preview keeps rundown clean',async()=>{
+ // Start in a new empty item, switch to Songs tab.
+ await run("document.querySelector('[data-action=item-new]').click()");
+ await run("document.querySelector('[data-tab=songs]').click()");
+ await until("document.querySelectorAll('.song-card').length>=2",'song preview cards');
+ const cardsText=await run("document.querySelector('#songResults').innerText");
+ assert.match(cardsText,/Alpha opening line one/);
+ assert.match(cardsText,/Alpha chorus soaring high/);
+ assert.match(cardsText,/Bridge/);
+
+ const itemsBefore=await run("document.querySelectorAll('#rundown .item-row').length");
+ // Click Alpha Grace -> fills current empty item in place.
+ await run("[...document.querySelectorAll('[data-action=song-peek]')].find(b=>b.innerText.includes('Alpha Grace')).click()");
+ await until("document.querySelector('#preview').innerText.includes('Alpha opening line one')",'Alpha Grace in preview');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBefore,'no extra item created');
+
+ // Now ALREADY in a Song item (Alpha Grace), pick Beta Praise -> replaces IN PLACE, zero extra items!
+ await run("[...document.querySelectorAll('[data-action=song-peek]')].find(b=>b.innerText.includes('Beta Praise')).click()");
+ await until("document.querySelector('#preview').innerText.includes('Beta opening line one')",'Beta Praise in preview');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBefore,'replacing song in a Song item creates zero extra items');
+
+ // Switch to Split preview view and verify full lyrics sections render.
+ await run("document.querySelector('[data-action=song-view][data-view=split]').click()");
+ await until("document.querySelectorAll('.song-split-sec').length>=2",'split preview sections');
+ assert.match(await run("document.querySelector('#songSplit').innerText"),/Beta chorus rejoicing/);
+ // ArrowDown in Split view previews via scratch without overwriting the item's song (R2).
+ await run("const q=document.querySelector('#songQuery');q.focus();q.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));");
+ await until("document.querySelector('#previewCaption').innerText.includes('not in show')",'arrow key in split view uses scratch preview');
+ assert.match(await run("document.querySelector('#songsInItem').innerText"),/Beta Praise/,'planned song in item stays untouched while arrowing in Split view');
+ await run("document.querySelector('[data-action=song-scratch-close]').click()");
+ await run("document.querySelector('[data-action=song-view][data-view=cards]').click()");
+
+ // Double-clicking a section pill ("Bridge" on Alpha Grace) sends Bridge straight to screen!
+ await dblClick(".song-pill[data-section='Bridge']");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Alpha bridge forever'))",'double-click section pill to send Bridge');
+
+ // Switch to a Presentation item, then click a song -> opens non-destructive scratch preview (rundown untouched!).
+ await run("document.querySelector('[data-tab=slides]').click()");
+ await run("document.querySelector('[data-action=template-content]').click()");
+ await until("document.querySelector('#textHeading')!==null",'presentation item created');
+ const itemsOnPres=await run("document.querySelectorAll('#rundown .item-row').length");
+ await run("document.querySelector('[data-tab=songs]').click()");
+ await until("document.querySelectorAll('.song-card').length>=2",'song cards back');
+ await run("[...document.querySelectorAll('[data-action=song-peek]')].find(b=>b.innerText.includes('Beta Praise')).click()");
+ await until("document.querySelector('#previewCaption').innerText.includes('not in show')",'scratch preview caption');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsOnPres,'scratch preview leaves rundown untouched');
+ await run("document.querySelector('[data-action=song-scratch-close]').click()");
+ await until("!document.querySelector('#previewCaption').innerText.includes('not in show')",'scratch preview closed');
+ assert.deepEqual(bErrors,[],'no script errors');
+});
+
+test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click rundown send and theme toggle',async()=>{
+ await run("document.querySelector('[data-action=item-new]').click()");
+ await run("document.querySelector('[data-tab=slides]').click()");
+ await run("document.querySelector('[data-action=template-content]').click()");
+ await until("document.querySelector('#textHeading')!==null",'slide editor');
+ assert.equal(await run("document.querySelector('#textMarkdown').checked"),true,'new slides enable Markdown by default');
+ await run("const k=document.querySelector('#textKicker');k.value='SUNDAY SERMON';k.dispatchEvent(new Event('input',{bubbles:true}));");
+ await run("const h=document.querySelector('#textHeading');h.value='Walking in Faith';h.dispatchEvent(new Event('input',{bubbles:true}));");
+ await run("const b=document.querySelector('#textBody');b.value='## Key Points\\n- **Trust** God\\n- ==Move== forward';b.dispatchEvent(new Event('input',{bubbles:true}));");
+ await run("document.querySelector('[data-action=slide-header-style][data-header-style=banner]').click()");
+ await until("document.querySelector('#preview .header-banner')!==null&&document.querySelector('#preview .md-h2')!==null&&document.querySelector('#preview .md-mark')!==null",'rich header and Markdown in preview');
+
+ // Apply a preset ("Big statement") and verify classes update.
+ await run("document.querySelector('[data-action=slide-preset][data-preset=big-statement]').click()");
+ await until("document.querySelector('#preview .layout-statement')!==null&&document.querySelector('#preview .header-pill')!==null",'preset applied');
+
+ // Double-click the rundown item itself to send its first slide straight to live!
+ await dblClick("#rundown .item-row.selected");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.heading||'')==='Walking in Faith')",'double-click rundown item sends to live');
+
+ // Verify Dark/Light UI booth toggle persists cleanly.
+ assert.equal(await run("document.documentElement.dataset.uiTheme"),'dark');
+ await run("document.querySelector('#uiThemeToggle').click()");
+ assert.equal(await run("document.documentElement.dataset.uiTheme"),'light');
+ await run("document.querySelector('#uiThemeToggle').click()");
+ assert.equal(await run("document.documentElement.dataset.uiTheme"),'dark');
+
+ // Verify Bible history keeps stable chips, restores notes/verses, and double-clicking sends the clicked passage (R1 + R3).
+ await run("document.querySelector('[data-action=item-new]').click()");
+ await run("document.querySelector('[data-tab=passage]').click()");
+ await until("document.querySelector('#referenceLookup')!==null",'bible tab');
+ const lookup=async ref=>{await run("{const i=document.querySelector('#referenceLookup');i.value="+JSON.stringify(ref)+";i.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#lookupButton').click();}");await until("document.querySelector('#preview').innerText.includes("+JSON.stringify(ref)+")",'lookup '+ref);};
+ await lookup('John 1:1');
+ await lookup('John 1:2');
+ await run("document.querySelector('[data-tab=words]').click()");
+ await until("document.querySelector('#wordInput')!==null",'words tab');
+ await run("{const w=document.querySelector('#wordInput');w.value='beginning';w.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-action=add-word]').click();}");
+ await run("document.querySelector('[data-tab=passage]').click()");
+ await until("document.querySelector('#referenceLookup')!==null",'bible tab back');
+ await lookup('John 1:3');
+ await until("document.querySelectorAll('#bibleHistory [data-action=bible-history-open]').length>=2",'history chips');
+ // Double-click John 1:2 chip -> must restore its highlight + send John 1:2 (never John 1:3!).
+ const j2Sel="#bibleHistory [data-action=bible-history-open][data-history-index='1']";
+ assert.match(await run("document.querySelector("+JSON.stringify(j2Sel)+").innerText"),/John 1:2/);
+ await dblClick(j2Sel);
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.reference||'')==='John 1:2')",'double-click history chip sends John 1:2');
+ const restoredLive=await run("fetch('/api/state').then(r=>r.json()).then(s=>({ref:s.live.slides[s.live.index]?.reference,text:s.live.slides[s.live.index]?.text,words:(s.live.style?.highlights||[]).map(h=>h.word),versePoint:!!s.live.slides[s.live.index]?.versePoint}))");
+ assert.equal(restoredLive.ref,'John 1:2');
+ assert.match(restoredLive.text,/The same was in the beginning/);
+ assert.deepEqual(restoredLive.words,['beginning'],'restored passage brings back its saved word highlight');
+ assert.equal(restoredLive.versePoint,true,'restored passage preserves bibleVerses for verse stepping');
+
+ // Re-send the rich Markdown slide and verify lightweight output page renders it identically!
+ await run("[...document.querySelectorAll('#rundown .item-row')].find(b=>b.innerText.includes('Walking in Faith')).click()");
+ await until("document.querySelector('#preview .header-pill')!==null",'markdown item selected');
+ await run("document.querySelector('[data-action=send]').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.heading||'')==='Walking in Faith')",'markdown slide live');
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
+ await until("document.querySelector('#outputStage .header-pill')!==null&&document.querySelector('#outputStage .md-mark')!==null",'output renders rich Markdown slide identically');
+ assert.deepEqual(bErrors,[],'no script errors');
+});
+});

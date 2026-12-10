@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS songs (
  squeezed TEXT NOT NULL,
  dedupe_key TEXT NOT NULL,
  lines_json TEXT NOT NULL,
+ preview TEXT NOT NULL DEFAULT '',
  song_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS removed_songs (
@@ -78,6 +79,33 @@ CREATE TRIGGER IF NOT EXISTS songs_au AFTER UPDATE OF head, all_lyrics, squeezed
 END;
 `;
 
+function buildPreviewFromLines(lines){
+ if(!Array.isArray(lines)||!lines.length)return '';
+ const clip=s=>String(s||'').trim().slice(0,110);
+ const first=clip(lines[0]?.text);
+ const second=lines[1]&&lines[1].position===lines[0].position?clip(lines[1].text):'';
+ const chorusLine=lines.find(l=>/chorus|refrain/i.test(l.section||''));
+ const chorus=chorusLine&&clip(chorusLine.text)!==first?clip(chorusLine.text):'';
+ const order=[];const seen=new Set();
+ for(const l of lines){
+  const sec=String(l.section||'').trim().slice(0,24);
+  if(!sec||seen.has(sec))continue;
+  seen.add(sec);order.push(sec);
+  if(order.length>=8)break;
+ }
+ return JSON.stringify({first,second,chorus,order});
+}
+function parsePreview(raw){
+ if(!raw)return null;
+ try{const p=JSON.parse(raw);return p&&typeof p==='object'?p:null;}catch{return null;}
+}
+function nextContextLine(lines,line){
+ if(!line||!Array.isArray(lines))return '';
+ const i=lines.indexOf(line);
+ if(i<0||i+1>=lines.length)return '';
+ const next=lines[i+1];
+ return next.position===line.position?String(next.text||'').trim().slice(0,120):'';
+}
 function rowParams(song,modified,uses=0){
  const entry=searchEntry(song,{uses,modified});
  const meta=song.meta||{};
@@ -87,7 +115,7 @@ function rowParams(song,modified,uses=0){
   modified,uses,base_rank:baseRankOf(entry.status,uses),head:entry.head,
   all_lyrics:entry.all,squeezed:entry.squeezed,
   dedupe_key:sameSongKey(entry.name,entry.lines[0]?.text||''),
-  lines_json:packLines(entry.lines),song_json:JSON.stringify(song)
+  lines_json:packLines(entry.lines),preview:buildPreviewFromLines(entry.lines),song_json:JSON.stringify(song)
  };
 }
 
@@ -96,6 +124,19 @@ function initDatabase(file){
  try{
   db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;');
   db.exec(SCHEMA);
+  const cols=db.prepare('PRAGMA table_info(songs)').all().map(c=>c.name);
+  if(!cols.includes('preview')){
+   db.exec("ALTER TABLE songs ADD COLUMN preview TEXT NOT NULL DEFAULT ''");
+   const rows=db.prepare('SELECT seq,lines_json FROM songs').all();
+   const upd=db.prepare('UPDATE songs SET preview=? WHERE seq=?');
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const row of rows){
+     try{upd.run(buildPreviewFromLines(unpackLines(row.lines_json)),row.seq);}catch{}
+    }
+    db.exec('COMMIT');
+   }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
+  }
   return db;
  }catch(err){try{db.close();}catch{}throw err;}
 }
@@ -131,12 +172,12 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    allDedupe:conn.prepare('SELECT id,dedupe_key FROM songs'),
    allExport:conn.prepare('SELECT title,song_json FROM songs ORDER BY seq ASC'),
    insertSong:conn.prepare(`INSERT INTO songs
-    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,song_json)
-    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$song_json)`),
+    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,song_json)
+    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$song_json)`),
    updateSong:conn.prepare(`UPDATE songs SET
     title=$title,author=$author,artist=$artist,ccli=$ccli,collection=$collection,category=$category,status=$status,
     modified=$modified,uses=$uses,base_rank=$base_rank,head=$head,all_lyrics=$all_lyrics,squeezed=$squeezed,
-    dedupe_key=$dedupe_key,lines_json=$lines_json,song_json=$song_json WHERE id=$id`),
+    dedupe_key=$dedupe_key,lines_json=$lines_json,preview=$preview,song_json=$song_json WHERE id=$id`),
    markUsed:conn.prepare('UPDATE songs SET uses=uses+1, base_rank=CASE WHEN uses+1>=20 THEN 100 ELSE (uses+1)*5 END + (CASE status WHEN \'checked\' THEN 30 WHEN \'book\' THEN 20 WHEN \'draft\' THEN 10 WHEN \'reserve\' THEN 0 ELSE 20 END) WHERE id=?'),
    copyToRemoved:conn.prepare('INSERT OR REPLACE INTO removed_songs (id,title,removed_at,song_json) SELECT id,title,?,song_json FROM songs WHERE id=?'),
    deleteSong:conn.prepare('DELETE FROM songs WHERE id=?'),
@@ -162,8 +203,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   try{
    mig=initDatabase(tempDb);
    const ins=mig.prepare(`INSERT OR IGNORE INTO songs
-    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,song_json)
-    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$song_json)`);
+    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,song_json)
+    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$song_json)`);
    mig.exec('BEGIN');
    for(let i=0;i<valid.length;i+=MIGRATE_BATCH){
     const batch=valid.slice(i,i+MIGRATE_BATCH);
@@ -236,11 +277,13 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   return {where:clauses.length?' AND '+clauses.join(' AND '):'',args};
  }
 
- function formatHit(row,match){
+ function formatHit(row,match,nextLine=''){
+  const preview=parsePreview(row.preview);
   return {
    id:row.id,name:row.title,category:row.category,modified:row.modified,source:'wordlight',
    artist:row.artist,status:row.status,
-   ...(match?.line?{line:match.line.text,section:match.line.section,position:match.line.position,page:match.line.page}:{})
+   ...(preview?{preview}:{}),
+   ...(match?.line?{line:match.line.text,section:match.line.section,position:match.line.position,page:match.line.page,...(nextLine?{nextLine}:{})}:{})
   };
  }
 
@@ -254,8 +297,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    const {where,args}=filterWhere({source,category,searchReserve});
    const whereSql=where?'WHERE '+where.slice(5):'';
    const total=db.prepare('SELECT COUNT(*) AS n FROM songs s '+whereSql).get(...args).n;
-   const rows=db.prepare('SELECT id,title,artist,status,category,modified FROM songs s '+whereSql+' ORDER BY s.base_rank DESC, s.title COLLATE NOCASE ASC LIMIT ? OFFSET ?').all(...args,size,offset);
-   return {total,items:rows.map(r=>({id:r.id,name:r.title,category:r.category,modified:r.modified,source:'wordlight',artist:r.artist,status:r.status}))};
+   const rows=db.prepare('SELECT id,title,artist,status,category,modified,preview FROM songs s '+whereSql+' ORDER BY s.base_rank DESC, s.title COLLATE NOCASE ASC LIMIT ? OFFSET ?').all(...args,size,offset);
+   return {total,items:rows.map(r=>formatHit(r,null))};
   }
 
   const cacheKey=version+'|'+source+'|'+category+'|'+(searchReserve?1:0)+'|'+words.join(' ');
@@ -271,7 +314,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   const candidateMap=new Map();
 
   // Fetch compact columns first (skipping lines_json until we know which top rows actually need line matching).
-  const ftsCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics'+(squeezed.length>=6?',s.squeezed':'');
+  const ftsCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.preview'+(squeezed.length>=6?',s.squeezed':'');
   const ftsRows=db.prepare(
    ftsCols+' FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
   ).all(ftsQuery,...args);
@@ -310,14 +353,14 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     else if(sqHas)rough=700;
     else if(allHas)rough=600;
     else if(headHas)rough=500;
-    scored.push({row,match:null,score:rough+row.base_rank,needsLines:true});
+    scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,needsLines:true});
    }
   }else if(candidateMap.size){
    const linesMap=loadLinesMap([...candidateMap.keys()]);
    for(const row of candidateMap.values()){
     const lines=linesMap.get(row.seq)||[];
     const match=scoreExactSong(row.head,lines,row.all_lyrics,row.squeezed||'',words,phrase,squeezed);
-    if(match)scored.push({row,match,score:match.score+row.base_rank,needsLines:false});
+    if(match)scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,needsLines:false});
    }
   }
 
@@ -329,14 +372,14 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     const foundSeq=new Set(scored.map(s=>s.row.seq));
     const fuzzyQuery=alternatives.map(opts=>'('+opts.slice(0,12).map(ftsQuote).join(' OR ')+')').join(' AND ');
     const fuzzyRows=db.prepare(
-     'SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.lines_json '
+     'SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.preview,s.lines_json '
      +'FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
     ).all(fuzzyQuery,...args);
     for(const row of fuzzyRows){
      if(foundSeq.has(row.seq))continue;
      const lines=unpackLines(row.lines_json);
      const match=scoreFuzzySong(row.head,lines,row.all_lyrics,alternatives);
-     if(match)scored.push({row,match,score:match.score+row.base_rank,needsLines:false});
+     if(match)scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,needsLines:false});
     }
    }
   }
@@ -352,7 +395,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     if(!item.needsLines)continue;
     const lines=linesMap.get(item.row.seq)||[];
     const match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed);
-    if(match){item.match=match;item.score=match.score+item.row.base_rank;item.needsLines=false;}
+    if(match){item.match=match;item.nextLine=nextContextLine(lines,match.line);item.score=match.score+item.row.base_rank;item.needsLines=false;}
    }
   }
 
@@ -364,19 +407,20 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    if(item.needsLines){
     const lines=extraLines.get(item.row.seq)||[];
     item.match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed);
+    item.nextLine=nextContextLine(lines,item.match?.line);
     item.needsLines=false;
    }
-   return formatHit(item.row,item.match);
+   return formatHit(item.row,item.match,item.nextLine);
   });
 
   if(!quickPreScore){
-   queryCache.set(cacheKey,{full:true,total:scored.length,items:scored.map(item=>formatHit(item.row,item.match))});
+   queryCache.set(cacheKey,{full:true,total:scored.length,items:scored.map(item=>formatHit(item.row,item.match,item.nextLine))});
   }else if(offset===0){
    // Cache only the contiguous prefix of fully refined positions so page 2 never skips or repeats a song.
    const topRefined=[];
    for(let i=0;i<scored.length;i++){
     if(scored[i].needsLines)break;
-    topRefined.push(formatHit(scored[i].row,scored[i].match));
+    topRefined.push(formatHit(scored[i].row,scored[i].match,scored[i].nextLine));
    }
    if(topRefined.length)queryCache.set(cacheKey,{full:false,total:scored.length,items:topRefined});
   }

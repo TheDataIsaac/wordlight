@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#203e36">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0f141b">
 <meta name="referrer" content="no-referrer">
 <title>Wordlight remote</title>
 <link rel="stylesheet" href="remote.css"></head><body>
-<header class="bar"><span class="brand">wordlight <span>REMOTE</span></span><span id="connection" class="connection" role="status">Connecting…</span><button id="signOut" class="link" type="button" hidden>Sign out</button></header>
+<header class="bar"><span class="brand">wordlight <span>REMOTE</span></span><span id="connection" class="connection" role="status">Connecting…</span><button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch to the light look">Light</button><button id="signOut" class="link" type="button" hidden>Sign out</button></header>
 <main>
 <form id="login" class="card login" hidden>
  <h1>Phone remote</h1>
@@ -16,9 +16,9 @@
 </form>
 <div id="remote" hidden>
  <section class="card live" aria-labelledby="liveLabel">
-  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="livePlace" class="muted"></span><span id="livePosition" class="muted"></span></div>
+  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="livePlace" class="muted"></span><span id="liveTheme" class="theme-chip" title="Look on screen" hidden></span><span id="livePosition" class="muted"></span></div>
   <h2 id="liveTitle"></h2>
-  <p id="liveText" class="live-text"></p>
+  <div id="liveText" class="live-text"></div>
   <p id="liveNext" class="muted small"></p>
   <button id="back" class="wide back" type="button" hidden></button>
  </section>
@@ -54,13 +54,15 @@
   <ol id="songResults" class="slides"></ol>
   <div id="songDetail" hidden>
    <div class="picker-top"><button id="songBack" class="link" type="button">‹ Songs</button><span id="songTitle" class="muted"></span></div>
+   <div id="songArrangements" class="chips" aria-label="Song arrangements"></div>
+   <p class="muted small">Tap a part to check it. Double-tap to send it.</p>
    <ol id="songParts" class="slides"></ol>
   </div>
  </section>
 
  <section id="panel-screen" class="card" role="tabpanel" aria-labelledby="tab-screen" hidden>
   <div id="wordsBox" hidden>
-   <p class="muted small">Tap a word to light it up on screen. Tap it again to clear it.</p>
+   <div class="words-top"><p class="muted small">Tap a word to light it up on screen. Tap it again to clear it.</p><button id="clearWords" class="clear-words" type="button" hidden>Clear all</button></div>
    <div id="liveWords" class="chips"></div>
   </div>
   <p class="muted small">The slides on screen now. Tap one to show it straight away.</p>
@@ -69,7 +71,7 @@
  </section>
 
  <section id="panel-shows" class="card browse" role="tabpanel" aria-labelledby="tab-shows" hidden>
-  <p class="muted small">Shows saved in Wordlight on this laptop. Pick a slide, then Send to live.</p>
+  <p class="muted small">Shows saved in Wordlight on this laptop. Tap an item or slide to check it; double-tap to send it.</p>
   <label for="showPick">Show</label><select id="showPick"></select>
   <p class="muted small">Items</p>
   <ol id="items" class="slides"></ol>
@@ -84,6 +86,7 @@
    <form id="textForm">
     <label for="textHeading">Heading</label><input id="textHeading" type="text" maxlength="400" autocomplete="off">
     <label for="textBody">Text</label><textarea id="textBody" rows="3" maxlength="5000"></textarea>
+    <p class="muted small">Simple Markdown works: **bold**, - bullets, &gt; quote, ## heading.</p>
     <button class="primary wide" type="submit">Send to live</button>
    </form>
   </section>

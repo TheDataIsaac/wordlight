@@ -8,11 +8,11 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
-import {cleanDraft,cleanTextSlide,snapshot,validLive,referenceSize,lowerReferenceSize} from './dist/core.mjs';
+import {THEMES,cleanDraft,cleanTextSlide,snapshot,validLive,referenceSize,lowerReferenceSize} from './dist/core.mjs';
 import {createShow,addScene,activeShow,switchScene} from './dist/library.mjs';
 import {cleanTimer} from './dist/timer.mjs';
 import {createRemote,createLoginLimiter,createCommandLog,lanAddresses,hostAllowed,liveSummary,checkPassword,hashPassword,validStoredPassword} from './remote-server.mjs';
-import {phoneReference,createBibleLookup,wordsOnLive,toggleWord,slideVersion} from './remote-content.mjs';
+import {phoneReference,createBibleLookup,wordsOnLive,toggleWord,clearWords,slideVersion} from './remote-content.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 import {rsEcc,formatBits,qrMatrix,qrSvg} from './dist/qr.mjs';
 
@@ -40,14 +40,14 @@ async function login(pass=password){
 }
 let commandCount=0;
 const command=(cookie,body,id='cmd-'+(++commandCount)+'-'+Date.now())=>remote('POST','/remote/api/command',{cookie,body:{id,...body}});
-// Opens an event stream and collects its messages.
+// Opens an event stream and collects its messages. named also keeps each message's event name ('message' if none).
 function stream(targetPort,pathname,headers={}){
  return new Promise((resolve,reject)=>{
   const req=http.get({host:'127.0.0.1',port:targetPort,path:pathname,headers:{Host:'127.0.0.1:'+targetPort,...headers}},res=>{
-   const messages=[];let buffer='';
+   const messages=[],named=[];let buffer='';
    const ended=new Promise(done=>res.on('close',done));
-   res.on('data',c=>{buffer+=c;let i;while((i=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,i);buffer=buffer.slice(i+2);const line=block.split('\n').find(l=>l.startsWith('data: '));if(line)messages.push(JSON.parse(line.slice(6)));}});
-   resolve({status:res.statusCode,messages,ended,close:()=>req.destroy()});
+   res.on('data',c=>{buffer+=c;let i;while((i=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,i);buffer=buffer.slice(i+2);const lines=block.split('\n'),line=lines.find(l=>l.startsWith('data: '));if(line){const data=JSON.parse(line.slice(6));messages.push(data);named.push({event:lines.find(l=>l.startsWith('event: '))?.slice(7)||'message',data,raw:block});}}});
+   resolve({status:res.statusCode,messages,named,ended,close:()=>req.destroy()});
   });
   req.on('error',reject);
  });
@@ -721,4 +721,121 @@ test('Pinned and AO Bible versions come first on the phone, and AO verses are lo
  await assert.rejects(lookup.passage('ao:bad key',phoneReference('John 3 16')),/Choose a Bible version/);
  assert.equal(slideVersion({bibleVersion:'ao:BSB'},{}),'ao:BSB');
  assert.equal(slideVersion({},{translation:'ao:BSB'}),'ao:BSB','capitals kept');
+});
+
+test('Saving shows in the studio sends open phones a small shows event; screen changes never send one',async()=>{
+ const cookie=await login(),{draft}=await state(),studio={Origin:'http://127.0.0.1:'+port};
+ const phone=await stream(remotePort,'/remote/api/events',{Cookie:cookie});
+ assert.ok(await until(()=>phone.messages.length===1));
+ const showsEvents=()=>phone.named.filter(e=>e.event==='shows');
+ // Commands that change the screen send the live summary only, as before.
+ assert.equal((await command(cookie,{action:'blank',blank:true})).status,200);
+ assert.ok(await until(()=>phone.named.some(e=>e.data.blank===true)));
+ assert.equal((await command(cookie,{action:'blank',blank:false})).status,200);
+ assert.ok(await until(()=>phone.named.at(-1).data.blank===false));
+ await wait(100);
+ assert.equal(showsEvents().length,0,'no shows event for a screen change');
+ assert.ok(phone.named.every(e=>e.event==='message'));
+ // A save in the studio.
+ assert.equal((await request(port,'POST','/api/state',{body:{draft},headers:studio})).status,200);
+ assert.ok(await until(()=>showsEvents().length===1),'the phone hears the save');
+ const first=showsEvents()[0];
+ assert.deepEqual(Object.keys(first.data),['showsVersion']);assert.ok(Number.isInteger(first.data.showsVersion)&&first.data.showsVersion>=1);
+ assert.ok(first.raw.length<60,'it carries no show data');
+ await request(port,'POST','/api/state',{body:{draft},headers:studio});
+ assert.ok(await until(()=>showsEvents().length===2));
+ assert.ok(showsEvents()[1].data.showsVersion>first.data.showsVersion,'the counter goes up');
+ // The live stream still works after it.
+ assert.equal((await command(cookie,{action:'blank',blank:true})).status,200);
+ assert.ok(await until(()=>phone.named.at(-1).event==='message'&&phone.named.at(-1).data.blank===true));
+ await command(cookie,{action:'blank',blank:false});
+ phone.close();
+});
+
+test('Markdown text reaches phones as plain words and tidy blocks, never as HTML',async()=>{
+ const cookie=await login();
+ const body=['## Sample big idea','- **First** point','- Second *point*','> Sample quote line','Plain closing words'].join(String.fromCharCode(10));
+ const sent=await command(cookie,{action:'text',heading:'Sample **notice**',body});
+ assert.equal(sent.status,200,JSON.stringify(sent.body));
+ const now=(await state()).live;
+ assert.equal(now.slides[now.index].format.markdown,true,'text from the phone is Markdown');
+ const {current}=sent.body.live;
+ assert.equal(current.title,'Sample notice');
+ assert.ok(!/\*\*|##|^>/m.test(current.text),current.text);
+ assert.match(current.text,/First point/);assert.match(current.text,/Sample quote line/);
+ assert.deepEqual(current.blocks.map(b=>b.kind),['h2','li','li','quote','p']);
+ assert.deepEqual(current.blocks.map(b=>b.text),['Sample big idea','First point','Second point','Sample quote line','Plain closing words']);
+ assert.equal(sent.body.live.theme,THEMES[now.style.theme]?.name||now.style.theme||'','the look on screen goes with the summary');
+ assert.ok(!/<\/?(strong|em|mark|code|h\d|blockquote|ul|ol|li|p|div)\b/i.test(JSON.stringify(sent.body)),'no HTML');
+ const list=await remote('GET','/remote/api/screen',{cookie});
+ assert.ok(list.body.slides.every(s=>!s.text.includes('**')&&!s.title.includes('**')));
+ // Blocks go with the live slide only, and a plain slide has none.
+ const plain=liveSummary(snapshot(fixture.service.draft,'text-w'));
+ assert.ok(!('blocks' in plain.current)&&!('blocks' in plain.next));
+ // A long Markdown slide stays small: at most 600 characters of text and of blocks, and 12 blocks.
+ const look=snapshot(fixture.service.draft,'text-w'),long={...look,index:0,slides:[{...look.slides[0],format:{...look.slides[0].format,markdown:true},text:Array.from({length:30},(_,i)=>'- **Point** '+i+' '+'word '.repeat(40)).join(String.fromCharCode(10))}]};
+ const summary=liveSummary(long);
+ assert.ok(summary.current.text.length<=600);assert.ok(!summary.current.text.includes('**'));
+ assert.ok(summary.current.blocks.length<=12);
+ assert.ok(summary.current.blocks.reduce((n,b)=>n+b.text.length,0)<=600);
+});
+
+test('Song search sends short previews, and a song opens with two lines per part and its arrangements',async()=>{
+ const cookie=await login(),studio={Origin:'http://127.0.0.1:'+port},nl=String.fromCharCode(10);
+ const base=editSong(newSong('Sample anthem'),{title:'Sample anthem',lyrics:['[Verse 1]','Sample anthem opening line','Sample anthem second line','Sample anthem third line','','[Chorus]','Sample anthem chorus line','Sample anthem chorus answer'].join(nl),arrangement:'Verse 1, Chorus'});
+ const chorusId=base.sections.find(s=>s.label==='Chorus').id;
+ const song={...base,arrangements:[...base.arrangements,{id:'chorus-only',name:'Chorus only',order:[chorusId],hidden:{}}]};
+ const saved=await request(port,'POST','/api/songs/library',{body:{song},headers:studio});
+ assert.ok([200,201].includes(saved.status),JSON.stringify(saved.body));
+ // A lyric match: the line, its section and the line after it, plus the song's preview.
+ const found=await remote('GET','/remote/api/songs?q='+encodeURIComponent('anthem opening line'),{cookie});
+ const hit=found.body.songs.find(s=>s.name==='Sample anthem');
+ assert.ok(hit,JSON.stringify(found.body));
+ assert.equal(hit.line,'Sample anthem opening line');assert.equal(hit.section,'Verse 1');assert.equal(hit.nextLine,'Sample anthem second line');assert.equal(hit.position,0);
+ assert.deepEqual(hit.preview,{first:'Sample anthem opening line',second:'Sample anthem second line',chorus:'Sample anthem chorus line',order:['Verse 1','Chorus']});
+ const chorus=(await remote('GET','/remote/api/songs?q='+encodeURIComponent('anthem chorus answer'),{cookie})).body.songs.find(s=>s.name==='Sample anthem');
+ assert.equal(chorus.section,'Chorus');assert.equal(chorus.position,1);assert.ok(!('nextLine' in chorus),'no line after the last one');
+ // Browsing with no search words still shows the preview.
+ const browsed=(await remote('GET','/remote/api/songs',{cookie})).body.songs.find(s=>s.name==='Sample anthem');
+ assert.equal(browsed.preview.chorus,'Sample anthem chorus line');assert.ok(!('line' in browsed));
+ for(const s of found.body.songs)assert.ok((s.preview?.order||[]).length<=6&&[s.preview?.first,s.preview?.chorus,s.nextLine].every(t=>!t||t.length<=90));
+ // The song: two lines of each part, and its arrangements.
+ const opened=await remote('GET','/remote/api/song?id='+encodeURIComponent(hit.id),{cookie});
+ assert.equal(opened.status,200,JSON.stringify(opened.body));
+ assert.deepEqual(opened.body.parts.map(p=>p.text),['Sample anthem opening line'+nl+'Sample anthem second line','Sample anthem chorus line'+nl+'Sample anthem chorus answer']);
+ assert.deepEqual(opened.body.arrangements.map(a=>a.name),[base.arrangements[0].name,'Chorus only']);assert.equal(opened.body.activeArrangement,base.arrangementId);
+ const short=await remote('GET','/remote/api/song?id='+encodeURIComponent(hit.id)+'&arrangement=chorus-only',{cookie});
+ assert.deepEqual(short.body.parts.map(p=>[p.position,p.section]),[[0,'Chorus']]);assert.equal(short.body.activeArrangement,'chorus-only');
+ assert.equal((await remote('GET','/remote/api/song?id='+encodeURIComponent(hit.id)+'&arrangement=nope',{cookie})).status,400);
+ // A song with one arrangement lists none.
+ const single=(await remote('GET','/remote/api/songs?q=sample+hymn',{cookie})).body.songs[0];
+ assert.ok(!('arrangements' in (await remote('GET','/remote/api/song?id='+encodeURIComponent(single.id),{cookie})).body));
+ // Sending a part of the chosen arrangement; an arrangement the song does not have is refused.
+ const live=await command(cookie,{action:'song',songId:hit.id,position:0,arrangement:'chorus-only'});
+ assert.equal(live.status,200,JSON.stringify(live.body));assert.equal(live.body.live.current.title,'Sample anthem · Chorus');
+ assert.ok(validLive((await state()).live));
+ const before=(await state()).live.updated;
+ assert.equal((await command(cookie,{action:'song',songId:hit.id,position:0,arrangement:'nope'})).status,400);
+ assert.equal((await command(cookie,{action:'song',songId:hit.id,position:0,arrangement:7})).status,400);
+ assert.equal((await state()).live.updated,before,'a refused song leaves the screen alone');
+});
+
+test('Clear all lights off every lit word in one tap, and is refused on a stale screen',async()=>{
+ const cookie=await login();
+ await command(cookie,{action:'send',showId:fixture.service.id,sceneId:fixture.service.activeSceneId,slideId:'text-w'});
+ assert.equal((await command(cookie,{action:'word',word:'Sample',base:(await state()).live.updated})).status,200);
+ const seen=(await state()).live;
+ const lit=await command(cookie,{action:'word',word:'welcome',base:seen.updated});
+ assert.deepEqual(lit.body.live.words,['Sample','welcome']);
+ const stale=await command(cookie,{action:'clearWords',base:seen.updated});
+ assert.equal(stale.status,409);assert.equal((await state()).live.style.highlights.length,2,'a stale tap changes nothing');
+ const before=(await state()).live;
+ const cleared=await command(cookie,{action:'clearWords',base:before.updated});
+ assert.equal(cleared.status,200,JSON.stringify(cleared.body));assert.deepEqual(cleared.body.live.words,[]);
+ const now=(await state()).live;
+ assert.deepEqual(now.style.highlights,[]);assert.deepEqual(now.style.highlightWords,[]);assert.ok(validLive(now));
+ assert.deepEqual(now.slides,before.slides,'only the look changes');assert.equal(now.index,before.index);
+ // The helper on its own.
+ const screen=snapshot(cleanDraft({schema:1,passage:'Sample words here',reference:'Sample 1:1',title:'Sample'}));
+ assert.deepEqual(clearWords(toggleWord(toggleWord(screen,'words'),'here')).style.highlightWords,[]);
 });

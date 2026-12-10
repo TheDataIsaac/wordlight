@@ -1,5 +1,6 @@
 import {cleanVerseRange,cleanBibleVerses,cleanScriptureSource} from './scripture.mjs';
 import {cleanSong,songSlides,songCredit,songTextLength,expandedSize,SONG_LIMITS,settings,songSlideId} from './songs.mjs';
+import {stripMarkdown} from './markdown.mjs';
 // The Bible reference line: its size on the full screen and on the lower third, in canvas pixels.
 export const REFERENCE_SIZE={min:24,max:90,default:58},LOWER_REFERENCE_SIZE={min:18,max:72,default:32};
 const sizeIn=(v,limits)=>v===''||v==null||!Number.isFinite(Number(v))?limits.default:Math.round(Math.max(limits.min,Math.min(limits.max,Number(v))));
@@ -8,9 +9,13 @@ export function lowerReferenceSize(v){return sizeIn(v,LOWER_REFERENCE_SIZE);}
 export const FONTS={serif:{name:'Georgia',css:"Georgia,serif"},sans:{name:'Segoe UI',css:"'Segoe UI',sans-serif"},arial:{name:'Arial',css:"Arial,sans-serif"},verdana:{name:'Verdana',css:"Verdana,sans-serif"},trebuchet:{name:'Trebuchet MS',css:"'Trebuchet MS',sans-serif"},times:{name:'Times New Roman',css:"'Times New Roman',serif"},palatino:{name:'Palatino',css:"'Palatino Linotype',Palatino,serif"},mono:{name:'Courier New',css:"'Courier New',monospace"}};
 export const THEMES = {
  midnight:{name:'Midnight',bg:'#141e29',fg:'#f4eedf',accent:'#e6c68a',glow:'#4e596c66',line:'#e5d4ab33',line2:'#e5d4ab08',line3:'#e5d4ab04'},
+ obsidian:{name:'Obsidian',bg:'#0b0f17',fg:'#f1f5f9',accent:'#38bdf8',glow:'#1e3a5f66',line:'#38bdf833',line2:'#38bdf80a',line3:'#38bdf805'},
+ cobalt:{name:'Sanctuary Blue',bg:'#0f2342',fg:'#f4f7fb',accent:'#60a5fa',glow:'#2563eb55',line:'#93c5fd33',line2:'#93c5fd0a',line3:'#93c5fd05'},
  forest:{name:'Olive grove',bg:'#163b31',fg:'#f2efdf',accent:'#d8c98b',glow:'#7a906a55',line:'#d6deaa33',line2:'#d6deaa08',line3:'#d6deaa04'},
- parchment:{name:'Parchment',bg:'#eee4cd',fg:'#423c30',accent:'#8b5b31',glow:'#c3a26844',line:'#67472833',line2:'#67472808',line3:'#67472804'},
- plum:{name:'Evening',bg:'#2a2033',fg:'#f2e9de',accent:'#e6b8aa',glow:'#936e8655',line:'#e2b8aa33',line2:'#e2b8aa08',line3:'#e2b8aa04'}
+ ember:{name:'Crimson Slate',bg:'#1c1218',fg:'#f8f3f4',accent:'#f472b6',glow:'#9d174d55',line:'#f9a8d433',line2:'#f9a8d40a',line3:'#f9a8d405'},
+ plum:{name:'Evening',bg:'#2a2033',fg:'#f2e9de',accent:'#e6b8aa',glow:'#936e8655',line:'#e2b8aa33',line2:'#e2b8aa08',line3:'#e2b8aa04'},
+ alabaster:{name:'Alabaster',bg:'#f3f6fa',fg:'#111827',accent:'#0284c7',glow:'#bae6fd55',line:'#0284c733',line2:'#0284c70a',line3:'#0284c705'},
+ parchment:{name:'Parchment',bg:'#eee4cd',fg:'#423c30',accent:'#8b5b31',glow:'#c3a26844',line:'#67472833',line2:'#67472808',line3:'#67472804'}
 };
 export const DEFAULT = {
  schema:1,title:'New show',reference:'John 1:1',translation:'KJV',
@@ -40,8 +45,8 @@ export function cleanDraft(v){
  // example-word was a demo study that older versions put in every new show; it is not the church's own work.
  })).filter(n=>n.word&&n.id!=='example-word');
  d.textSlides=(Array.isArray(v.textSlides)?v.textSlides:[]).slice(0,200).map(cleanTextSlide);d.slideOrder=(Array.isArray(v.slideOrder)?v.slideOrder:[]).filter(x=>typeof x==='string').slice(0,25000);d.bibleHistory=(Array.isArray(v.bibleHistory)?v.bibleHistory:[]).slice(-50).map(h=>{
- const saved=cleanDraft({schema:1,passage:str(h?.passage,500000),reference:h?.reference,translation:h?.translation,notes:Array.isArray(h?.notes)?h.notes.filter(n=>!n.slideId):[]});
- return {reference:saved.reference,translation:saved.translation,passage:saved.passage,notes:saved.notes};
+ const saved=cleanDraft({schema:1,passage:str(h?.passage,500000),reference:h?.reference,translation:h?.translation,verseRange:h?.verseRange,bibleVerses:h?.bibleVerses,scriptureAttribution:h?.scriptureAttribution,scriptureSource:h?.scriptureSource,notes:Array.isArray(h?.notes)?h.notes.filter(n=>!n.slideId):[]});
+ return {reference:saved.reference,translation:saved.translation,passage:saved.passage,verseRange:saved.verseRange,bibleVerses:saved.bibleVerses,scriptureAttribution:saved.scriptureAttribution,scriptureSource:saved.scriptureSource,notes:saved.notes};
 });
  // Songs are snapshots copied into the show, so the show runs offline and never changes when the song library does.
  // A damaged song is an error for the whole show, so storage recovery can step in; it is never dropped silently.
@@ -96,7 +101,7 @@ export function makeDeck(d){
    note:{...n,meaning},page:i+1,pages:meaningPages.length,title:n.word+(meaningPages.length>1?' '+(i+1):'')
   }));
  }
- for(const raw of d.textSlides||[]){const s=cleanTextSlide(raw);const chunks=paginateSections(s.body,120,1000);if(!chunks.length)chunks.push('');chunks.forEach((text,i)=>slides.push({id:'text-'+s.id+(i?'-page-'+i:''),sourceId:s.id,type:'text',text,title:s.heading||s.name||s.footer||(s.image?'Picture':'Untitled slide'),heading:s.heading,subtitle:s.subtitle,reference:s.footer,translation:'',format:{...s},page:i+1,pages:chunks.length}));}
+ for(const raw of d.textSlides||[]){const s=cleanTextSlide(raw);const chunks=paginateSections(s.body,120,1000);if(!chunks.length)chunks.push('');const rawTitle=s.heading||s.name||s.footer||(s.markdown?stripMarkdown(chunks[0],{bullet:'',join:' '}).slice(0,80):'')||(s.image?'Picture':'Untitled slide');chunks.forEach((text,i)=>slides.push({id:'text-'+s.id+(i?'-page-'+i:''),sourceId:s.id,type:'text',text,title:rawTitle,heading:s.heading,subtitle:s.subtitle,reference:s.footer,translation:'',format:{...s},page:i+1,pages:chunks.length}));}
  // Song slides are text slides that follow the show's Design, fitted to the screen, with the song credit.
  for(const {entryId,song} of d.songs||[]){
   const credit=songCredit(song);
@@ -241,9 +246,9 @@ export function safeColor(value){
  return typeof value==='string'&&/^#[a-f0-9]{6}$/i.test(value)?value.toLowerCase():'';
 }
 export function highlightPalette(d){
- const light=d.theme==='parchment';
- const colors=light?['#8b5b31','#1e6594','#9e3d64','#36754a','#6a4c9c','#a45622']:['#e6c68a','#8fcde8','#eea0b7','#9cd2a5','#c1a8ef','#f3b484'];
- return colors.map((color,i)=>({color,name:['Gold','Blue','Pink','Green','Purple','Orange'][i]}));
+ const light=d.theme==='parchment'||d.theme==='alabaster';
+ const colors=light?['#0284c7','#7c3aed','#db2777','#15803d','#0f766e','#c2410c']:['#38bdf8','#c084fc','#f472b6','#4ade80','#2dd4bf','#fb923c'];
+ return colors.map((color,i)=>({color,name:['Sky','Violet','Rose','Green','Teal','Coral'][i]}));
 }
 export function getHighlights(d){
  const fallback=safeColor(d.accent)||(THEMES[d.theme]||THEMES.midnight).accent;
@@ -281,9 +286,52 @@ export function highlightSegments(text,entries,fallback='#e6c68a'){
 export function safeEmphasis(v){return ['highlight','underline','text','outline','none'].includes(v)?v:'highlight';}
 export function contrastInk(color){const hex=safeColor(color)||'#e6c68a';const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);const l=.2126*c[0]+.7152*c[1]+.0722*c[2];return (l+.05)/.05>=1.05/(l+.05)?'#000000':'#ffffff';}
 const numberIn=(v,min,max,fallback)=>Math.max(min,Math.min(max,Number(v)||fallback));
+export const TEXT_LAYOUTS=['title','content','quote','split','statement','list','image-left','image-right','announce'];
+export const HEADER_STYLES=['plain','banner','pill','bar','underline'];
+export const DISPLAY_STYLES=['standard','display','condensed','caps'];
+export const VALIGN_STYLES=['top','center','bottom'];
+export const SHADOW_STYLES=['none','soft','strong','outline'];
+export const SCRIM_STYLES=['none','card','gradient-bottom','gradient-full'];
+export const SLIDE_PRESETS=[
+ {id:'sermon-point',name:'Sermon point',patch:{layout:'content',headerStyle:'bar',display:'standard',align:'left',valign:'center',markdown:true,shadow:'soft',scrim:'none',headingSize:92,bodySize:56,headingBold:true}},
+ {id:'announcement',name:'Announcement',patch:{layout:'announce',headerStyle:'banner',display:'caps',align:'center',valign:'center',markdown:true,shadow:'soft',scrim:'card',scrimOpacity:72,headingSize:96,bodySize:52,headingBold:true}},
+ {id:'big-statement',name:'Big statement',patch:{layout:'statement',headerStyle:'pill',display:'display',align:'center',valign:'center',markdown:true,shadow:'soft',scrim:'none',headingSize:124,bodySize:58,headingBold:true}},
+ {id:'quote-card',name:'Quote',patch:{layout:'quote',headerStyle:'underline',display:'standard',align:'center',valign:'center',markdown:true,shadow:'soft',scrim:'card',scrimOpacity:55,headingSize:76,bodySize:62,italic:true}},
+ {id:'checklist',name:'Checklist / steps',patch:{layout:'list',headerStyle:'pill',display:'standard',align:'left',valign:'top',markdown:true,shadow:'none',scrim:'none',headingSize:82,bodySize:52,headingBold:true}},
+ {id:'photo-scrim',name:'Photo + caption',patch:{layout:'announce',headerStyle:'pill',display:'display',align:'left',valign:'bottom',markdown:true,shadow:'strong',scrim:'gradient-bottom',scrimOpacity:82,headingSize:88,bodySize:48}},
+ {id:'split-spotlight',name:'Split spotlight',patch:{layout:'split',headerStyle:'bar',display:'standard',align:'left',valign:'center',markdown:true,shadow:'none',scrim:'none',headingSize:86,bodySize:52}}
+];
+const optNumberIn=(v,min,max)=>v===''||v==null||!Number.isFinite(Number(v))?null:Math.round(Math.max(min,Math.min(max,Number(v)))*100)/100;
+const optIntIn=(v,min,max,fallback)=>v===''||v==null||!Number.isFinite(Number(v))?fallback:Math.round(Math.max(min,Math.min(max,Number(v))));
 // A text slide can hold a picture from the image store (image), shown whole (contain) or filling the screen (cover),
 // with any text on top. name is the picture's file name, for lists and the stage display.
-export function cleanTextSlide(s={},i=0){return {id:str(s.id,100)||'slide-'+i,image:assetId(s.image),imageFit:s.imageFit==='cover'?'cover':'contain',name:str(s.name,100),heading:str(s.heading,400),subtitle:str(s.subtitle,600),body:str(s.body,30000),footer:str(s.footer,150),attribution:str(s.attribution,1000),layout:['title','content','quote','split'].includes(s.layout)?s.layout:'content',align:['left','center','right'].includes(s.align)?s.align:'left',headingSize:numberIn(s.headingSize,36,160,96),subtitleSize:numberIn(s.subtitleSize,24,90,42),bodySize:numberIn(s.bodySize,28,112,56),bold:!!s.bold,italic:!!s.italic,bullets:!!s.bullets,headingColor:safeColor(s.headingColor),bodyColor:safeColor(s.bodyColor),background:safeColor(s.background),theme:THEMES[s.theme]?s.theme:'',font:FONTS[s.font]?s.font:'',headingFont:FONTS[s.headingFont]?s.headingFont:'',subtitleFont:FONTS[s.subtitleFont]?s.subtitleFont:'',headingBold:s.headingBold!==false,headingItalic:!!s.headingItalic,subtitleBold:!!s.subtitleBold,subtitleItalic:!!s.subtitleItalic,fit:s.fit===true,fitPadding:fitPadding(s.fitPadding)};}
+export function cleanTextSlide(s={},i=0){
+ return {
+  id:str(s.id,100)||'slide-'+i,
+  image:assetId(s.image),imageFit:s.imageFit==='cover'?'cover':'contain',name:str(s.name,100),
+  kicker:str(s.kicker,120),heading:str(s.heading,400),subtitle:str(s.subtitle,600),body:str(s.body,30000),
+  footer:str(s.footer,150),attribution:str(s.attribution,1000),
+  layout:TEXT_LAYOUTS.includes(s.layout)?s.layout:'content',
+  headerStyle:HEADER_STYLES.includes(s.headerStyle)?s.headerStyle:'plain',
+  headerColor:safeColor(s.headerColor),
+  display:DISPLAY_STYLES.includes(s.display)?s.display:'standard',
+  align:['left','center','right'].includes(s.align)?s.align:'left',
+  valign:VALIGN_STYLES.includes(s.valign)?s.valign:'center',
+  headingSize:numberIn(s.headingSize,36,160,96),subtitleSize:numberIn(s.subtitleSize,24,90,42),bodySize:numberIn(s.bodySize,28,112,56),
+  lineHeight:optNumberIn(s.lineHeight,1.0,2.0),tracking:optNumberIn(s.tracking,-0.02,0.18),
+  bold:!!s.bold,italic:!!s.italic,bullets:!!s.bullets,markdown:s.markdown===true,
+  headingColor:safeColor(s.headingColor),subtitleColor:safeColor(s.subtitleColor),bodyColor:safeColor(s.bodyColor),
+  accent:safeColor(s.accent),background:safeColor(s.background),
+  shadow:SHADOW_STYLES.includes(s.shadow)?s.shadow:'none',
+  scrim:SCRIM_STYLES.includes(s.scrim)?s.scrim:'none',scrimColor:safeColor(s.scrimColor),scrimOpacity:optIntIn(s.scrimOpacity,0,100,60),
+  preset:str(s.preset,40),
+  theme:THEMES[s.theme]?s.theme:'',font:FONTS[s.font]?s.font:'',
+  headingFont:FONTS[s.headingFont]?s.headingFont:'',subtitleFont:FONTS[s.subtitleFont]?s.subtitleFont:'',
+  headingBold:s.headingBold!==false,headingItalic:!!s.headingItalic,
+  subtitleBold:!!s.subtitleBold,subtitleItalic:!!s.subtitleItalic,
+  fit:s.fit===true,fitPadding:fitPadding(s.fitPadding)
+ };
+}
 // Inset in canvas pixels kept clear around fitted text. Saved designs without it use the default.
 export const FIT_PADDING={min:0,max:240,default:64};
 export function fitPadding(v){return v===''||v==null||!Number.isFinite(Number(v))?FIT_PADDING.default:Math.round(Math.max(FIT_PADDING.min,Math.min(FIT_PADDING.max,Number(v))));}

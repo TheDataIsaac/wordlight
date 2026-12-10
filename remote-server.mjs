@@ -22,7 +22,7 @@ import path from 'node:path';
 import {readFile,writeFile,rename,mkdir,unlink,stat} from 'node:fs/promises';
 import {brotliCompressSync,gzipSync,constants as zc} from 'node:zlib';
 import {scrypt,randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {snapshot,deckFor,validLive} from './dist/core.mjs';
+import {snapshot,deckFor,validLive,THEMES} from './dist/core.mjs';
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
 import {cleanTimer,changeTimer,timerSummary,nextOccurrence} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
@@ -30,7 +30,8 @@ import {cleanGraphics} from './dist/graphics.mjs';
 import {songSlides} from './dist/songs.mjs';
 import {versesReference} from './dist/scripture.mjs';
 import {parseReference} from './dist/reference.mjs';
-import {phoneReference,bibleBooks,bibleScreen,songScreen,textScreen,slideVersion,toggleWord} from './remote-content.mjs';
+import {stripMarkdown,markdownBlocksPlain} from './dist/markdown.mjs';
+import {phoneReference,bibleBooks,bibleScreen,songScreen,textScreen,slideVersion,toggleWord,clearWords} from './remote-content.mjs';
 
 export const REMOTE_PORT=18766;
 // Three days, so a phone signed in at a Friday rehearsal is still signed in through Sunday's service, and a session
@@ -135,7 +136,24 @@ export function createCommandLog(limit=200){
 
 // ---- What the phone receives: only the live slide, its neighbours' titles and the timer ----
 const clip=(v,n)=>{const s=typeof v==='string'?v:'';return s.length>n?s.slice(0,n-1)+'…':s;};
-const brief=(slide,chars)=>slide?{id:String(slide.id||''),title:clip(slide.title,120),text:clip(slide.text,chars)}:null;
+// A text slide written in Markdown keeps that choice in its format. The phone gets its words without the markers
+// (**, ##, >), so it never has to read Markdown or show HTML.
+const isMarkdown=slide=>slide?.markdown===true||slide?.format?.markdown===true;
+const plainTitle=slide=>isMarkdown(slide)?stripMarkdown(slide.title,{bullet:'',join:' '}):slide?.title;
+const plainText=slide=>isMarkdown(slide)?stripMarkdown(slide.text):slide?.text;
+const brief=(slide,chars)=>slide?{id:String(slide.id||''),title:clip(plainTitle(slide),120),text:clip(plainText(slide),chars)}:null;
+// Headings, bullets and quotes of the live slide as plain text, so the phone can lay them out with text nodes only.
+// At most 12 blocks and 600 characters in all.
+const BLOCK_CHARS=600;
+function liveBlocks(slide){
+ const blocks=[];let left=BLOCK_CHARS;
+ for(const b of markdownBlocksPlain(slide.text,12,240)){
+  if(left<=0)break;
+  const text=clip(b.text,left);left-=text.length;
+  blocks.push(b.n?{kind:b.t,text,n:b.n}:{kind:b.t,text});
+ }
+ return blocks;
+}
 function graphicsSummary(raw){
  let g;try{g=cleanGraphics(raw);}catch{g=cleanGraphics();}
  return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle}};
@@ -145,14 +163,21 @@ const slideTag=s=>s?s.id+':'+createHash('sha256').update(String(s.text)).digest(
 export function liveSummary(live){
  const slides=Array.isArray(live?.slides)?live.slides:[],index=Number.isInteger(live?.index)?live.index:0,t=cleanTimer(live?.timer);
  const slide=slides[index],version=slide?.versePoint?slideVersion(live,slide):'';
+ const rawTheme=slide?.format?.theme||live?.style?.theme||'';
  return {
   updated:Number(live?.updated)||0,deck:slideTag(slides[0])+'|'+slideTag(slides.at(-1)),blank:!!live?.blank,showId:live?.showId||'',showTitle:clip(live?.showTitle,100),
   sceneId:live?.showId?live.sceneId||MAIN_SCENE:'',sceneName:clip(live?.sceneName,80),index,count:slides.length,
-  current:brief(slides[index],600),previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
+  current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
+  theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
   timer:timerSummary(t),
   version,verseSteps:!!version,graphics:graphicsSummary(live?.graphics),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
   serverNow:Date.now()
  };
+}
+// The song store's short preview of a song: its first lines, the chorus and the order of its sections.
+function songPreview(p){
+ const order=Array.isArray(p?.order)?p.order.filter(x=>typeof x==='string'&&x).slice(0,6).map(x=>clip(x,20)):[];
+ return {first:clip(p?.first,90),second:clip(p?.second,90),chorus:clip(p?.chorus,90),order};
 }
 function showList(library){
  const shows=(library?.shows||[]).map(s=>({id:s.id,title:clip(s.draft?.title,100)||'Untitled show',activeSceneId:s.activeSceneId,scenes:(s.scenes||[]).map(c=>({id:c.id,name:clip(c.name,80)}))}));
@@ -360,11 +385,20 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    const word=typeof body.word==='string'?body.word.trim().slice(0,200):'';
    if(!word)return {status:400,body:{error:'Choose a word.'}};
    next=toggleWord(live,word);
+  }else if(body.action==='clearWords'){
+   if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
+   next=clearWords(live);
   }else if(body.action==='bible'){
    next=onAir(bibleScreen(live,ready.data,ready.version,state.draft?.notes),live);remember=true;
   }else if(body.action==='song'){
    if(!Number.isInteger(body.position)||body.position<0)return {status:400,body:{error:'Choose a part of the song.'}};
-   try{next=onAir(songScreen(live,ready.song,body.position,typeof body.line==='string'?body.line.slice(0,300):''),live);}catch(err){return {status:err.status||400,body:{error:err.message}};}
+   let song=ready.song;
+   // A song can have more than one arrangement (layout) saved in the studio; the phone may choose one of them.
+   if(body.arrangement!==undefined){
+    if(typeof body.arrangement!=='string'||!song.arrangements?.some(a=>a.id===body.arrangement))return {status:400,body:{error:'That arrangement is no longer in this song.'}};
+    song={...song,arrangementId:body.arrangement};
+   }
+   try{next=onAir(songScreen(live,song,body.position,typeof body.line==='string'?body.line.slice(0,300):''),live);}catch(err){return {status:err.status||400,body:{error:err.message}};}
    remember=true;
   }else if(body.action==='text'){
    const heading=typeof body.heading==='string'?body.heading.trim().slice(0,400):'',text=typeof body.body==='string'?body.body.trim().slice(0,5000):'';
@@ -416,7 +450,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
   const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen;
-  const urgent=['next','previous','goto','blank','word'].includes(body.action);
+  const urgent=['next','previous','goto','blank','word','clearWords'].includes(body.action);
   if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.
@@ -468,6 +502,18 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   const now=Date.now();
   if(now-cachedLanAt>10000){cachedLan=lanAddresses().map(a=>a.address);cachedLanAt=now;}
   return cachedLan;
+ }
+ // Shows or drafts saved in the studio: phones hear a small named event and reload their Shows list. It carries no
+ // show data, only a counter, and it is sent only for saves, never for a change to the screen.
+ let showsVersion=0;
+ function showsChanged(){
+  showsVersion++;
+  if(!streams.size)return;
+  const message='event: shows\ndata: '+JSON.stringify({showsVersion})+'\n\n';
+  for(const s of streams){
+   if(s.res.writableLength>STREAM_UNREAD_BYTES){streams.delete(s);s.res.destroy();continue;}
+   if(streamValid(s))s.res.write(message);else endStream(s);
+  }
  }
  async function handle(req,res){
   const own=bind==='127.0.0.1'?[]:ownLanAddresses(),local=String(req.socket.localAddress||'').replace(/^::ffff:/,'');
@@ -523,12 +569,12 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    const show=state.library.shows.find(s=>s.id===url.searchParams.get('show')),sceneId=url.searchParams.get('scene')||show?.activeSceneId,draft=show&&sceneDraft(show,sceneId);
    if(!draft){send(res,404,{error:'That show or scene is no longer there.'});return;}
    const deck=deckFor(draft),offset=Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0));
-   send(res,200,{showId:show.id,sceneId,total:deck.length,offset,slides:deck.slice(offset,offset+PAGE).map(s=>({id:s.id,title:clip(s.title,80),text:clip(s.text,120)}))});return;
+   send(res,200,{showId:show.id,sceneId,total:deck.length,offset,slides:deck.slice(offset,offset+PAGE).map(s=>({id:s.id,title:clip(plainTitle(s),80),text:clip(plainText(s),120)}))});return;
   }
   // Every slide of the deck on screen, including a deck the hosted studio sent.
   if(p==='/remote/api/screen'){
    const offset=Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)),slides=state.live.slides;
-   send(res,200,{total:slides.length,offset,slides:slides.slice(offset,offset+PAGE).map(s=>({id:slideTag(s),title:clip(s.title,80),text:clip(s.text,120)}))});return;
+   send(res,200,{total:slides.length,offset,slides:slides.slice(offset,offset+PAGE).map(s=>({id:slideTag(s),title:clip(plainTitle(s),80),text:clip(plainText(s),120)}))});return;
   }
   if(p==='/remote/api/bible/books'){send(res,200,{books:bibleBooks()});return;}
   try{
@@ -544,11 +590,18 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    }
    if(p==='/remote/api/songs'){
     const found=await findSongs(String(url.searchParams.get('q')||'').slice(0,100),Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)));
-    send(res,200,{total:found.total,offset:found.offset,songs:found.items.map(s=>({id:s.id,name:clip(s.name,100),category:clip(s.artist||s.category,60),status:s.status||'',...(s.line?{line:clip(s.line,90),fullLine:clip(s.line,300),position:s.position}:{})}))});return;
+    send(res,200,{total:found.total,offset:found.offset,songs:found.items.map(s=>({id:s.id,name:clip(s.name,100),category:clip(s.artist||s.category,60),status:s.status||'',
+     ...(s.line?{line:clip(s.line,90),fullLine:clip(s.line,300),position:s.position,...(s.section?{section:clip(s.section,40)}:{}),...(s.nextLine?{nextLine:clip(s.nextLine,90)}:{})}:{}),
+     ...(s.preview?{preview:songPreview(s.preview)}:{})}))});return;
    }
    if(p==='/remote/api/song'){
-    const {song}=await readSong(url.searchParams.get('id')||'');
-    send(res,200,{title:clip(song.title,100),parts:songSlides(song,'phone').filter(s=>s.page===0).map(s=>({position:s.position,section:clip(s.section,60),text:clip(s.text,90)}))});return;
+    const {song:saved}=await readSong(url.searchParams.get('id')||''),arrangement=url.searchParams.get('arrangement');
+    if(arrangement!==null&&!saved.arrangements?.some(a=>a.id===arrangement)){send(res,400,{error:'That arrangement is no longer in this song.'});return;}
+    const song=arrangement===null?saved:{...saved,arrangementId:arrangement},list=song.arrangements||[];
+    // The first two lines of each part, so the operator can tell the parts apart before sending one.
+    const firstLines=text=>String(text||'').split('\n').slice(0,2).join('\n');
+    send(res,200,{title:clip(song.title,100),parts:songSlides(song,'phone').filter(s=>s.page===0).map(s=>({position:s.position,section:clip(s.section,60),text:clip(firstLines(s.text),140)})),
+     ...(list.length>1?{arrangements:list.slice(0,20).map(a=>({id:clip(a.id,100),name:clip(a.name,80)})),activeArrangement:song.arrangementId||list[0].id}:{})});return;
    }
   }catch(err){send(res,err.status||400,{error:err.message||'That did not work.'});return;}
   if(p==='/remote/api/stage'){
@@ -662,7 +715,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
  return {
   async start(){await loaded;await start();},
-  handleAdmin,liveChanged,stageChanged,close,
+  handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,close,
   stageScreens:()=>stageStreams.size,
   // Settles when every command already queued has finished (used when Wordlight quits).
   idle:()=>Promise.all([queue.catch(()=>{}),sessionSaves])
