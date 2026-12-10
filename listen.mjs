@@ -42,6 +42,7 @@ export function sharedWords(heard,verse){
  return [...keys(heard)].filter(k=>inVerse.has(k)).length;
 }
 const QUOTE_WORDS=24,KEEP_PHRASES=12,KEEP_SUGGESTIONS=8,SAME_VERSE_MS=90000,QUIET_STOP_MS=20000,MAX_BEHIND=12;
+const PARTIAL_SETTLE_MS=350,PARTIAL_QUOTE_INTERVAL_MS=300;
 // A speech process that was running and then dies (Windows ends it when the computer runs out of memory) is started
 // again after a growing wait (RESTART_DELAYS), up to that many times in RESTART_WINDOW_MS; after that listening stays
 // off with a reason. While less than RESTART_FREE_BYTES of memory is free it waits longer, so the restart does not
@@ -61,11 +62,15 @@ async function renameRetry(from,to){
 // restartDelays, restartWaitMs, quietMs and freeMemory let tests run restarts and the quiet stop quickly, and pretend
 // memory is short.
 export function createListener({dataDir,search,notify=()=>{},request=fetch,downloads=LISTEN_DOWNLOADS,workerFile=fileURLToPath(new URL('./listen-worker.mjs',import.meta.url)),workerArgs=null,
- restartDelays=RESTART_DELAYS,restartWaitMs=RESTART_WAIT_MS,quietMs=QUIET_STOP_MS,freeMemory=os.freemem}){
+ restartDelays=RESTART_DELAYS,restartWaitMs=RESTART_WAIT_MS,quietMs=QUIET_STOP_MS,freeMemory=os.freemem,
+ partialSettleMs=PARTIAL_SETTLE_MS,partialQuoteIntervalMs=PARTIAL_QUOTE_INTERVAL_MS}){
  const folder=path.join(dataDir,'listen'),marker=path.join(folder,'installed.json');
  let installing=null,progress=null,error='',worker=null,ready=false,behind=0,skipped=false,quietTimer=null,startedAt=0;
  let restartTimer=null,restarts=[],ranOnce=false,waitingForMemory=false;
  let phrases=[],partial='',suggestions=[],context={},heard=0;
+ // Per-utterance streaming state so partial words can surface references and quotes immediately without waiting for silence.
+ let partialRefTimer=null,partialSuggested=new Set(),partialEmittedRefs=[],partialQuoteWords=0,partialQuoteAt=0,partialQuoteBusy=false,partialEpoch=0,lastPhraseQuote='';
+ function resetPartialState(){clearTimeout(partialRefTimer);partialRefTimer=null;partialSuggested.clear();partialEmittedRefs=[];partialQuoteWords=0;partialQuoteAt=0;partialQuoteBusy=false;partialEpoch++;}
 
  let installedCache=false;
  const installed=()=>{
@@ -165,7 +170,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   // keeps sending audio; the quiet timer still stops everything if the studio goes away. Otherwise listening stops.
   const ended=message=>{
    if(worker!==mine)return;
-   worker=null;ready=false;try{mine.kill();}catch{}
+   worker=null;ready=false;resetPartialState();try{mine.kill();}catch{}
    const now=Date.now();restarts=restarts.filter(t=>now-t<RESTART_WINDOW_MS);
    if(message&&ranOnce&&restarts.length<restartDelays.length){
     restarts.push(now);partial='';
@@ -192,7 +197,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  }
  function giveUp(message){clearTimeout(quietTimer);error=message;}
  function stop(){
-  clearTimeout(quietTimer);clearTimeout(restartTimer);restartTimer=null;waitingForMemory=false;
+  clearTimeout(quietTimer);clearTimeout(restartTimer);restartTimer=null;waitingForMemory=false;resetPartialState();
   if(worker){const w=worker;worker=null;ready=false;w.kill();}
   partial='';changed();return state();
  }
@@ -216,11 +221,88 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   if(message.type==='ready'){ready=true;ranOnce=true;error='';changed();return;}
   if(message.type==='ack'){behind=Math.max(0,behind-1);if(skipped&&behind===0){skipped=false;changed();}return;}
   if(message.type==='error'){error=message.message;changed();return;}
-  if(message.type==='partial'){partial=message.text;changed();return;}
-  if(message.type==='phrase'){partial='';hear(message.text).catch(()=>{});}
+  if(message.type==='partial'){partial=message.text;hearPartial(message.text);return;}
+  if(message.type==='phrase'){partial='';resetPartialState();hear(message.text).catch(()=>{});}
+ }
+ async function matchQuote(words){
+  if(!search)return null;
+  if(words.split(' ').length<6)return null;
+  try{
+   // Verse listening is English-only, so skip non-English Bibles (such as OYCB) on quote checks.
+   const found=await search.search(words,{exclude:['oycb']}),[top,second]=found.results;
+   if(top&&top.score>=QUOTE_SCORE&&top.score-(second?.score||0)>=QUOTE_MARGIN&&sharedWords(words,top.text)>=QUOTE_SHARED){
+    return {reference:top.reference,bookId:top.bookId,chapter:top.chapter,verse:top.verse,endVerse:top.verse,
+     confidence:Math.min(95,Math.round(40+top.score*25)),kind:'quoted',heard:words,source:'quoted'};
+   }
+  }catch{}
+  return null;
+ }
+ // Replaces an earlier partial-emitted suggestion in the same utterance if a longer range ("3:16" -> "3:16-18") or
+ // completed tens number ("8:20" -> "8:28") superseded it.
+ function emitPartialRef(ref,at){
+  const superseded=partialEmittedRefs.find(prev=>prev.trailing&&prev.bookId===ref.bookId&&prev.chapter===ref.chapter&&prev.reference!==ref.reference&&(
+   (prev.verse===ref.verse&&ref.endVerse>prev.endVerse)||(prev.endVerse===prev.verse&&prev.verse%10===0&&ref.verse>prev.verse&&ref.verse<prev.verse+10)
+  ));
+  if(superseded){
+   const idx=suggestions.findIndex(s=>s.reference===superseded.reference);
+   if(idx>=0)suggestions.splice(idx,1);
+   partialEmittedRefs=partialEmittedRefs.filter(x=>x!==superseded);
+  }
+  partialSuggested.add(ref.reference);
+  partialEmittedRefs.push(ref);
+  suggest({...ref,source:'said',at});
+ }
+ // Streaming partial: surface complete verse references and clear quotes as words arrive, without waiting for the
+ // 1 s silence pause or 15 s phrase cutoff. Trailing references wait briefly (partialSettleMs) so compound numbers
+ // ("twenty" -> "twenty eight") and ranges ("1" -> "1 to 5") finish before showing.
+ function hearPartial(text){
+  clearTimeout(partialRefTimer);partialRefTimer=null;
+  const now=Date.now();
+  const previous=phrases.at(-1)?.text||'';
+  const combined=(previous+' '+text).trim();
+  const prevRefs=previous?findSpokenReferences(previous,context).references:[];
+  const said=findSpokenReferences(combined,context);
+  let skip=0;
+  while(skip<prevRefs.length&&skip<said.references.length&&prevRefs[skip].reference===said.references[skip].reference)skip++;
+  // Never emit chapter-only guesses ("John chapter 3" -> John 3:1) on partials; wait for the verse or phrase end.
+  const fresh=said.references.slice(skip).filter(r=>r.kind!=='chapter');
+  let trailingRef=null;
+  for(const ref of fresh){
+   if(ref.trailing){trailingRef=ref;continue;}
+   if(!partialSuggested.has(ref.reference))emitPartialRef(ref,now);
+  }
+  if(trailingRef&&!partialSuggested.has(trailingRef.reference)){
+   const pending=trailingRef,epoch=partialEpoch;
+   partialRefTimer=setTimeout(()=>{
+    partialRefTimer=null;
+    if(epoch!==partialEpoch||partialSuggested.has(pending.reference))return;
+    emitPartialRef(pending,Date.now());
+    changed();
+   },partialSettleMs);
+   partialRefTimer.unref?.();
+  }
+  // Throttled quote lookup on partials: count untrimmed words so lookups keep running past the 24-word window,
+  // require >=4 new words in this utterance so the previous phrase's quote isn't re-triggered, and allow one in-flight search.
+  const textWordCount=String(text).trim().split(/\s+/).filter(Boolean).length;
+  const allTokens=combined.split(/\s+/).filter(Boolean);
+  if(search&&!partialQuoteBusy&&textWordCount>=4&&allTokens.length>=6&&(allTokens.length>=partialQuoteWords+2||allTokens.length<partialQuoteWords)&&now-partialQuoteAt>=partialQuoteIntervalMs){
+   partialQuoteWords=allTokens.length;partialQuoteAt=now;partialQuoteBusy=true;
+   const epoch=partialEpoch,words=allTokens.slice(-QUOTE_WORDS).join(' ');
+   matchQuote(words).then(hit=>{
+    if(epoch!==partialEpoch)return;
+    partialQuoteBusy=false;
+    if(!hit||hit.reference===lastPhraseQuote||partialSuggested.has(hit.reference))return;
+    partialSuggested.add(hit.reference);
+    suggest({...hit,at:Date.now()});
+    changed();
+   },()=>{if(epoch===partialEpoch)partialQuoteBusy=false;});
+  }
+  changed();
+  return state();
  }
  // A finished phrase: references said in it, then verses quoted in it (with the phrase before, for long verses).
  async function hear(text){
+  resetPartialState();
   const at=Date.now();heard++;
   const previous=phrases.at(-1)?.text||'';
   phrases.push({text,at});phrases=phrases.slice(-KEEP_PHRASES);
@@ -231,27 +313,22 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   context=findSpokenReferences(previous,context).context;
   for(const ref of said.references)suggest({...ref,source:'said',at});
   const words=phrases.slice(-2).map(p=>p.text).join(' ').split(/\s+/).slice(-QUOTE_WORDS).join(' ');
-  if(search&&words.split(' ').length>=6){
-   try{
-    // Verse listening is English-only, so skip non-English Bibles (such as OYCB) on quote checks.
-    const found=await search.search(words,{exclude:['oycb']}),[top,second]=found.results;
-    if(top&&top.score>=QUOTE_SCORE&&top.score-(second?.score||0)>=QUOTE_MARGIN&&sharedWords(words,top.text)>=QUOTE_SHARED){
-     suggest({reference:top.reference,bookId:top.bookId,chapter:top.chapter,verse:top.verse,endVerse:top.verse,
-      confidence:Math.min(95,Math.round(40+top.score*25)),kind:'quoted',heard:words,source:'quoted',at});
-    }
-   }catch{}
-  }
+  const quoted=await matchQuote(words);
+  lastPhraseQuote=quoted?.reference||'';
+  if(quoted)suggest({...quoted,at});
   changed();
  }
- // Newest first. The same verse heard again within 90 s moves to the top instead of appearing twice.
+ // Newest first. The same verse heard again within 90 s moves to the top instead of appearing twice, keeping its id.
  function suggest(item){
   const index=suggestions.findIndex(s=>s.reference===item.reference&&item.at-s.at<SAME_VERSE_MS);
-  if(index>=0){const old=suggestions.splice(index,1)[0];item={...item,confidence:Math.max(old.confidence,item.confidence),source:old.source==='said'?'said':item.source};}
-  suggestions.unshift({id:item.at.toString(36)+'-'+suggestions.length,...item});
+  let id=item.at.toString(36)+'-'+suggestions.length;
+  if(index>=0){const old=suggestions.splice(index,1)[0];id=old.id;item={...item,confidence:Math.max(old.confidence,item.confidence),source:old.source==='said'?'said':item.source};}
+  suggestions.unshift({id,...item});
   suggestions=suggestions.slice(0,KEEP_SUGGESTIONS);
  }
- function clear(){suggestions=[];phrases=[];partial='';context={};error='';changed();return state();}
+ function clear(){resetPartialState();lastPhraseQuote='';suggestions=[];phrases=[];partial='';context={};error='';changed();return state();}
  return {state,install,remove,start,stop,audio,clear,
-  // For tests and the studio: feed words as if they were heard.
-  hear:text=>hear(text).then(state)};
+  // For tests and the studio: feed words as if they were heard (final phrase or streaming partial).
+  hear:text=>hear(text).then(state),
+  hearPartial:text=>{partial=text;return hearPartial(text);}};
 }

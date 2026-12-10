@@ -278,3 +278,65 @@ test('Remove while listening waits for the speech process to end, so the whole f
   assert.deepEqual([listener.state().listening,listener.state().installed],[false,false]);
  }finally{listener.stop();await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
+
+test('Streaming partials suggest references and quotes without waiting for silence, without premature flashes',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-listen-'));
+ try{
+  const verse={reference:'Revelation 19:8',bookId:'REV',chapter:19,verse:8,score:QUOTE_SCORE+0.5,text:'And to her was granted that she should be arrayed in fine linen, clean and white: for the fine linen is the righteousness of saints.'};
+  const listener=createListener({dataDir,search:fakeSearch([verse]),partialSettleMs:80,partialQuoteIntervalMs:10});
+  // 1. Chapter-only partial must not flash John 3:1 before "verse sixteen" arrives.
+  assert.equal(listener.hearPartial('Let us open to John chapter three').suggestions.length,0);
+  await wait(110);
+  assert.equal(listener.state().suggestions.length,0,'chapter-only partial stays quiet');
+  // 2. Trailing compound number ("twenty" -> "twenty eight") waits briefly so 8:20 never flashes.
+  listener.hearPartial('Romans chapter eight verse twenty');
+  assert.equal(listener.state().suggestions.length,0,'trailing number waits to settle');
+  await wait(30);
+  listener.hearPartial('Romans chapter eight verse twenty eight');
+  assert.equal(listener.state().suggestions.length,0,'still trailing before settle');
+  await wait(110);
+  assert.deepEqual(listener.state().suggestions.map(s=>s.reference),['Romans 8:28'],'settled cleanly as 8:28');
+  // 3. Reference followed by another word emits immediately with zero settle delay, and keeps its id on phrase end.
+  listener.clear();
+  const immediate=listener.hearPartial('Let us read John chapter three verse sixteen because God loves us');
+  assert.deepEqual(immediate.suggestions.map(s=>s.reference),['John 3:16']);
+  const firstId=immediate.suggestions[0].id;
+  // 4. Finalizing the phrase merges cleanly without duplicating or changing its id.
+  await listener.hear('Let us read John chapter three verse sixteen because God loves us');
+  assert.deepEqual(listener.state().suggestions.map(s=>s.reference),['John 3:16']);
+  assert.equal(listener.state().suggestions[0].id,firstId,'suggestion id stays stable across phrase finalization');
+  // 5. Late range extension ("John 3:16 ... to 18") replaces the earlier partial suggestion instead of leaving two.
+  listener.clear();
+  listener.hearPartial('turn to John chapter three verse sixteen');
+  await wait(110);
+  assert.deepEqual(listener.state().suggestions.map(s=>s.reference),['John 3:16']);
+  listener.hearPartial('turn to John chapter three verse sixteen to eighteen today');
+  assert.deepEqual(listener.state().suggestions.map(s=>s.reference),['John 3:16-18'],'range replaces single verse');
+  // 5b. Two separate verses in one utterance ("verse twenty ... and then verse twenty one") both stay.
+  listener.clear();
+  listener.hearPartial('Romans chapter eight verse twenty and then');
+  listener.hearPartial('Romans chapter eight verse twenty and then verse twenty one says');
+  assert.deepEqual(listener.state().suggestions.map(s=>s.reference),['Romans 8:21','Romans 8:20'],'separate verses in one utterance are both kept');
+  // 6. Mid-sentence reference followed by another book number ("Romans 8:28, 2 Corinthians 5:17") is not stuck trailing.
+  listener.clear();
+  const twoRefs=listener.hearPartial('Romans eight twenty eight two Corinthians five seventeen');
+  assert.ok(twoRefs.suggestions.some(s=>s.reference==='Romans 8:28'),'first ref emits even before second book number');
+  listener.clear();
+  await listener.hear('Let us open our Bible to Second Corinthians');
+  assert.equal(listener.state().suggestions.length,0);
+  const split=listener.hearPartial('chapter ten verse three says');
+  assert.deepEqual(split.suggestions.map(s=>s.reference),['2 Corinthians 10:3'],'split reference surfaces on partial');
+  // 7. Streaming word-for-word quote keeps searching past the 24-word window and survives a slow search.
+  let searchCalls=0;
+  const slowSearch={search:async q=>{searchCalls++;await wait(40);return {results:q.includes('fine linen')?[verse]:[],searched:['KJV']};}};
+  const longListener=createListener({dataDir,search:slowSearch,partialSettleMs:80,partialQuoteIntervalMs:10});
+  await longListener.hear('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty');
+  longListener.hearPartial('now listen carefully friends as we read today');
+  await wait(60);
+  assert.equal(longListener.state().suggestions.length,0);
+  longListener.hearPartial('now listen carefully friends as we read today to her was granted that she should be arrayed in fine linen clean and white');
+  assert.ok(await until(()=>longListener.state().suggestions[0]?.reference==='Revelation 19:8',1000),'partial quote surfaces past 24-word window');
+  assert.equal(longListener.state().suggestions[0].source,'quoted');
+  assert.ok(searchCalls>=2);
+ }finally{await rm(dataDir,{recursive:true,force:true});}
+});

@@ -69,6 +69,9 @@ function bookAt(tokens,i){
 }
 
 const plausible=(book,chapter,verse)=>chapter>=1&&chapter<=chapterCount(book.id)&&(verse==null||(verse>=1&&verse<=verseCount(book.id,chapter)));
+// True when a reference sits at the trailing edge of a streaming partial (or is followed only by a range word/number)
+// and could still be extended into a compound number ("twenty" -> "twenty eight") or range ("1" -> "1 to 5").
+const isTrailing=(tokens,end)=>end>=tokens.length||(end+1===tokens.length&&(RANGE_WORDS.has(tokens[end])||tokens[end]===':'||typeof tokens[end]==='number'));
 
 // Every reference in one stretch of transcript. context {book, chapter, verse} is the passage already open: "verse
 // nine" means that book and chapter, and "chapter five verse two" that book. Returns references in the order said,
@@ -104,7 +107,7 @@ export function findSpokenReferences(text,context={}){
     const lead=VERSE_WORDS.has(tokens[j])?1:leadIn(j)?leadIn(j)+1:0,v=namesChapterOne?null:verses(j+lead);
     if(v&&plausible(named.book,1,v.verse)){
      const end=plausible(named.book,1,v.endVerse)?v.endVerse:v.verse,k=j+lead;
-     found.push(make(named.book,1,v.verse,end,lead?98:90,'full',tokens.slice(start,k+v.used)));
+     found.push(make(named.book,1,v.verse,end,lead?98:90,'full',tokens.slice(start,k+v.used),isTrailing(tokens,k+v.used)));
      book=named.book;chapter=1;lastVerse=end;i=k+v.used-1;continue;
     }
    }
@@ -118,11 +121,11 @@ export function findSpokenReferences(text,context={}){
    else if(number(j)!=null&&!saidChapter)v=verses(j);
    if(v&&plausible(named.book,c,v.verse)){
     const end=plausible(named.book,c,v.endVerse)?v.endVerse:v.verse;
-    found.push(make(named.book,c,v.verse,end,saidVerse||tokens[j-1]===':'||saidChapter?98:90,'full',tokens.slice(start,j+v.used)));
+    found.push(make(named.book,c,v.verse,end,saidVerse||tokens[j-1]===':'||saidChapter?98:90,'full',tokens.slice(start,j+v.used),isTrailing(tokens,j+v.used)));
     book=named.book;chapter=c;lastVerse=end;i=j+v.used-1;continue;
    }
    // Book and chapter only: the chapter opens at verse 1, less sure.
-   found.push(make(named.book,c,1,1,75,'chapter',tokens.slice(start,j)));
+   found.push(make(named.book,c,1,1,75,'chapter',tokens.slice(start,j),isTrailing(tokens,j)));
    book=named.book;chapter=c;lastVerse=1;i=j-1;continue;
   }
   if(!book)continue;
@@ -130,7 +133,7 @@ export function findSpokenReferences(text,context={}){
   if(CHAPTER_WORDS.has(tokens[i])&&number(i+1)!=null&&VERSE_WORDS.has(tokens[i+2])){
    const c=number(i+1),v=verses(i+3);
    if(v&&plausible(book,c,v.verse)){
-    found.push(make(book,c,v.verse,plausible(book,c,v.endVerse)?v.endVerse:v.verse,85,'in-book',tokens.slice(i,i+3+v.used)));
+    found.push(make(book,c,v.verse,plausible(book,c,v.endVerse)?v.endVerse:v.verse,85,'in-book',tokens.slice(i,i+3+v.used),isTrailing(tokens,i+3+v.used)));
     chapter=c;lastVerse=found.at(-1).endVerse;i+=2+v.used;continue;
    }
   }
@@ -138,14 +141,14 @@ export function findSpokenReferences(text,context={}){
   if(VERSE_WORDS.has(tokens[i])&&chapter&&number(i+1)!=null){
    const v=verses(i+1);
    if(v&&plausible(book,chapter,v.verse)){
-    found.push(make(book,chapter,v.verse,plausible(book,chapter,v.endVerse)?v.endVerse:v.verse,v.verse===lastVerse+1?85:80,'in-chapter',tokens.slice(i,i+1+v.used)));
+    found.push(make(book,chapter,v.verse,plausible(book,chapter,v.endVerse)?v.endVerse:v.verse,v.verse===lastVerse+1?85:80,'in-chapter',tokens.slice(i,i+1+v.used),isTrailing(tokens,i+1+v.used)));
     lastVerse=found.at(-1).endVerse;i+=v.used;continue;
    }
   }
  }
  return {references:found,context:{book,chapter,verse:lastVerse}};
 }
-function make(book,chapter,verse,endVerse,confidence,kind,words){
+function make(book,chapter,verse,endVerse,confidence,kind,words,trailing=false){
  const reference=book.english+' '+chapter+':'+verse+(endVerse>verse?'-'+endVerse:'');
- return {reference,bookId:book.id,chapter,verse,endVerse,confidence,kind,heard:words.join(' ').replace(/ : /g,':')};
+ return {reference,bookId:book.id,chapter,verse,endVerse,confidence,kind,heard:words.join(' ').replace(/ : /g,':'),trailing};
 }
