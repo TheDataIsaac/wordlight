@@ -73,7 +73,7 @@ button:disabled{opacity:.42;cursor:not-allowed}
 .organizer-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:20px 0 12px}
 .organizer-toolbar label,.organizer-toolbar span,.organizer-transfer label{font-size:12px}.organizer-toolbar span{margin-right:auto}
 .organizer-toolbar .button{font-size:11px;padding:7px 9px}.organizer-transfer{display:flex;align-items:center;gap:10px;padding:12px;background:#eef2e7;border-radius:8px}.organizer-transfer select{flex:1;min-width:0}
-.organizer-list{display:grid;gap:8px;margin-top:16px}.organizer-row{display:flex;align-items:center;gap:14px;border:1px solid #dce3d3;background:#fff;border-radius:8px;padding:14px}
+.organizer-list{display:grid;gap:8px;margin-top:16px}.organizer-row{display:flex;align-items:center;gap:14px;border:1px solid #dce3d3;background:#fff;border-radius:8px;padding:14px;content-visibility:auto;contain-intrinsic-size:auto 76px}
 .organizer-check{display:flex;align-items:center;gap:12px;cursor:pointer}.organizer-check input,.organizer-toolbar input{width:17px;height:17px;accent-color:#45633e}
 .organizer-description{flex:1;min-width:0}.organizer-description strong{font-size:13px;overflow-wrap:anywhere}.organizer-description p{font-size:11px;line-height:1.5;color:#737e68;margin:6px 0;overflow-wrap:anywhere}
 .empty-list{text-align:center;padding:30px;color:#7c8572;font-size:13px}
@@ -184,7 +184,7 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
 .song-results{display:flex;flex-direction:column;gap:2px;max-height:300px;overflow:auto;margin:6px 0;border:1px solid var(--border);border-radius:8px;padding:3px}
 .settings-group{border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:10px 0}.settings-group h3{margin:0 0 8px;font-size:14px}.settings-group label{display:flex;gap:8px;align-items:center;padding:3px 0}.settings-group select{max-width:220px}
 .keys-table{width:100%;border-collapse:collapse;font-size:13px}.keys-table td{padding:3px 8px 3px 0;vertical-align:top}.keys-table td:first-child{white-space:nowrap;font-weight:600}.live-song-bar kbd{font:600 10px 'DM Sans',Segoe UI,sans-serif;opacity:.7;margin-right:4px}
-.song-hit{display:flex;align-items:center;gap:4px}.song-hit .song-row{flex:1;min-width:0}
+.song-hit{display:flex;align-items:center;gap:4px;content-visibility:auto;contain-intrinsic-size:auto 54px}.song-hit .song-row{flex:1;min-width:0}
 .song-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;padding:6px 8px;border:0;border-radius:5px;background:none;text-align:left;font:13px 'DM Sans',Segoe UI,sans-serif;cursor:pointer}.song-row em{flex-basis:100%;color:var(--muted);font-size:12px;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .song-row:hover,.song-row.active{background:#e7eee2}.song-row small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
 .song-detail{border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0;display:flex;flex-direction:column;gap:6px}
@@ -255,8 +255,8 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
 /* A second Bible version under the verse (Settings): smaller and softer, sized together with the verse when it is fitted. */
 .verse-second{display:block;margin-top:.5em;padding-top:.42em;border-top:2px solid var(--line);font-size:.8em;line-height:1.4;opacity:.84}
 /* Outputs fade between slides: the old slide is laid over the new one and faded out (see fadeCover in app.js). */
-.fade-cover{position:absolute;inset:0;pointer-events:none;z-index:2;animation:wordlight-fade-out .4s ease-in-out forwards}
-.fade-in{animation:wordlight-fade-in .4s ease-in-out}
+.fade-cover{position:absolute;inset:0;pointer-events:none;z-index:2;will-change:opacity;animation:wordlight-fade-out .4s ease-in-out forwards}
+.fade-in{will-change:opacity;animation:wordlight-fade-in .4s ease-in-out}
 @keyframes wordlight-fade-out{from{opacity:1}to{opacity:0}}
 @keyframes wordlight-fade-in{from{opacity:0}to{opacity:1}}
 /* Updates in Settings, and the Settings button when an update is waiting. */

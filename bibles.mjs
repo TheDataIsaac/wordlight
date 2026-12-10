@@ -79,9 +79,15 @@ export function parseFSB(data){
  return parseVPL(lines.join('\n'));
 }
 export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,seedDir='',fsx={rename,rm},archiveLimit=ARCHIVE_LIMIT}){
- const root=path.join(dataDir,'bibles'),books=new Map(),jobs=new Map();
+ const root=path.join(dataDir,'bibles'),books=new Map(),jobs=new Map(),manifests=new Map();
  const manifestFile=id=>path.join(root,id,'manifest.json');
- async function manifest(id){try{return JSON.parse(await readFile(manifestFile(id),'utf8'));}catch{return null;}}
+ async function manifest(id){
+  if(manifests.has(id))return manifests.get(id);
+  let value=null;try{value=JSON.parse(await readFile(manifestFile(id),'utf8'));}catch{}
+  // Only cache installed manifests (a missing translation may be added on disk or by a seed pack).
+  if(value)manifests.set(id,value);
+  return value;
+ }
  async function list(){
   const out=[];
   for(const [id,info] of Object.entries(CATALOG)){
@@ -128,14 +134,17 @@ export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,see
   const info=CATALOG[id],temp=path.join(root,'.'+id+'-'+process.pid+'-'+Date.now());
   try{
    await mkdir(temp,{recursive:true});
-   for(const [book,chapters] of Object.entries(parsed))await writeFile(path.join(temp,book+'.json'),JSON.stringify(chapters));
+   const entries=Object.entries(parsed);
+   for(let i=0;i<entries.length;i+=16)await Promise.all(entries.slice(i,i+16).map(([book,chapters])=>writeFile(path.join(temp,book+'.json'),JSON.stringify(chapters))));
    // The archive's own notice is kept unchanged beside the converted text.
    if(about)await writeFile(path.join(temp,'about.htm'),about);
-   await writeFile(path.join(temp,'manifest.json'),JSON.stringify({id,name:info.name,abbreviation:info.abbreviation,source:meta.source,from:meta.from,details:info.details,credit:info.credit,installedAt:Date.now(),verses,note:meta.note}));
+   const metaObj={id,name:info.name,abbreviation:info.abbreviation,source:meta.source,from:meta.from,details:info.details,credit:info.credit,installedAt:Date.now(),verses,note:meta.note};
+   await writeFile(path.join(temp,'manifest.json'),JSON.stringify(metaObj));
    const target=path.join(root,id),old=target+'.old-'+Date.now();let moved=false;
    try{await renameRetry(target,old);moved=true;}catch(err){if(err.code!=='ENOENT')throw fail(500,'Installing '+info.abbreviation+' failed; the installed copy was kept.');}
    try{await renameRetry(temp,target);}
    catch{if(moved)await renameRetry(old,target).catch(()=>{});throw fail(500,'Installing '+info.abbreviation+' failed; '+(moved?'the previous copy was kept.':'nothing was installed.'));}
+   manifests.set(id,metaObj);
    for(const key of books.keys())if(key.startsWith(id+'/'))books.delete(key);
    jobs.delete(id);
    if(moved)await fsx.rm(old,{recursive:true,force:true}).catch(()=>{});
@@ -189,7 +198,7 @@ export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,see
   if(!CATALOG[id])throw fail(404,'Unknown translation.');
   if(jobs.get(id)?.state==='running')throw fail(409,'Wait for the install to finish.');
   // Retries if verse search is saving its index into the folder at that moment.
-  await rm(path.join(root,id),{recursive:true,force:true,maxRetries:5,retryDelay:100});jobs.delete(id);
+  await rm(path.join(root,id),{recursive:true,force:true,maxRetries:5,retryDelay:100});jobs.delete(id);manifests.delete(id);
   for(const key of books.keys())if(key.startsWith(id+'/'))books.delete(key);
   return list();
  }

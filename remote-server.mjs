@@ -19,7 +19,8 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {readFile,writeFile,rename,mkdir,unlink} from 'node:fs/promises';
+import {readFile,writeFile,rename,mkdir,unlink,stat} from 'node:fs/promises';
+import {brotliCompressSync,gzipSync,constants as zc} from 'node:zlib';
 import {scrypt,randomBytes,timingSafeEqual,createHash} from 'node:crypto';
 import {snapshot,deckFor,validLive} from './dist/core.mjs';
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
@@ -436,23 +437,44 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
 
  // ---- Remote server (LAN) ----
- async function serveFile(res,name,type,method){
+ const fileCache=new Map();
+ async function loadStatic(name){
+  const filePath=path.join(root,'dist',name);
+  const now=Date.now(),cached=fileCache.get(name);
+  if(cached&&now-cached.checkedAt<2000)return cached;
+  const info=await stat(filePath),stamp=info.mtimeMs+':'+info.size;
+  if(cached&&cached.stamp===stamp){cached.checkedAt=now;return cached;}
+  const raw=await readFile(filePath);
+  const entry={stamp,checkedAt:now,etag:'"'+stamp+'"',raw,gz:gzipSync(raw,{level:6}),br:brotliCompressSync(raw,{params:{[zc.BROTLI_PARAM_QUALITY]:5}})};
+  fileCache.set(name,entry);return entry;
+ }
+ async function serveFile(req,res,name,type,method){
   try{
-   const body=await readFile(path.join(root,'dist',name));
+   const entry=await loadStatic(name);
    const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-   res.writeHead(200,{'Content-Type':type,...baseHeaders,'Cache-Control':'no-cache','Content-Security-Policy':csp});res.end(method==='HEAD'?undefined:body);
+   const common={'Content-Type':type,...baseHeaders,'Cache-Control':'no-cache','ETag':entry.etag,'Vary':'Accept-Encoding','Content-Security-Policy':csp};
+   if(req.headers['if-none-match']===entry.etag){res.writeHead(304,common);res.end();return;}
+   const enc=String(req.headers['accept-encoding']||'');
+   const [body,encoding]=enc.includes('br')?[entry.br,'br']:enc.includes('gzip')?[entry.gz,'gzip']:[entry.raw,''];
+   res.writeHead(200,{...common,'Content-Length':body.length,...(encoding?{'Content-Encoding':encoding}:{})});res.end(method==='HEAD'?undefined:body);
   }catch{send(res,404,{error:'Not found'});}
  }
  const files={'/remote':['remote.html','text/html; charset=utf-8'],'/remote.mjs':['remote.mjs','text/javascript; charset=utf-8'],'/remote.css':['remote.css','text/css; charset=utf-8'],
   // The stage display for a tablet facing the singers or the preacher. It reads only, after the same sign-in.
   '/remote/stage':['stage.html','text/html; charset=utf-8'],'/remote/stage.css':['stage.css','text/css; charset=utf-8'],'/remote/stage-page.mjs':['stage-page.mjs','text/javascript; charset=utf-8'],
   '/remote/timer.mjs':['timer.mjs','text/javascript; charset=utf-8'],'/remote/fit.mjs':['fit.mjs','text/javascript; charset=utf-8']};
+ let cachedLan=[],cachedLanAt=0;
+ function ownLanAddresses(){
+  const now=Date.now();
+  if(now-cachedLanAt>10000){cachedLan=lanAddresses().map(a=>a.address);cachedLanAt=now;}
+  return cachedLan;
+ }
  async function handle(req,res){
-  const own=bind==='127.0.0.1'?[]:lanAddresses().map(a=>a.address),local=String(req.socket.localAddress||'').replace(/^::ffff:/,'');
+  const own=bind==='127.0.0.1'?[]:ownLanAddresses(),local=String(req.socket.localAddress||'').replace(/^::ffff:/,'');
   if(!hostAllowed(req.headers.host,port,own)||!(local==='127.0.0.1'||own.includes(local))){send(res,403,{error:'Use the address shown in Wordlight.'});return;}
   let url;try{url=new URL(req.url,'http://'+req.headers.host);}catch{send(res,400,{error:'Invalid URL'});return;}
   const p=url.pathname;
-  if((req.method==='GET'||req.method==='HEAD')&&files[p]){await serveFile(res,...files[p],req.method);return;}
+  if((req.method==='GET'||req.method==='HEAD')&&files[p]){await serveFile(req,res,...files[p],req.method);return;}
   if(req.method==='GET'&&(p==='/'||p==='/remote/')){res.writeHead(302,{Location:'/remote',...baseHeaders});res.end();return;}
   if(!p.startsWith('/remote/api/')){send(res,404,{error:'Not found'});return;}
   const ip=String(req.socket.remoteAddress||'');

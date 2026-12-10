@@ -2,10 +2,11 @@
 // window in kiosk mode: no tabs and no taskbar, it stays full screen through a reload, and a hidden studio tab cannot
 // slow it down. The browser has its own profile folder in the data folder, so the operator's browser is left alone.
 import {spawn,execFile} from 'node:child_process';
-import {access} from 'node:fs/promises';
+import {access,rm} from 'node:fs/promises';
 import path from 'node:path';
 
 const PROFILE='projector-browser',COMMAND_MS=8000;
+const CHROME_BLOAT_DIRS=['component_crx_cache','optimization_guide_model_store','WasmTtsEngine','OnDeviceHeadSuggestModel','Safe Browsing','extensions_crx_cache','BrowserMetrics','ActorSafetyLists'];
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const powershell=(script,run)=>new Promise((resolve,reject)=>run('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{timeout:COMMAND_MS,windowsHide:true},(err,stdout)=>err?reject(err):resolve(String(stdout))));
 const LIST_SCREENS="Add-Type -AssemblyName System.Windows.Forms;[System.Windows.Forms.Screen]::AllScreens|ForEach-Object{$b=$_.Bounds;'{0},{1},{2},{3},{4},{5}' -f $_.Primary,$b.X,$b.Y,$b.Width,$b.Height,$_.DeviceName}";
@@ -34,10 +35,11 @@ export function browserPaths(env=process.env){
  const roots=[env.ProgramFiles,env['ProgramFiles(x86)'],env.LOCALAPPDATA].filter(Boolean);
  return [...roots.map(root=>path.win32.join(root,'Google','Chrome','Application','chrome.exe')),...roots.map(root=>path.win32.join(root,'Microsoft','Edge','Application','msedge.exe'))];
 }
-// The position only has to land on the projector: kiosk mode then fills that screen. The three background settings keep
-// it running at full speed when another window has focus.
+// The position only has to land on the projector: kiosk mode then fills that screen. Background throttling stays off
+// so the output runs at full speed when another window has focus, while Chrome background downloads and ML/TTS
+// components are disabled so the localhost projector profile stays small (~25 MB instead of 225+ MB).
 export function browserArgs(url,screen,profile){
- return ['--user-data-dir='+profile,'--kiosk','--window-position='+(screen.x+50)+','+(screen.y+50),'--no-first-run','--no-default-browser-check','--disable-session-crashed-bubble','--hide-crash-restore-bubble','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',url];
+ return ['--user-data-dir='+profile,'--kiosk','--window-position='+(screen.x+50)+','+(screen.y+50),'--no-first-run','--no-default-browser-check','--disable-session-crashed-bubble','--hide-crash-restore-bubble','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--disable-extensions','--disable-sync','--disable-component-update','--disable-default-apps','--disable-background-networking','--no-pings','--disable-features=OptimizationHints,MediaRouter,Translate,AutofillServerCommunication','--disk-cache-size=10485760',url];
 }
 export function createProjector({url,dataDir,platform=process.platform,env=process.env,exists=access,run=execFile,start=spawn}){
  const profile=path.join(dataDir,PROFILE);
@@ -57,6 +59,8 @@ export function createProjector({url,dataDir,platform=process.platform,env=proce
    const browser=await findBrowser();
    const screen=chooseProjector(await listScreens(),String(preferredId||''));
    if(!screen)throw fail(409,'No projector found. Press Windows+P and choose Extend.');
+   // Clear any Chrome background component caches accumulated by older versions without blocking launch.
+   for(const dir of CHROME_BLOAT_DIRS)rm(path.join(profile,dir),{recursive:true,force:true}).catch(()=>{});
    const child=start(browser,browserArgs(url,screen,profile),{detached:true,stdio:'ignore',windowsHide:false});
    child.on('error',()=>{});child.unref();
    return {ok:true,screen:{id:screen.id,label:screen.label,width:screen.width,height:screen.height}};

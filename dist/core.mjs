@@ -117,17 +117,114 @@ export function makeDeck(d){
  return visible.sort((a,b)=>rank(a)-rank(b));
 }
 // The studio asks for the deck many times per keystroke. Drafts are edited in place, so the cache
-// is keyed on the deck's inputs, not on object identity. Callers must treat the result as read-only;
-// snapshot() keeps calling makeDeck so live decks never share objects with the cache.
+// is keyed on a streaming 64-bit hash of the deck's inputs (no giant JSON.stringify allocations)
+// instead of object identity. Callers must treat the result as read-only; snapshot() keeps calling
+// makeDeck so live decks never share objects with the cache.
 const deckCache=new WeakMap(),songIds=new WeakMap();let nextSongId=0;
 const songIdentity=song=>{if(!songIds.has(song))songIds.set(song,++nextSongId);return songIds.get(song);};
+// Two independent 32-bit FNV-1a lanes give a 64-bit structural fingerprint with zero allocations.
+const H={a:0,b:0};
+function hashByte(x){
+ H.a=Math.imul(H.a^(x&0xff),0x01000193);
+ H.b=Math.imul(H.b^((x+0x9e)&0xff),0x01000193);
+}
+function hashStr(s){
+ hashByte(4);
+ for(let i=0,n=s.length;i<n;i++){
+  const c=s.charCodeAt(i);
+  H.a=Math.imul(H.a^(c&0xff),0x01000193);
+  H.b=Math.imul(H.b^(c>>>8),0x01000193);
+  H.a=Math.imul(H.a^(c>>>8),0x01000193);
+  H.b=Math.imul(H.b^(c&0xff),0x01000193);
+ }
+ hashByte(0xff);
+}
+function hashNum(v){
+ hashByte(3);
+ if(!Number.isFinite(v)){hashByte(0xfe);return;}
+ // Integer fast path covers nearly every Wordlight field (wordsPerSlide, fitPadding, chapter, verse, songIdentity).
+ const n=v|0;
+ if(n===v){
+  H.a=Math.imul(H.a^(n&0xff),0x01000193);H.a=Math.imul(H.a^((n>>>8)&0xff),0x01000193);
+  H.b=Math.imul(H.b^((n>>>16)&0xff),0x01000193);H.b=Math.imul(H.b^((n>>>24)&0xff),0x01000193);
+ }else hashStr(String(v));
+}
+function hashAny(v){
+ if(v===null||v===undefined){hashByte(1);return;}
+ const t=typeof v;
+ if(t==='boolean'){hashByte(v?21:20);return;}
+ if(t==='number'){hashNum(v);return;}
+ if(t==='string'){hashStr(v);return;}
+ if(Array.isArray(v)){
+  hashByte(5);hashNum(v.length);
+  for(let i=0;i<v.length;i++)hashAny(v[i]);
+  hashByte(0xfd);return;
+ }
+ if(t==='object'){
+  hashByte(6);
+  for(const k in v){if(Object.hasOwn(v,k)){hashStr(k);hashAny(v[k]);}}
+  hashByte(0xfc);
+ }
+}
+function deckFingerprint(d){
+ H.a=0x811c9dc5;H.b=0x9e3779b9;
+ hashAny(d.includePassage);hashAny(d.passageLayout);hashAny(d.wordsPerSlide);
+ hashAny(d.translation);hashAny(d.reference);hashAny(d.passage);
+ hashAny(d.bibleVerses);hashAny(d.secondVerses);hashAny(d.secondTranslation);
+ hashAny(d.excludedSlides);hashAny(d.notes);hashAny(d.textSlides);hashAny(d.slideOrder);
+ // Song snapshots are never edited in place except for the chosen arrangement, so key by identity + arrangement.
+ const songs=d.songs;
+ hashByte(5);hashNum(songs?songs.length:0);
+ if(songs)for(let i=0;i<songs.length;i++){const s=songs[i];hashStr(String(s.entryId||''));hashStr(String(s.song?.arrangementId||''));hashNum(songIdentity(s.song));}
+ hashByte(0xfd);
+ hashAny(d.fitPadding);hashAny(d.bold);hashAny(d.italic);hashAny(settings());
+ return (H.a>>>0).toString(36)+'-'+(H.b>>>0).toString(36);
+}
 export function deckFor(d){
- // Song snapshots are never edited in place except for the chosen arrangement, so they are keyed by identity
- // (plus arrangement) instead of stringifying every song's lyrics on each call.
- const songKey=(d.songs||[]).map(s=>[s.entryId,s.song.arrangementId,songIdentity(s.song)]);
- const key=JSON.stringify([d.includePassage,d.passageLayout,d.wordsPerSlide,d.translation,d.reference,d.passage,d.bibleVerses,d.secondVerses,d.secondTranslation,d.excludedSlides,d.notes,d.textSlides,d.slideOrder,songKey,d.fitPadding,d.bold,d.italic,settings()]);
+ const key=deckFingerprint(d);
  const hit=deckCache.get(d);if(hit&&hit.key===key)return hit.deck;
  const deck=makeDeck(d);deckCache.set(d,{key,deck});return deck;
+}
+// Applies a small live screen delta (next slide, hide/show, timer, lower third, graphics, lit words)
+// without cloning or resending the whole slide deck. Returns a new live object sharing unchanged slides.
+export function applyLiveOp(live,op){
+ if(!live||!Array.isArray(live.slides)||!op||typeof op!=='object')return null;
+ const next={...live};
+ if(op.index!==undefined){
+  const idx=Number(op.index);
+  if(!Number.isInteger(idx)||idx<0||(live.slides.length>0&&idx>=live.slides.length)||(live.slides.length===0&&idx!==0))return null;
+  next.index=idx;
+ }
+ if(op.blank!==undefined)next.blank=!!op.blank;
+ if(op.timer!==undefined)next.timer=op.timer;
+ if(op.lowerThird!==undefined)next.lowerThird=op.lowerThird;
+ if(op.graphics!==undefined)next.graphics=op.graphics;
+ if(op.highlights!==undefined&&op.highlights&&typeof op.highlights==='object'&&live.style){
+  next.style={...live.style,highlights:Array.isArray(op.highlights.highlights)?op.highlights.highlights:[],highlightWords:Array.isArray(op.highlights.highlightWords)?op.highlights.highlightWords:[]};
+ }
+ if(op.updated!==undefined&&Number.isFinite(Number(op.updated)))next.updated=Number(op.updated);
+ return next;
+}
+// Builds a compact liveOp when two live snapshots share the exact same deck and core styling.
+// Returns null if slides or non-highlight style fields changed (requiring a full live broadcast).
+export function diffLiveOp(prev,next){
+ if(!prev||!next||prev.slides!==next.slides||prev.showTitle!==next.showTitle||prev.sceneName!==next.sceneName)return null;
+ const sameStyle=prev.style===next.style;
+ let highlights;
+ if(!sameStyle){
+  if(!prev.style||!next.style)return null;
+  for(const k of Object.keys(next.style)){if(k!=='highlights'&&k!=='highlightWords'&&prev.style[k]!==next.style[k])return null;}
+  for(const k of Object.keys(prev.style)){if(k!=='highlights'&&k!=='highlightWords'&&prev.style[k]!==next.style[k])return null;}
+  highlights={highlights:next.style.highlights||[],highlightWords:next.style.highlightWords||[]};
+ }
+ const op={base:Number(prev.updated||0),updated:Number(next.updated||Date.now())};
+ if(next.index!==prev.index)op.index=next.index;
+ if(next.blank!==prev.blank)op.blank=!!next.blank;
+ if(next.timer!==prev.timer)op.timer=next.timer;
+ if(next.lowerThird!==prev.lowerThird)op.lowerThird=next.lowerThird;
+ if(next.graphics!==prev.graphics)op.graphics=next.graphics;
+ if(highlights)op.highlights=highlights;
+ return op;
 }
 export function snapshot(d,id=d.previewId){
  const slides=makeDeck(d);const index=Math.max(0,slides.findIndex(s=>s.id===id));

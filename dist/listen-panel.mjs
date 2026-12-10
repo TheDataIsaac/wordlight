@@ -3,7 +3,7 @@
 // shows what it found. A click puts a suggestion in the preview; a double-click sends it to the screen.
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const CHUNK=4000,MAX_WAITING=8,DEVICE_KEY='wordlight-listen-device';
-let state=null,events=null,following=false,heard=Date.now(),retryTimer=null,hooks={},capture=null,level=0,lastClick=null,dialogNote='',dialogLook='',dialogRenderId=0;
+let state=null,events=null,following=false,heard=Date.now(),retryTimer=null,reviveTimer=null,hooks={},capture=null,level=0,lastClick=null,dialogNote='',dialogLook='',dialogRenderId=0;
 
 async function call(path,body){
  const r=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -13,6 +13,7 @@ async function call(path,body){
 }
 function follow(){
  following=true;
+ if(!reviveTimer)reviveTimer=setInterval(reviveStream,10000);
  if(events&&events.readyState!==EventSource.CLOSED)return;
  events?.close();clearTimeout(retryTimer);retryTimer=null;
  const stream=new EventSource('/api/listen/events');
@@ -27,9 +28,8 @@ function follow(){
 function reviveStream(){
  if(events&&!document.hidden&&Date.now()-heard>60000){events.close();events=null;follow();}
 }
-setInterval(reviveStream,10000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)reviveStream();});
-window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&events)reviveStream();});
+window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;clearInterval(reviveTimer);reviveTimer=null;if(events){events.close();events=null;}});
 window.addEventListener('pageshow',ev=>{if(ev.persisted&&following&&!events)follow();});
 
 // ---- Capture: the chosen input at 16 kHz, a quarter of a second at a time, as 16-bit samples ----
@@ -40,7 +40,7 @@ async function startCapture(){
  await context.audioWorklet.addModule('listen-worklet.js');
  const source=context.createMediaStreamSource(media),node=new AudioWorkletNode(context,'listen-capture'),mute=context.createGain();
  mute.gain.value=0;source.connect(node);node.connect(mute);mute.connect(context.destination);
- const pending=new Float32Array(CHUNK),waiting=[];let filled=0,sending=false;
+ const waiting=[];let sending=false;
  // This capture's own identity: once it is stopped (or replaced by a new Start), its waiting sound is dropped and a
  // late answer to one of its requests cannot stop the newer capture.
  const self={media,context};
@@ -54,17 +54,12 @@ async function startCapture(){
   sending=false;
  }
  node.port.onmessage=ev=>{
-  const samples=ev.data;
-  for(let i=0;i<samples.length;i++){
-   pending[filled++]=samples[i];
-   if(filled===CHUNK){
-    let sum=0;const pcm=new Int16Array(CHUNK);
-    for(let j=0;j<CHUNK;j++){const s=Math.max(-1,Math.min(1,pending[j]));pcm[j]=s*32767;sum+=s*s;}
-    level=Math.sqrt(sum/CHUNK);filled=0;
-    // If the companion is slow to take audio, the oldest waiting piece is dropped rather than piling up.
-    waiting.push(pcm.buffer);if(waiting.length>MAX_WAITING)waiting.shift();
-    send();paintLevel();
-   }
+  const data=ev.data;
+  if(data?.pcm instanceof ArrayBuffer){
+   level=data.level||0;
+   // If the companion is slow to take audio, the oldest waiting piece is dropped rather than piling up.
+   waiting.push(data.pcm);if(waiting.length>MAX_WAITING)waiting.shift();
+   send();paintLevel();
   }
  };
  capture=self;

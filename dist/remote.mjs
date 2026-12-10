@@ -100,10 +100,17 @@ function updateButtons(){
 }
 
 // ---- Timer: shown from the last timer state; the ticking itself needs no network ----
+let remoteTimerTick=null;
 function tickTimer(){
+ clearTimeout(remoteTimerTick);remoteTimerTick=null;
+ if(!live)return;
  const now=Date.now()+clockOffset;
  $('timerValue').textContent=formatTimer(timerSigned(live.timer,now));
  $('timerValue').dataset.state=timerState(live.timer,now);
+ if(live.timer?.running&&!document.hidden){
+  const delay=1000-(now%1000)+20;
+  remoteTimerTick=setTimeout(tickTimer,Math.max(40,Math.min(1020,delay)));
+ }
 }
 // Keep an input aligned with the laptop's latest value whenever the phone user isn't editing it.
 // If the user typed something different, keep their edit until the laptop's value changes or they submit it.
@@ -126,7 +133,7 @@ function paintTimer(){
 // Minutes for a countdown or stopwatch, a time of day for "until".
 function showTimerFields(){const until=$('timerMode').value==='until';$('timerMinutesField').hidden=until;$('timerUntilField').hidden=!until;}
 $('timerMode').addEventListener('change',showTimerFields);
-setInterval(()=>{if(live?.timer.running&&!document.hidden)tickTimer();},250);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.timer?.running)tickTimer();});
 
 // ---- Commands: one at a time. A retry after a timeout or network error sends the same id, so the companion
 // applies the command at most once and answers a retry with the first result. ----

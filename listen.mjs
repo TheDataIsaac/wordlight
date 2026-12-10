@@ -67,7 +67,12 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  let restartTimer=null,restarts=[],ranOnce=false,waitingForMemory=false;
  let phrases=[],partial='',suggestions=[],context={},heard=0;
 
- const installed=()=>existsSync(marker)&&existsSync(path.join(folder,'model','tokens.txt'));
+ let installedCache=false;
+ const installed=()=>{
+  if(installedCache)return true;
+  if(existsSync(marker)&&existsSync(path.join(folder,'model','tokens.txt'))){installedCache=true;return true;}
+  return false;
+ };
  function state(){
   return {installed:installed(),installing:!!installing,progress,error,listening:!!worker||!!restartTimer,restarting:!!restartTimer,waitingForMemory,ready,skipped,
    downloadMB:Math.round(downloads.reduce((n,d)=>n+d.size,0)/1e6),phrases:phrases.slice(-KEEP_PHRASES),partial,suggestions};
@@ -121,6 +126,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
     for(const part of ['engine','model']){await rm(path.join(folder,part),{recursive:true,force:true});await renameRetry(path.join(temp,part),path.join(folder,part));}
     await writeFile(path.join(folder,'engine','package.json'),'{"private":true}');
     await writeFile(marker,JSON.stringify({version:INSTALLED_VERSION,model:MODEL,installedAt:Date.now()}));
+    installedCache=true;
    }catch(err){error=err.message||'The download failed.';}
    finally{await rm(temp,{recursive:true,force:true}).catch(()=>{});installing=null;progress=null;changed();}
   })();
@@ -135,7 +141,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   if(running&&running.exitCode===null&&running.signalCode===null){
    await new Promise(resolve=>{const timer=setTimeout(resolve,3000);running.once('exit',()=>{clearTimeout(timer);resolve();});});
   }
-  await rm(folder,{recursive:true,force:true,maxRetries:8,retryDelay:150});changed();return state();
+  await rm(folder,{recursive:true,force:true,maxRetries:8,retryDelay:150});installedCache=false;changed();return state();
  }
 
  function start(){
@@ -227,7 +233,8 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   const words=phrases.slice(-2).map(p=>p.text).join(' ').split(/\s+/).slice(-QUOTE_WORDS).join(' ');
   if(search&&words.split(' ').length>=6){
    try{
-    const found=await search.search(words),[top,second]=found.results;
+    // Verse listening is English-only, so skip non-English Bibles (such as OYCB) on quote checks.
+    const found=await search.search(words,{exclude:['oycb']}),[top,second]=found.results;
     if(top&&top.score>=QUOTE_SCORE&&top.score-(second?.score||0)>=QUOTE_MARGIN&&sharedWords(words,top.text)>=QUOTE_SHARED){
      suggest({reference:top.reference,bookId:top.bookId,chapter:top.chapter,verse:top.verse,endVerse:top.verse,
       confidence:Math.min(95,Math.round(40+top.score*25)),kind:'quoted',heard:words,source:'quoted',at});

@@ -218,9 +218,10 @@ export function songSlides(song,entryId,display=current,removed=()=>false){
  return slides;
 }
 // Search over the song index (names only). Accent- and case-insensitive; every word must appear.
-export const foldText=s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/['‘’ʼ`]/g,'').toLowerCase();
+const ASCII_ONLY=/^[\x00-\x7f]*$/;
+export const foldText=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase():v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/['‘’ʼ`]/g,'').toLowerCase();};
 // The same, for matching lyric lines: anything that is not a letter or a number separates words.
-export const foldWords=s=>foldText(s).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export const foldWords=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim():foldText(v).replace(/[^\p{L}\p{N}]+/gu,' ').trim();};
 export function searchSongs(index,{query='',category='',offset=0,limit=50}={}){
  const words=foldText(query).split(/\s+/).filter(Boolean);
  const hits=index.filter(s=>(!category||s.category===category)&&words.every(w=>s.folded.includes(w)));

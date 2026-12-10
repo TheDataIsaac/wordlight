@@ -1,15 +1,19 @@
 import http from 'node:http';
+import {brotliCompressSync,gzip,gzipSync,constants as zlibConstants} from 'node:zlib';
+import {promisify} from 'node:util';
 import {readFile,writeFile,mkdir,rename,copyFile,readdir,unlink,stat,rm,open} from 'node:fs/promises';
 import os from 'node:os';
-import {freeShowToSong,searchSongs,foldText,foldWords,cleanSong,settings,applySettings,cleanSettings} from './dist/songs.mjs';
-import {searchEntry,entryForCache,entryFromCache,findInSongbook,vocabulary} from './song-search.mjs';
+import {freeShowToSong,searchSongs,foldText,cleanSong,settings,applySettings,cleanSettings} from './dist/songs.mjs';
+import {createSongStore,nativeId} from './song-store.mjs';
 import {createHash} from 'node:crypto';
 import {cleanGraphics} from './dist/graphics.mjs';
+import {cleanTimer} from './dist/timer.mjs';
+import {cleanLowerThird} from './dist/lowerthird.mjs';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {DEFAULT,cleanDraft,snapshot,validLive} from './dist/core.mjs';
+import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp} from './dist/core.mjs';
 import {cleanLibrary,activeShow,backgroundAssetIds} from './dist/library.mjs';
 import {createApiBible} from './apibible.mjs';
 import {createBibleLibrary} from './bibles.mjs';
@@ -90,7 +94,18 @@ const sameCode=value=>{const a=Buffer.from(String(value||'')),b=Buffer.from(brid
 // Output pages that currently hold the live event stream open, by view. This counts connections to the
 // companion only; it cannot tell whether OBS or a TV is actually showing them.
 const viewers={output:0,lower:0,graphics:0,studio:0,projector:0,window:0};
-const clients=new Set();
+const clients=new Set(),deltaClients=new Set(),studioClients=new Set();
+let viewerTimer=null;
+function scheduleViewersPush(){
+ if(viewerTimer)return;
+ viewerTimer=setTimeout(()=>{
+  viewerTimer=null;
+  if(!studioClients.size)return;
+  const message='data: '+JSON.stringify({viewers:{...viewers}})+'\n\n';
+  for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
+ },40);
+ viewerTimer.unref?.();
+}
 let writes=Promise.resolve();
 // Before replacing session.json, keep a copy at most every 10 minutes in backups/. Kept: the newest 20, and the newest
 // of each of the last 14 days, so a show deleted on Sunday and missed until Wednesday can still be found.
@@ -118,6 +133,22 @@ const inStateQueue=task=>{const run=stateQueue.then(task,task);stateQueue=run.ca
 function persistLive(){const json=JSON.stringify({live:state.live});writes=writes.catch(()=>{}).then(async()=>{await mkdir(dataDir,{recursive:true});const tmp=path.join(dataDir,'live.tmp');await writeFile(tmp,json,'utf8');await retryBusy(()=>rename(tmp,path.join(dataDir,'live.json')));});return writes;}
 function persist(){const json=JSON.stringify(state);writes=writes.catch(()=>{}).then(async()=>{await mkdir(dataDir,{recursive:true});await backup().catch(()=>{});const tmp=path.join(dataDir,'session.tmp');await writeFile(tmp,json,'utf8');await retryBusy(()=>rename(tmp,path.join(dataDir,'session.json')));});return writes;}
 function json(res,code,data,extra={}){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(data));}
+// Async gzip for moderate JSON responses (4 KB .. 1 MB) so compression never blocks the live-slide event loop;
+// larger exports stream raw over loopback at gigabyte speeds without stalling SSE.
+const gzipAsync=promisify(gzip);
+function pickEncoding(req){const ae=String(req?.headers?.['accept-encoding']||'');if(/\bbr\b/i.test(ae))return 'br';if(/\bgzip\b/i.test(ae))return 'gzip';return '';}
+function mergeVary(extra,token){if(!extra?.Vary)return token;const parts=String(extra.Vary).split(',').map(s=>s.trim()).filter(Boolean);if(!parts.some(p=>p.toLowerCase()===token.toLowerCase()))parts.push(token);return parts.join(', ');}
+async function jsonFor(req,res,code,data,extra={}){
+ const raw=Buffer.from(JSON.stringify(data));
+ const wantsGzip=raw.length>=4096&&raw.length<=1_048_576&&/\bgzip\b/i.test(String(req?.headers?.['accept-encoding']||''));
+ if(wantsGzip){
+  const body=await gzipAsync(raw,{level:4});
+  res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra,'Content-Encoding':'gzip','Content-Length':body.length,'Vary':mergeVary(extra,'Accept-Encoding')});
+  res.end(body);return;
+ }
+ res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Length':raw.length,...extra});
+ res.end(raw);
+}
 const localOrigins=()=>['http://127.0.0.1:'+port,'http://localhost:'+port];
 const corsFor=origin=>({'Access-Control-Allow-Origin':origin,'Vary':'Origin'});
 // Bytes are joined before they are decoded: a letter split across two network chunks would otherwise be destroyed.
@@ -263,170 +294,20 @@ async function handleAssetsInner(req,res,url,trusted=false){
  }
  json(res,405,{error:'Method not allowed.'});
 }
-// Native song library, the church songbook: one validated song per file in songs/, plus a metadata-only index. Every change goes through
-// one queue with atomic writes; a damaged index is kept and reported, never replaced. Saving checks the modified time
-// the studio last saw, so an older copy cannot overwrite a newer one. Removed songs move to songs/removed/.
-// If the index cannot be written, the song files are put back as they were, so a failed change changes nothing.
-const SONG_LIBRARY_LIMIT=20000,SEARCH_BATCH=40,SONG_FILE_BYTES=50_000_000,songDir=path.join(dataDir,'songs'),songIndexFile=path.join(songDir,'index.json'),songUsageFile=path.join(songDir,'usage.json');
+// Native song library, the church songbook: one WAL-mode SQLite database (songs/songs.db) with FTS5 word and trigram
+// indexes. Existing legacy folders (songs/index.json + wl-*.json) migrate automatically on first open without removing
+// the old files. Every write runs in a transaction; removed songs are kept in the removed_songs table.
+const SONG_LIBRARY_LIMIT=20000,SONG_FILE_BYTES=50_000_000;
 let easyWorshipImporting=false;
-const nativeId=id=>typeof id==='string'&&/^wl-[a-z0-9-]{8,60}$/.test(id);
-const songPath=id=>path.join(songDir,id+'.json');
-let songQueue=Promise.resolve();
-const inSongQueue=task=>{const run=songQueue.then(task,task);songQueue=run.catch(()=>{});return run;};
-const libraryError=message=>Object.assign(new Error(message),{status:500});
-const indexStamp=()=>stat(songIndexFile).then(s=>s.mtimeMs+':'+s.size,()=>'');
-// Every search asks for the index, so it is only read again when the file has changed.
-let indexRead=null;
-async function readSongIndex(){
- const stamp=await indexStamp();if(stamp&&indexRead?.stamp===stamp)return indexRead.list;
- const list=await readIndexFile();indexRead={stamp,list};return list;
-}
-async function readIndexFile(){
- let text;try{text=await readFile(songIndexFile,'utf8');}catch(err){if(err.code==='ENOENT')return [];throw libraryError('The song library index could not be read.');}
- let list=null;try{list=JSON.parse(text);}catch{}
- if(!Array.isArray(list)){await copyFile(songIndexFile,songIndexFile+'.damaged').catch(()=>{});throw libraryError('The song library index (songs/index.json) is damaged. A copy was kept as index.json.damaged; restore it from a backup or move it away to start a new one.');}
- return list.filter(e=>e&&nativeId(e.id)&&typeof e.title==='string');
-}
+const songStore=createSongStore({dataDir,limit:SONG_LIBRARY_LIMIT,maxExportBytes:SONG_FILE_BYTES});
 // Writes a temporary file and renames it over the target; a failed write leaves no temporary file behind.
 async function writeAtomic(file,text){const tmp=file+'.'+process.pid+'.'+Date.now()+'.tmp';try{await writeFile(tmp,text,'utf8');await retryBusy(()=>rename(tmp,file));}catch(err){await unlink(tmp).catch(()=>{});throw err;}}
-const indexEntry=(song,modified)=>({id:song.id,title:song.title,author:song.meta.author||song.meta.artist||'',ccli:song.meta.ccli||'',collection:song.meta.collection||'',modified});
-const libraryCategory=entry=>entry.collection||'Wordlight library';
-// Line search keeps every song's lines in memory, built on first use from the song files. Each change to the library
-// updates it in place. A song file that cannot be read stays findable by title, with no lines.
-let songSearch=null,songList=null,songWords=null;
-const CACHE_DELAY_MS=20000,CACHE_VERSION=2;
-const searchCacheFile=path.join(dataDir,'song-search-cache.json');
-const readUsage=async()=>{try{return JSON.parse(await readFile(songUsageFile,'utf8'))||{};}catch{return {};}};
-function songbook(){
- songSearch??=(async()=>{
-  const [list,usage,stamp]=await Promise.all([readSongIndex(),readUsage(),indexStamp()]),entries=new Map();
-  // One file holds every song's search entry, so a restart reads one file, not thousands. It is only trusted while
-  // the library index is the one it was made from. Only the entries are kept in memory, not whole songs.
-  let cached=null;try{const saved=JSON.parse(await readFile(searchCacheFile,'utf8'));if(stamp&&saved.stamp===stamp&&saved.version===CACHE_VERSION)cached=new Map(saved.entries.map(s=>[s[0],s]));}catch{}
-  const load=async entry=>{
-   const details={uses:Number(usage[entry.id])||0,modified:entry.modified};
-   try{
-    const saved=cached?.get(entry.id);
-    entries.set(entry.id,saved?entryFromCache(saved,details):searchEntry(JSON.parse(await readFile(songPath(entry.id),'utf8')),details));
-   }catch{entries.set(entry.id,searchEntry({id:entry.id,title:entry.title,meta:{author:entry.author,collection:entry.collection},sections:[],arrangements:[{id:'main',order:[]}]},details));}
-  };
-  // A pause between batches keeps the live screen and the phone answering while this loads.
-  for(let i=0;i<list.length;i+=SEARCH_BATCH){await Promise.all(list.slice(i,i+SEARCH_BATCH).map(load));await new Promise(setImmediate);}
-  if(!cached&&stamp&&stamp===await indexStamp())writeSearchCache();
-  return entries;
- })().catch(err=>{songSearch=null;throw err;});
- return songSearch;
-}
-// Applied after any build in progress, so a build that read the old file cannot undo a change.
-function changeSongbook(change,{sameSongs=false}={}){if(!songSearch)return;songSearch=songSearch.then(entries=>{change(entries);songList=null;return entries;});songSearch.catch(()=>{});if(!sameSongs)writeCacheSoon();}
-// Quick capture saves songs during a service, so the cache is rewritten soon after a change, not at the next start.
-let cacheTimer=null;
-function writeCacheSoon(){clearTimeout(cacheTimer);cacheTimer=setTimeout(writeSearchCache,CACHE_DELAY_MS);cacheTimer.unref?.();}
-async function writeSearchCache(){
- const stamp=await indexStamp(),entries=await songSearch?.catch(()=>null);if(!stamp||!entries)return;
- await writeAtomic(searchCacheFile,JSON.stringify({version:CACHE_VERSION,stamp,entries:[...entries.values()].map(entryForCache)})).catch(()=>{});
-}
-// The typo word list only ever gains words, so a save never makes the next search rebuild it.
-const indexSong=(song,modified)=>changeSongbook(entries=>{
- const entry=searchEntry(song,{uses:entries.get(song.id)?.uses||0,modified});entries.set(song.id,entry);
- if(songWords)for(const word of vocabulary([entry]))songWords.add(word);
-});
-// Counts how often a song went into a show, so the songs this church sings rank first.
-async function markSongUsed(id){
- return inSongQueue(async()=>{
-  const usage=await readUsage();usage[id]=(Number(usage[id])||0)+1;
-  await mkdir(songDir,{recursive:true});await writeAtomic(songUsageFile,JSON.stringify(usage));
-  changeSongbook(entries=>{const entry=entries.get(id);if(entry)entry.uses=usage[id];},{sameSongs:true});
- });
-}
-const librarySong=(raw,id,modified)=>cleanSong({...raw,id,source:{app:'wordlight',id,name:raw?.title,modified},category:'Wordlight library'});
-async function saveNativeSong(raw,expectedModified){
- return inSongQueue(async()=>{
-  const list=await readSongIndex(),existing=nativeId(raw?.id)?list.find(e=>e.id===raw.id):null;
-  if(existing&&Number(expectedModified)!==existing.modified)return {code:409,body:{error:'The library copy of this song changed since you opened it. Save it as a new song, or reopen it from the library.',modified:existing.modified}};
-  if(!existing&&list.length>=SONG_LIBRARY_LIMIT)return {code:409,body:{error:'The song library holds '+SONG_LIBRARY_LIMIT+' songs.'}};
-  const id=existing?existing.id:'wl-'+crypto.randomUUID(),modified=Math.max(Date.now(),(existing?.modified||0)+1);
-  const song=librarySong(raw,id,modified);
-  const previous=existing?await readFile(songPath(id),'utf8').catch(()=>null):null;
-  await mkdir(songDir,{recursive:true});await writeAtomic(songPath(id),JSON.stringify(song));
-  try{await writeAtomic(songIndexFile,JSON.stringify([...list.filter(e=>e.id!==id),indexEntry(song,modified)]));}
-  catch{
-   // The index still describes the old version: put the old file back, or remove a new one.
-   if(previous!==null)await writeAtomic(songPath(id),previous).catch(()=>{});else await unlink(songPath(id)).catch(()=>{});
-   throw libraryError('The song library index could not be written, so the song was not saved.');
-  }
-  indexSong(song,modified);
-  return {code:existing?200:201,body:{id,modified,song}};
- });
-}
-// One import is one change: every row is checked first, library ids from the file are kept (so importing the same
-// file again skips them, as do repeats within the file), the limit applies to the whole import, and the index is
-// written once. If anything cannot be written, the new files are removed and nothing is imported.
-async function importNativeSongs(rows){
- return inSongQueue(async()=>{
-  const list=await readSongIndex(),seen=new Set(list.map(e=>e.id)),added=[],errors=[],modified=Date.now();let skipped=0;
-  // A song already in the library (same title and first line, ignoring case and punctuation) is not added again, so
-  // importing the same folder twice does not double every song.
-  const sameSong=(title,line)=>foldWords(title)+'|'+foldWords(line);
-  const known=new Set([...(await songbook()).values()].map(e=>sameSong(e.name,e.lines[0]?.text||'')));
-  const firstLine=raw=>{const a=raw?.arrangements?.find?.(x=>x.id===raw.arrangementId)||raw?.arrangements?.[0],s=raw?.sections?.find?.(x=>x.id===a?.order?.[0])||raw?.sections?.[0];return String(s?.slides?.[0]||'').split('\n')[0];};
-  for(const raw of rows){
-   if(nativeId(raw?.id)&&seen.has(raw.id)){skipped++;continue;}
-   const key=sameSong(raw?.title||'',firstLine(raw));
-   if(known.has(key)){skipped++;continue;}
-   known.add(key);
-   const id=nativeId(raw?.id)?raw.id:'wl-'+crypto.randomUUID();
-   try{added.push(librarySong(raw,id,modified));seen.add(id);}
-   catch(err){errors.push((typeof raw?.title==='string'&&raw.title.trim()?raw.title.slice(0,80):'A song without a title')+': '+err.message);}
-  }
-  const counts={added:added.length,skipped,failed:errors.length,errors:errors.slice(0,10)};
-  if(list.length+added.length>SONG_LIBRARY_LIMIT)return {code:409,body:{...counts,added:0,error:'This import would bring the library to '+(list.length+added.length)+' songs; it holds '+SONG_LIBRARY_LIMIT+'. Nothing was imported.'}};
-  if(!added.length)return {code:200,body:counts};
-  const written=[];
-  try{
-   await mkdir(songDir,{recursive:true});
-   for(const song of added){await writeAtomic(songPath(song.id),JSON.stringify(song));written.push(song.id);}
-   await writeAtomic(songIndexFile,JSON.stringify([...list,...added.map(song=>indexEntry(song,modified))]));
-  }catch{
-   for(const id of written)await unlink(songPath(id)).catch(()=>{});
-   throw libraryError('The song library could not be written, so nothing was imported.');
-  }
-  for(const song of added)indexSong(song,modified);
-  return {code:200,body:counts};
- });
-}
-// Export reads the index once and then one song file at a time, and stops at the size an import accepts.
-async function exportNativeSongs(){
- return inSongQueue(async()=>{
-  const songs=[];let bytes=100;
-  for(const entry of await readSongIndex()){
-   let song;try{song=cleanSong(JSON.parse(await readFile(songPath(entry.id),'utf8')));}catch{throw libraryError('“'+entry.title+'” could not be read from the song library, so nothing was exported.');}
-   bytes+=Buffer.byteLength(JSON.stringify(song))+1;
-   if(bytes>SONG_FILE_BYTES)throw Object.assign(new Error('The library is larger than one export file can hold ('+SONG_FILE_BYTES/1e6+' MB).'),{status:413});
-   songs.push(song);
-  }
-  return {format:'wordlight-song-library',version:1,songs};
- });
-}
-async function removeNativeSong(id){
- return inSongQueue(async()=>{
-  const list=await readSongIndex();if(!list.some(e=>e.id===id))return false;
-  const removed=path.join(songDir,'removed',id+'.json');
-  await mkdir(path.dirname(removed),{recursive:true});
-  // The song stays listed unless its file was moved aside. A file that is already missing can be unlisted.
-  let moved=true;
-  try{await rename(songPath(id),removed);}catch(err){if(err.code!=='ENOENT')throw libraryError('The song file could not be moved to songs/removed, so the song was kept.');moved=false;}
-  try{await writeAtomic(songIndexFile,JSON.stringify(list.filter(e=>e.id!==id)));}
-  catch{if(moved)await rename(removed,songPath(id)).catch(()=>{});throw libraryError('The song library index could not be written, so the song was kept.');}
-  changeSongbook(entries=>{entries.delete(id);});
-  return true;
- });
-}
-async function readNativeSong(id){
- if(!nativeId(id))return null;
- const entry=(await readSongIndex()).find(e=>e.id===id);if(!entry)return null;
- return {song:cleanSong(JSON.parse(await readFile(songPath(id),'utf8'))),modified:entry.modified};
-}
+const saveNativeSong=(raw,expectedModified)=>songStore.save(raw,expectedModified);
+const importNativeSongs=rows=>songStore.importSongs(rows);
+const exportNativeSongs=()=>songStore.exportAll();
+const removeNativeSong=id=>songStore.remove(id);
+const readNativeSong=id=>songStore.read(id);
+const markSongUsed=id=>songStore.markUsed(id);
 // The FreeShow catalogue is optional: a missing or unreadable FreeShow library never stops the native library.
 async function freeShowCatalogue(){
  try{return {library:await loadSongLibrary(),error:''};}
@@ -448,20 +329,13 @@ async function readSong(id){
 // Library songs by any lyric line, best first, then FreeShow songs by title. "Drafts" lists songs still to be checked.
 async function songResults({query='',source='all',category='',offset=0,limit=50}){
  const size=Math.min(100,Math.max(1,limit));
- let hits=[];
  const {searchFreeShow,searchReserve}=settings();
- if(source!=='freeshow'){
-  const entries=songList??=[...(await songbook()).values()];
-  hits=findInSongbook(entries,query,()=>songWords??=vocabulary(entries));
-  if(category)hits=hits.filter(h=>h.category===category);
-  if(source==='drafts')hits=hits.filter(h=>h.status==='draft');
-  if(!searchReserve&&source==='all')hits=hits.filter(h=>h.status!=='reserve');
- }
- const items=hits.slice(offset,offset+size);
+ const native=source==='freeshow'?{total:0,items:[]}:await songStore.search({query,source,category,searchReserve,offset,limit:size});
+ const items=native.items;
  const wanted=source==='freeshow'||(source==='all'&&searchFreeShow);
  const catalogue=source==='wordlight'||source==='drafts'||!wanted?null:await freeShowCatalogue(),list=catalogue?.library?.list||[];
- const freeshow=catalogue?searchSongs(list,{query,category,offset:Math.max(0,offset-hits.length),limit:size-items.length||1}):{total:0,items:[]};
- return {total:hits.length+freeshow.total,offset,items:[...items,...(items.length<size?freeshow.items:[])],catalogue};
+ const freeshow=catalogue?searchSongs(list,{query,category,offset:Math.max(0,offset-native.total),limit:size-items.length||1}):{total:0,items:[]};
+ return {total:native.total+freeshow.total,offset,items:[...items,...(items.length<size?freeshow.items:[])],catalogue};
 }
 // The phone's song search: the same two sources as the studio.
 async function findSongs(query,offset){return songResults({query,offset,limit:30});}
@@ -513,28 +387,27 @@ async function handleSongs(req,res,url,trusted=false){
   }
   if(url.pathname==='/api/songs/library/used'&&req.method==='POST'){
    let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:'Invalid JSON.'});return;}
-   if(!nativeId(body?.id)||!(await songbook()).has(body.id)){json(res,404,{error:'That song is not in the library.'});return;}
+   if(!nativeId(body?.id)||!await songStore.has(body.id)){json(res,404,{error:'That song is not in the library.'});return;}
    await markSongUsed(body.id);json(res,200,{ok:true});return;
   }
-  if(url.pathname==='/api/songs/library/export'&&req.method==='GET'){json(res,200,await exportNativeSongs());return;}
+  if(url.pathname==='/api/songs/library/export'&&req.method==='GET'){await jsonFor(req,res,200,await exportNativeSongs());return;}
   if(url.pathname.startsWith('/api/songs/library/')&&req.method==='DELETE'){
    const id=url.pathname.slice('/api/songs/library/'.length);if(!nativeId(id)){json(res,404,{error:'Not found'});return;}
    const done=await removeNativeSong(id);
    json(res,done?200:404,done?{ok:true}:{error:'That song is not in the library.'});return;
   }
   if(req.method!=='GET'){json(res,405,{error:'Method not allowed.'});return;}
-  if(url.pathname==='/api/songs/item'){json(res,200,await readSong(q.get('id')||''));return;}
-  const source=q.get('source')||'all',native=await readSongIndex(),total=native.length;
+  if(url.pathname==='/api/songs/item'){await jsonFor(req,res,200,await readSong(q.get('id')||''));return;}
+  const source=q.get('source')||'all',total=await songStore.count();
   // My library never reads FreeShow; its counts are then left out and the studio keeps the last ones it saw.
   const counts=catalogue=>({library:total+(catalogue?.library?.list.length||0),native:total,...(catalogue?{freeshow:catalogue.library?catalogue.library.list.length:null,freeshowError:catalogue.error}:{})});
   if(url.pathname==='/api/songs'){
    const {catalogue,...found}=await songResults({query:q.get('q')||'',source,category:q.get('category')||'',offset:Math.max(0,Number(q.get('offset'))||0),limit:Number(q.get('limit'))||50});
-   json(res,200,{...found,...counts(catalogue)});return;
+   await jsonFor(req,res,200,{...found,...counts(catalogue)});return;
   }
   if(url.pathname==='/api/songs/categories'){
-   const catalogue=source==='wordlight'||source==='drafts'?null:await freeShowCatalogue(),collections=new Map();
-   for(const entry of native)collections.set(libraryCategory(entry),(collections.get(libraryCategory(entry))||0)+1);
-   const categories=[...[...collections].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),...(catalogue?.library?.categories||[])];
+   const catalogue=source==='wordlight'||source==='drafts'?null:await freeShowCatalogue();
+   const categories=[...(await songStore.categories()),...(catalogue?.library?.categories||[])];
    json(res,200,{categories,...counts(catalogue)});return;
   }
   json(res,404,{error:'Not found'});
@@ -573,10 +446,10 @@ async function handleBibles(req,res,url,trusted=false){
    if(url.pathname==='/api/bibles/install'){json(res,202,{bibles:await bibleLibrary.install(String(body?.id||''))});return;}
    if(url.pathname==='/api/bibles/remove'){json(res,200,{bibles:await bibleLibrary.remove(String(body?.id||''))});return;}
   }
-  if(url.pathname==='/api/bibles/search'&&req.method==='GET'){json(res,200,await bibleSearch.search(q.get('q')||''));return;}
+  if(url.pathname==='/api/bibles/search'&&req.method==='GET'){await jsonFor(req,res,200,await bibleSearch.search(q.get('q')||''));return;}
   if(url.pathname==='/api/bibles/passage'&&req.method==='GET'){
    const chapter=int('chapter'),verse=int('verse'),endChapter=int('endChapter')??chapter,endVerse=int('endVerse')??(verse!==null&&endChapter===chapter?verse:null);
-   json(res,200,await bibleLibrary.passage(q.get('translation')||'',{bookId:q.get('book')||'',chapter,verse,endChapter,endVerse}));return;
+   await jsonFor(req,res,200,await bibleLibrary.passage(q.get('translation')||'',{bookId:q.get('book')||'',chapter,verse,endChapter,endVerse}));return;
   }
   json(res,404,{error:'Not found'});
  }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.status?err.message:'The Bible lookup failed.'});}
@@ -620,7 +493,7 @@ async function handleBridge(req,res,url){
  if(hosted&&!sameCode((req.headers.authorization||'').replace(/^Bearer\s+/i,''))){json(res,401,{error:'Pairing code does not match. Copy it again from the local studio.'},cors);return;}
  if(req.method==='GET'&&url.pathname==='/api/bridge/status'){json(res,200,{app:'wordlight',paired:true,viewers,liveUpdated:state.live.updated||0},cors);return;}
  // Read-only copy of the screen, so a newly paired or reloaded web studio shows what is on air without changing it.
- if(req.method==='GET'&&url.pathname==='/api/bridge/live'){json(res,200,{live:state.live},cors);return;}
+ if(req.method==='GET'&&url.pathname==='/api/bridge/live'){await jsonFor(req,res,200,{live:state.live},cors);return;}
  if(req.method==='POST'&&url.pathname==='/api/bridge/live'){
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'},cors);return;}
   let update;try{update=await readJSON(req,10_000_000);}catch(err){json(res,err.status||400,{error:err.status?'Live state is too large.':'Invalid JSON.'},cors);return;}
@@ -665,15 +538,15 @@ async function handleLocalAdmin(req,res,url){
  try{
   if(req.method==='GET'){
    if(url.pathname==='/api/diagnostics'){
-    json(res,200,await buildDiagnostics({version:APP_VERSION,build:APP_BUILD,preview:APP_PREVIEW,dataDir,port,viewers:{...viewers},
+    await jsonFor(req,res,200,await buildDiagnostics({version:APP_VERSION,build:APP_BUILD,preview:APP_PREVIEW,dataDir,port,viewers:{...viewers},
      stageScreens:stageClients.size+remote.stageScreens(),remoteStatus:await remoteStatus(),obsStatus:obsWs.status(),
      // Only the Bibles installed here count; the list also names the ones that could be installed.
      bibles:await bibleLibrary.list().then(list=>list.filter(b=>b.installed)).catch(()=>[]),
-     songCount:await songbook().then(m=>m.size).catch(()=>0),listenState:listener.state(),updateStatus:await updater.status().catch(()=>null),
+     songCount:await songStore.count().catch(()=>0),listenState:listener.state(),updateStatus:await updater.status().catch(()=>null),
      live:state.live,library:state.library,uptimeSeconds:Math.round(process.uptime())}));
     return;
    }
-   if(url.pathname==='/api/backups'){json(res,200,{backups:await listBackups(dataDir)});return;}
+   if(url.pathname==='/api/backups'){await jsonFor(req,res,200,{backups:await listBackups(dataDir)});return;}
    if(url.pathname==='/api/obs/status'){json(res,200,obsWs.status());return;}
    json(res,404,{error:'Not found'});return;
   }
@@ -707,7 +580,16 @@ const BRIDGE_ROUTES=[['GET',/^\/api\/songs(\/categories|\/item)?$/],['POST',/^\/
 // A page that stopped reading its live stream (a frozen OBS, a sleeping computer) would make every screen pile up in
 // memory here. Past 16 MB unread, its stream is closed; the browser reconnects and gets the latest screen.
 const STUDIO_UNREAD_BYTES=16e6;
-function broadcast(){const message='data: '+JSON.stringify({live:state.live})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);remote.liveChanged(state.live);obsWs.liveChanged(state.live);broadcastStage();refreshStageNextVerse(state.live);}
+function broadcast(liveOp=null){
+ let fullMessage=null;
+ const deltaMessage=liveOp?'data: '+JSON.stringify({liveOp})+'\n\n':null;
+ for(const client of clients){
+  if(deltaMessage&&deltaClients.has(client)){sendEvent(client,deltaMessage,STUDIO_UNREAD_BYTES);continue;}
+  if(fullMessage===null)fullMessage='data: '+JSON.stringify({live:state.live})+'\n\n';
+  sendEvent(client,fullMessage,STUDIO_UNREAD_BYTES);
+ }
+ remote.liveChanged(state.live);obsWs.liveChanged(state.live);broadcastStage();refreshStageNextVerse(state.live);
+}
 // OBS scene sync status for open studios (connected, current scene, last error). Never includes the password.
 function broadcastObsStatus(status){const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 // One message to one open stream. A stream that has already ended is skipped, and one with more than limit bytes still
@@ -771,8 +653,31 @@ async function refreshStageNextVerse(live){
   broadcastStage();remote.stageChanged();
  }catch{}
 }
-const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
+const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip'};
+// Pre-compressed static asset cache (ETag + br/gzip + 304). Packaged builds stay cached in RAM;
+// dev checkouts re-stat files at most once per second so edits appear immediately.
+const staticCache=new Map(),COMPRESSIBLE=new Set(['.html','.js','.mjs','.css']);
+async function readStaticAsset(filename){
+ const file=path.join(root,'dist',filename),ext=path.extname(filename),now=Date.now();
+ let cached=staticCache.get(filename);
+ if(cached){
+  if(APP_BUILD!=='dev'||now-cached.checked<1000)return cached;
+  const info=await stat(file);
+  if(info.mtimeMs===cached.mtimeMs&&info.size===cached.size){cached.checked=now;return cached;}
+ }
+ const [info,raw]=await Promise.all([stat(file),readFile(file)]);
+ const etag='"'+createHash('sha256').update(raw).digest('hex').slice(0,16)+'"';
+ const compressible=COMPRESSIBLE.has(ext)&&raw.length>=512;
+ cached={
+  mtimeMs:info.mtimeMs,size:info.size,checked:now,etag,
+  type:types[ext]||'application/octet-stream',raw,
+  br:compressible?brotliCompressSync(raw,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:5}}):null,
+  gzip:compressible?gzipSync(raw,{level:6}):null
+ };
+ staticCache.set(filename,cached);
+ return cached;
+}
 async function handle(req,res){
  const hosts=new Set(['127.0.0.1:'+port,'localhost:'+port]);if(!hosts.has(req.headers.host)){json(res,403,{error:'Use the local Wordlight address.'});return;}
  let url;try{url=new URL(req.url,'http://127.0.0.1:'+port);}catch{json(res,400,{error:'Invalid URL'});return;}
@@ -790,7 +695,7 @@ async function handle(req,res){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'Only the local studio can quit Wordlight.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   json(res,200,{ok:true});
-  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,songQueue,settingsQueue]);setTimeout(()=>process.exit(0),100);return;
+  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,settingsQueue]);songStore.close();setTimeout(()=>process.exit(0),100);return;
  }
  if(url.pathname==='/api/diagnostics'||url.pathname==='/api/backups'||url.pathname.startsWith('/api/backups/')||url.pathname.startsWith('/api/obs/')){await handleLocalAdmin(req,res,url);return;}
  if(url.pathname.startsWith('/api/projector/')){
@@ -813,13 +718,18 @@ async function handle(req,res){
  }
  if(url.pathname==='/api/assets'||url.pathname.startsWith('/api/assets/')){await handleAssets(req,res,url);return;}
  // Output pages (OBS, the projector) ask for the screen only, so a large library is never sent to each of them.
- if(req.method==='GET'&&url.pathname==='/api/state'){json(res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live}:{...state,writeId:lastWriteId});return;}
+ if(req.method==='GET'&&url.pathname==='/api/state'){await jsonFor(req,res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live}:{...state,writeId:lastWriteId});return;}
  if(req.method==='GET'&&url.pathname==='/api/events'){
+  const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector'),isWindow=view==='output'&&!isProjector&&url.searchParams.has('window');
+  const wantsDelta=url.searchParams.get('delta')==='1';
+  viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   // "retry" makes a page that lost the stream try again after half a second, not the browser's usual three.
-  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,obs:obsWs.status(),...(saveProblem?{saveProblem:true}:{})})+'\n\n');clients.add(res);
-  const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector'),isWindow=view==='output'&&!isProjector&&url.searchParams.has('window');viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
-  const ping=heartbeat(res,STUDIO_UNREAD_BYTES);req.on('close',()=>{clearInterval(ping);clients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;if(isWindow)viewers.window--;});return;
+  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,obs:obsWs.status(),...(view==='studio'?{viewers:{...viewers}}:{}),...(saveProblem?{saveProblem:true}:{})})+'\n\n');
+  clients.add(res);if(wantsDelta)deltaClients.add(res);if(view==='studio')studioClients.add(res);
+  scheduleViewersPush();
+  const ping=heartbeat(res,STUDIO_UNREAD_BYTES);
+  req.on('close',()=>{clearInterval(ping);clients.delete(res);deltaClients.delete(res);studioClients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;if(isWindow)viewers.window--;scheduleViewersPush();});return;
  }
  if(req.method==='GET'&&url.pathname==='/stage/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
@@ -904,38 +814,67 @@ async function handle(req,res){
     // A tab that has not seen the newest library must not replace it. Its base is the save it last knew about.
     if(update.library&&Number(update.baseSavedAt)!==Number(state.library?.savedAt||0)){answer={stale:true};return;}
     // A slide change made from an older screen, or arriving after a newer one, must not move the screen back.
-    const current=Number(state.live?.updated||0),incoming=Number(update.live?.updated);
+    const current=Number(state.live?.updated||0);
+    if(update.liveOp&&!update.live){
+     const incoming=Number(update.liveOp.updated);
+     if((update.base!==undefined&&Number(update.base)!==current)||(Number.isFinite(incoming)&&incoming<=current)){
+      if(!update.library&&!update.draft){answer={ok:true,superseded:true};return;}
+      delete update.liveOp;
+     }
+    }
+    const incoming=Number(update.live?.updated);
     if(update.live&&((update.base!==undefined&&Number(update.base)!==current)||(Number.isFinite(incoming)&&incoming<=current))){
      if(!update.library&&!update.draft){answer={ok:true,superseded:true};return;}
      delete update.live;
     }
-    let nextLibrary=state.library,nextDraft=state.draft,nextLive=state.live;
+    let nextLibrary=state.library,nextDraft=state.draft,nextLive=state.live,liveOpToSend=null;
     if(update.library){nextLibrary=cleanLibrary(update.library);nextDraft=activeShow(nextLibrary).draft;}
     else if(update.draft){nextDraft=cleanDraft(update.draft);nextLibrary=cleanLibrary(state.library);activeShow(nextLibrary).draft=nextDraft;}
     if(update.live){if(!validLive(update.live))throw new Error('Invalid live slide data.');nextLive={...update.live,graphics:cleanGraphics(update.live.graphics)};}
+    else if(update.liveOp){
+     const rawOp=update.liveOp;
+     const cleanOp={...rawOp,base:current,updated:Math.max(Number.isFinite(Number(rawOp.updated))?Number(rawOp.updated):Date.now(),current+1)};
+     if(cleanOp.timer!==undefined)cleanOp.timer=cleanTimer(cleanOp.timer);
+     if(cleanOp.lowerThird!==undefined)cleanOp.lowerThird=cleanLowerThird(cleanOp.lowerThird);
+     if(cleanOp.graphics!==undefined)cleanOp.graphics=cleanGraphics(cleanOp.graphics);
+     const applied=applyLiveOp(state.live,cleanOp);
+     if(!applied||!validLive(applied))throw new Error('Invalid live delta.');
+     nextLive=applied;liveOpToSend=cleanOp;
+    }
     else nextLive=wordsOnLive(state.live,state.library,nextLibrary);
     const previous=state,previousWrite=lastWriteId;state={app:'wordlight',library:nextLibrary,draft:nextDraft,live:nextLive};if(update.library)lastWriteId=String(update.writeId||'').slice(0,64);
     // A screen change goes out first: a locked or full disk must never stop the projector. Shows are saved first,
     // because a library that could not be written must not be reported as saved.
-    if(update.live&&!update.library&&!update.draft){broadcast();answer={ok:true,saveFailed:!await keepScreen()};return;}
+    if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);answer={ok:true,updated:nextLive.updated,saveFailed:!await keepScreen()};return;}
     // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
     try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
-    if(nextLive!==previous.live)broadcast();
+    if(nextLive!==previous.live)broadcast(liveOpToSend||diffLiveOp(previous.live,nextLive));
    });
    if(answer.stale){json(res,409,{error:'Another tab saved newer changes.',stale:true,savedAt:Number(state.library?.savedAt||0),writeId:lastWriteId});return;}
    json(res,200,answer);return;
   }catch(err){json(res,err.status||400,{error:err.message||'Invalid session.'});return;}
  }
  if(req.method!=='GET'&&req.method!=='HEAD'){json(res,405,{error:'Method not allowed.'});return;}
- const filename=allowed.get(url.pathname);if(!filename){json(res,404,{error:'Not found'});return;}
- try{const body=await readFile(path.join(root,'dist',filename));res.writeHead(200,{'Content-Type':types[path.extname(filename)],'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.end(req.method==='HEAD'?undefined:body);}catch{json(res,404,{error:'File not found'});}
+ const viewParam=url.searchParams.get('view');
+ const isOutputRoute=(url.pathname==='/'||url.pathname==='/index.html')&&['output','lower','graphics'].includes(viewParam);
+ const filename=isOutputRoute?'output.html':allowed.get(url.pathname);
+ if(!filename){json(res,404,{error:'Not found'});return;}
+ try{
+  const asset=await readStaticAsset(filename);
+  const baseHeaders={'Content-Type':asset.type,'Cache-Control':'no-cache','ETag':asset.etag,'Vary':'Accept-Encoding','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+  if(req.headers['if-none-match']===asset.etag){res.writeHead(304,baseHeaders);res.end();return;}
+  const enc=pickEncoding(req);
+  const body=enc==='br'&&asset.br?asset.br:enc==='gzip'&&asset.gzip?asset.gzip:asset.raw;
+  const headers={...baseHeaders,'Content-Length':body.length,...(body!==asset.raw?{'Content-Encoding':enc}:{})};
+  res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:body);
+ }catch{json(res,404,{error:'File not found'});}
 }
 // Phone remote (opt-in, its own port). It reads shows and the live screen, and changes the screen only through
 // commitLive, so OBS outputs, studios and saved state stay in step. Its settings are changed through /api/remote/*.
 for(const file of ['remote-setup.mjs','qr.mjs'])allowed.set('/'+file,file);
 // The phone remote's screen changes: change(state) decides the new screen inside the session queue (or returns nothing
 // to leave it alone). A failed save puts the previous state back.
-function commitLive(change){return inStateQueue(async()=>{const live=change(state);if(!live)return;state={...state,live};broadcast();await keepScreen();});}
+function commitLive(change){return inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live};broadcast(diffLiveOp(prev,live));await keepScreen();});}
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;
@@ -969,8 +908,8 @@ await loadSettings();
 readdir(dataDir).then(names=>Promise.all(names.filter(n=>/^easyworship-\d+(-[0-9a-f]+)?$/.test(n)).map(n=>rm(path.join(dataDir,n),{recursive:true,force:true,maxRetries:5})))).catch(()=>{});
 server.listen(port,'127.0.0.1',()=>{
  bibleLibrary.seedMissing().catch(err=>console.error('Seed Bibles: '+(err?.message||err)));
- // Line search loads here, so the first song search during a service doesn't have to wait for it.
- songbook().then(entries=>{songList??=[...entries.values()];songWords??=vocabulary(songList);}).catch(err=>console.error('Song search: '+(err?.message||err)));
+ // Opens (or migrates once from legacy JSON files) the SQLite songbook without loading every song into RAM.
+ songStore.ensureOpen().catch(err=>console.error('Song library: '+(err?.message||err)));
  // Verse search builds its word index a little later, so it never slows the start, and is ready before it is needed.
  setTimeout(()=>bibleSearch.warm().catch(err=>console.error('Verse search: '+(err?.message||err))),8000).unref();
  const url='http://127.0.0.1:'+port;
@@ -995,6 +934,7 @@ process.on('SIGINT',async()=>{
  listener.stop();
  obsWs.close();
  await remote.close().catch(()=>{});
+ songStore.close();
  server.closeAllConnections?.();
  setTimeout(()=>process.exit(0),2000).unref();
 });

@@ -12,7 +12,7 @@ let stage=null,clockOffset=0,events=null,heard=Date.now(),retryTimer=null;
 function fitNow(){
  const box=$('nowBox'),text=$('nowText');
  const fits=size=>{text.style.fontSize=size+'px';return text.scrollHeight<=box.clientHeight&&text.scrollWidth<=box.clientWidth;};
- text.style.fontSize=Math.floor(largestFitting(24,140,fits))+'px';
+ text.style.fontSize=Math.floor(largestFitting(24,140,fits,8,0.5))+'px';
 }
 
 // Words as plain text, or as runs with the highlighted words marked the way the audience sees them. The laptop works
@@ -65,15 +65,26 @@ function paint(){
 
 // The timer shows while it runs or while it is shown on the outputs. It turns amber near zero (the timer's warning
 // time) and red at zero and past it.
+let timerTick=null,clockTick=null;
 function paintTimer(){
+ clearTimeout(timerTick);timerTick=null;
  const timer=stage?.timer,el=$('timer');
  if(!timer||!(timer.running||timer.visible)){el.hidden=true;return;}
  const now=Date.now()+clockOffset,state=timerState(timer,now);
  el.hidden=false;el.textContent=formatTimer(timerSigned(timer,now));
  el.classList.toggle('warn',state==='warning');
  el.classList.toggle('over',state==='expired'||state==='over');
+ if(timer.running){
+  const delay=1000-(now%1000)+20;
+  timerTick=setTimeout(paintTimer,Math.max(40,Math.min(1020,delay)));
+ }
 }
-function paintClock(){$('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});}
+function paintClock(){
+ clearTimeout(clockTick);clockTick=null;
+ $('clock').textContent=new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+ // The clock displays hour:minute, so wake once at the next minute boundary instead of every second.
+ clockTick=setTimeout(paintClock,Math.max(250,60000-(Date.now()%60000)+25));
+}
 
 function connect(){
  events?.close();clearTimeout(retryTimer);retryTimer=null;
@@ -109,10 +120,9 @@ function revive(){
  if(!events||Date.now()-heard>60000){$('connection').hidden=false;connect();}
 }
 
-setInterval(()=>{paintClock();paintTimer();},1000);
 setInterval(revive,10000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)revive();});
-addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
-addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&$('signin').hidden)connect();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){revive();paintClock();paintTimer();}});
+addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;clearTimeout(timerTick);clearTimeout(clockTick);if(events){events.close();events=null;}});
+addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&$('signin').hidden)connect();paintClock();paintTimer();});
 addEventListener('resize',fitNow);
 paintClock();connect();

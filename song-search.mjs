@@ -1,11 +1,11 @@
-// Line search for the song library. Every lyric line is held in memory on the laptop, folded so that tone marks, case,
-// apostrophes and punctuation don't matter. The operator can type any line they hear, and a result says which line
-// matched and where it is in the song, so sending it opens that part.
+// Line search for the song library. Every lyric line is folded so that tone marks, case, apostrophes and punctuation
+// don't matter. The operator can type any line they hear, and a result says which line matched and where it is in the
+// song, so sending it opens that part.
 import {foldWords} from './dist/songs.mjs';
 
-const MAX_WORDS=12,FUZZY_WHEN_FEWER_THAN=3;
-const STATUS_RANK={checked:30,book:20,draft:10,reserve:0};
-const LIBRARY='Wordlight library';
+export const MAX_WORDS=12,FUZZY_WHEN_FEWER_THAN=3;
+export const STATUS_RANK={checked:30,book:20,draft:10,reserve:0};
+export const LIBRARY='Wordlight library';
 
 // One search entry for one song. A line sung twice is held once, at its first place in the arrangement.
 export function searchEntry(song,{uses=0,modified=0}={}){
@@ -23,7 +23,7 @@ export function searchEntry(song,{uses=0,modified=0}={}){
    }
   });
  }
- const meta=song.meta,artist=meta.artist||meta.author||'';
+ const meta=song.meta||{},artist=meta.artist||meta.author||'';
  return withJoined({id:song.id,name:song.title,artist,status:meta.status||'',category:meta.collection||LIBRARY,modified,uses,lines,
   head:' '+foldWords([song.title,meta.aliases,artist,meta.collection,meta.number].filter(Boolean).join(' '))});
 }
@@ -50,35 +50,92 @@ export function vocabulary(entries){
  for(const entry of entries){for(const line of entry.lines)add(line.words);add(entry.head||'');}
  return words;
 }
-// Edit distance, where swapping two letters counts as one typo. It gives up once it passes the limit, which is what
-// keeps the typo check fast.
-function closeEnough(a,b,limit){
- if(Math.abs(a.length-b.length)>limit)return false;
- let older=[],previous=Array.from({length:b.length+1},(_,i)=>i);
- for(let i=1;i<=a.length;i++){
-  const row=[i];let best=i;
-  for(let j=1;j<=b.length;j++){
-   row[j]=Math.min(previous[j]+1,row[j-1]+1,previous[j-1]+(a[i-1]===b[j-1]?0:1));
-   if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])row[j]=Math.min(row[j],older[j-2]+1);
-   if(row[j]<best)best=row[j];
+// Reusable typed-array rows for banded Damerau-Levenshtein (zero per-call allocation for words up to 63 chars).
+const DP_MAX=64,dpOld=new Int32Array(DP_MAX),dpPrev=new Int32Array(DP_MAX),dpCur=new Int32Array(DP_MAX);
+// Edit distance, where swapping two letters counts as one typo. Banded to +/-limit columns and aborts as soon as
+// the row minimum exceeds limit.
+export function closeEnough(a,b,limit){
+ const al=a.length,bl=b.length;
+ if(Math.abs(al-bl)>limit)return false;
+ if(bl>=DP_MAX){
+  let older=[],previous=Array.from({length:bl+1},(_,i)=>i);
+  for(let i=1;i<=al;i++){
+   const row=[i];let best=i;
+   for(let j=1;j<=bl;j++){
+    row[j]=Math.min(previous[j]+1,row[j-1]+1,previous[j-1]+(a[i-1]===b[j-1]?0:1));
+    if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])row[j]=Math.min(row[j],older[j-2]+1);
+    if(row[j]<best)best=row[j];
+   }
+   if(best>limit)return false;
+   older=previous;previous=row;
+  }
+  return previous[bl]<=limit;
+ }
+ for(let j=0;j<=bl;j++)dpPrev[j]=j;
+ for(let i=1;i<=al;i++){
+  dpCur[0]=i;let best=i;
+  const ai=a.charCodeAt(i-1),aiPrev=i>1?a.charCodeAt(i-2):-1;
+  const jStart=Math.max(1,i-limit),jEnd=Math.min(bl,i+limit);
+  if(jStart>1)dpCur[jStart-1]=limit+1;
+  if(jEnd<bl)dpCur[jEnd+1]=limit+1;
+  for(let j=jStart;j<=jEnd;j++){
+   const bj=b.charCodeAt(j-1);
+   let v=dpPrev[j]+1;
+   const ins=dpCur[j-1]+1;if(ins<v)v=ins;
+   const sub=dpPrev[j-1]+(ai===bj?0:1);if(sub<v)v=sub;
+   if(i>1&&j>1&&ai===b.charCodeAt(j-2)&&aiPrev===bj){const tr=dpOld[j-2]+1;if(tr<v)v=tr;}
+   dpCur[j]=v;if(v<best)best=v;
   }
   if(best>limit)return false;
-  older=previous;previous=row;
+  const copyFrom=jStart>1?jStart-1:0,copyTo=jEnd<bl?jEnd+1:bl;
+  for(let j=copyFrom;j<=copyTo;j++){dpOld[j]=dpPrev[j];dpPrev[j]=dpCur[j];}
  }
- return previous[b.length]<=limit;
+ return dpPrev[bl]<=limit;
+}
+// Lightweight length-bucketed vocabulary for fast edit-distance-1/2 typo recovery with minimal RAM.
+// Built lazily from SQLite fts5vocab (~3 MB for 9,000 songs) and updated incrementally on song save.
+export function createFuzzyIndex(){
+ const words=new Set(),byLen=new Map();
+ function addWord(w){
+  if(w.length<4||words.has(w))return;
+  words.add(w);
+  let bucket=byLen.get(w.length);if(!bucket){bucket=[];byLen.set(w.length,bucket);}
+  bucket.push(w);
+ }
+ function addText(text){for(const w of text.split(' '))if(w.length>=4)addWord(w);}
+ function hasPrefix(word){
+  if(words.has(word))return true;
+  for(const [len,bucket] of byLen){
+   if(len<word.length)continue;
+   for(let i=0;i<bucket.length;i++)if(bucket[i].startsWith(word))return true;
+  }
+  return false;
+ }
+ function spellings(word){
+  if(word.length<4)return [word];
+  if(hasPrefix(word))return [word];
+  const limit=word.length>=8?2:1,close=[];
+  for(let len=Math.max(4,word.length-limit);len<=word.length+limit;len++){
+   const bucket=byLen.get(len);if(!bucket)continue;
+   for(let i=0;i<bucket.length;i++)if(closeEnough(word,bucket[i],limit))close.push(bucket[i]);
+  }
+  return close.length?close:[word];
+ }
+ return {addWord,addText,spellings,get size(){return words.size;}};
 }
 // A word nobody sings is treated as a typo: it stands for the words within one or two letters of it.
 function spellings(word,known){
  if(word.length<4)return [word];
+ if(typeof known.spellings==='function')return known.spellings(word);
  for(const w of known)if(w.startsWith(word))return [word];
  const limit=word.length>=8?2:1,close=[];
  for(const w of known)if(closeEnough(word,w,limit))close.push(w);
  return close.length?close:[word];
 }
 const hasWord=(text,word)=>text.includes(' '+word);
-function bestLine(entry,words,phrase,squeezed){
+export function bestLine(lines,words,phrase,squeezed){
  let best=null,score=0;
- for(const line of entry.lines){
+ for(const line of lines){
   let s=0;
   if(line.words.startsWith(phrase))s=850;
   else if(line.words.includes(phrase))s=800;
@@ -89,27 +146,29 @@ function bestLine(entry,words,phrase,squeezed){
  }
  return {line:best,score};
 }
-function exactMatch(entry,words,phrase,squeezed){
+export function scoreExactSong(head,lines,all,squeezedAll,words,phrase,squeezed){
  // Most songs fail this one check, which is what keeps a search over every line fast.
- if(!words.every(w=>hasWord(entry.all,w))&&!words.every(w=>hasWord(entry.head,w))&&!(squeezed.length>=6&&entry.squeezed.includes(squeezed)))return null;
- const {line,score}=bestLine(entry,words,phrase,squeezed);
+ if(!words.every(w=>hasWord(all,w))&&!words.every(w=>hasWord(head,w))&&!(squeezed.length>=6&&squeezedAll.includes(squeezed)))return null;
+ const {line,score}=bestLine(lines,words,phrase,squeezed);
  let title=0;
- if(entry.head.startsWith(phrase))title=900;
- else if(entry.head.includes(phrase))title=750;
- else if(words.every(w=>hasWord(entry.head,w)))title=500;
+ if(head.startsWith(phrase))title=900;
+ else if(head.includes(phrase))title=750;
+ else if(words.every(w=>hasWord(head,w)))title=500;
  if(score||title)return {line:score?line:null,score:Math.max(score,title)};
  // Every word somewhere in the song, across lines.
- if(words.every(w=>hasWord(entry.all,w)))return {line:entry.lines.find(l=>hasWord(l.words,words[0])),score:300};
+ if(words.every(w=>hasWord(all,w)))return {line:lines.find(l=>hasWord(l.words,words[0])),score:300};
  return null;
 }
-function fuzzyMatch(entry,alternatives){
+export function scoreFuzzySong(head,lines,all,alternatives){
  const inText=(text,options)=>options.some(w=>hasWord(text,w));
- const line=entry.lines.find(l=>alternatives.every(options=>inText(l.words,options)));
+ const line=lines.find(l=>alternatives.every(options=>inText(l.words,options)));
  if(line)return {line,score:250};
- if(alternatives.every(options=>inText(entry.head,options)))return {line:null,score:220};
- if(alternatives.every(options=>inText(entry.all,options)))return {line:entry.lines.find(l=>inText(l.words,alternatives[0])),score:150};
+ if(alternatives.every(options=>inText(head,options)))return {line:null,score:220};
+ if(alternatives.every(options=>inText(all,options)))return {line:lines.find(l=>inText(l.words,alternatives[0])),score:150};
  return null;
 }
+const exactMatch=(entry,words,phrase,squeezed)=>scoreExactSong(entry.head,entry.lines,entry.all,entry.squeezed,words,phrase,squeezed);
+const fuzzyMatch=(entry,alternatives)=>scoreFuzzySong(entry.head,entry.lines,entry.all,alternatives);
 const result=(entry,match)=>({id:entry.id,name:entry.name,category:entry.category,modified:entry.modified,source:'wordlight',artist:entry.artist,status:entry.status,uses:entry.uses,score:match.score+Math.min(entry.uses,20)*5+(STATUS_RANK[entry.status]??STATUS_RANK.book),
  ...(match.line?{line:match.line.text,section:match.line.section,position:match.line.position,page:match.line.page}:{})});
 const ranked=hits=>hits.sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name)).map(({score,uses,...hit})=>hit);

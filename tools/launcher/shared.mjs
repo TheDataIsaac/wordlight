@@ -73,10 +73,11 @@ export async function tailLines(file,count=5){
 }
 
 // ---- Talking to the server on the port ----
-// Plain HTTP without keep-alive, so no socket stays open. Resolves {status,body} or {error:code}.
-export function request(cfg,method,pathname,timeout){
+// Plain HTTP without keep-alive by default so short-lived CLI commands exit cleanly; long-running watchdogs can pass
+// a shared keep-alive agent to avoid opening a fresh TCP socket every 5 seconds.
+export function request(cfg,method,pathname,timeout,agent=false){
  return new Promise(resolve=>{
-  const req=http.request({host:'127.0.0.1',port:cfg.port,path:pathname,method,agent:false,timeout,headers:method==='POST'?{'Content-Type':'application/json','Content-Length':2}:{}},res=>{
+  const req=http.request({host:'127.0.0.1',port:cfg.port,path:pathname,method,agent,timeout,headers:method==='POST'?{'Content-Type':'application/json','Content-Length':2}:{}},res=>{
    let text='';res.setEncoding('utf8');
    res.on('data',chunk=>{if(text.length<100000)text+=chunk;});
    res.on('end',()=>{let body=null;try{body=JSON.parse(text);}catch{}resolve({status:res.statusCode,body});});

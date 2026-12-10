@@ -39,11 +39,15 @@ test('Saving: a new song gets a wl- id, an update needs the modified time last s
  assert.equal((await withFs('/api/songs/item?id='+created.body.id)).body.song.title,'Grace Alone (v2)','the refused save changed nothing');
  assert.equal((await withFs('/api/songs/library',{method:'POST',body:{song:{title:''}}})).status,400);
 });
-test('Concurrent saves keep every song in the index',async()=>{
+test('Concurrent saves keep every song in the database',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
  const results=await Promise.all(Array.from({length:8},(_,i)=>withFs('/api/songs/library',{method:'POST',body:{song:song('Parallel '+i)}})));
  assert.ok(results.every(r=>r.status===201));
- const index=JSON.parse(await readFile(path.join(dir,'data','songs','index.json'),'utf8'));
- for(const r of results)assert.ok(index.some(e=>e.id===r.body.id));
+ const db=new DatabaseSync(path.join(dir,'data','songs','songs.db'),{readOnly:true});
+ try{
+  const ids=new Set(db.prepare('SELECT id FROM songs').all().map(r=>r.id));
+  for(const r of results)assert.ok(ids.has(r.body.id));
+ }finally{db.close();}
 });
 test('Search merges the library with FreeShow, filters by source, and never writes FreeShow files',async()=>{
  const before=await readFile(path.join(dir,'Shows','Amazing Grace.show'),'utf8'),indexBefore=await readFile(path.join(dir,'shows.json'),'utf8');
@@ -69,7 +73,7 @@ test('Line search finds a library song by a lyric line, follows changes, and cou
  assert.equal((await withFs('/api/songs?q=only+sung+here')).body.total,0);assert.equal((await withFs('/api/songs?q=new+words+now')).body.items[0].id,made.body.id);
  assert.equal((await withFs('/api/songs/library/used',{method:'POST',body:{id:made.body.id}})).status,200);
  assert.equal((await withFs('/api/songs/library/used',{method:'POST',body:{id:'not-a-song'}})).status,404);
- assert.equal(JSON.parse(await readFile(path.join(dir,'data','songs','usage.json'),'utf8'))[made.body.id],1);
+ {const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(dir,'data','songs','songs.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT uses FROM songs WHERE id=?').get(made.body.id).uses,1);}finally{db.close();}}
  await withFs('/api/songs/library/'+made.body.id,{method:'DELETE'});
  assert.equal((await withFs('/api/songs?q=new+words+now')).body.total,0);
 });
@@ -135,7 +139,7 @@ test('An import over the library limit is refused whole',async()=>{
  const big=await noFs('/api/songs/library/import',{method:'POST',body:{format:'wordlight-song-library',version:1,songs:Array.from({length:20000},(_,i)=>({...tiny,title:'Bulk '+i,id:undefined}))}});
  assert.equal(big.status,409);assert.match(big.body.error,/Nothing was imported/);assert.equal(big.body.added,0);
  assert.equal((await noFs('/api/songs')).body.native,before);
- assert.equal((await readdir(path.join(dir,'data-alone','songs'))).filter(f=>f.endsWith('.json')&&f!=='index.json').length,before,'no song files were left behind');
+ {const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(dir,'data-alone','songs','songs.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT COUNT(*) AS n FROM songs').get().n,before,'no song rows were left behind');}finally{db.close();}}
 });
 test('A malformed FreeShow index does not stop the library, and My library never reads FreeShow',async()=>{
  const index=path.join(dir,'shows.json'),good=await readFile(index,'utf8');await writeFile(index,'{malformed');
@@ -148,38 +152,67 @@ test('A malformed FreeShow index does not stop the library, and My library never
  }finally{await writeFile(index,good);}
  assert.equal((await withFs('/api/songs?q=amazing&source=freeshow')).body.items.length,1,'FreeShow is back once its index is readable');
 });
-test('When the index cannot be written, saves, imports and removes change nothing',async()=>{
- const {chmod}=await import('node:fs/promises');
- const songs=path.join(dir,'data','songs'),index=path.join(songs,'index.json');
- const id=(await withFs('/api/songs?source=wordlight&q=grace')).body.items.find(s=>s.name==='Grace Alone (v2)').id,opened=await withFs('/api/songs/item?id='+id),fileBefore=await readFile(path.join(songs,id+'.json'),'utf8');
- const listing=async()=>(await readdir(songs)).filter(f=>f!=='removed').sort(),filesBefore=await listing();
- await chmod(index,0o444);
- try{
-  const update=await withFs('/api/songs/library',{method:'POST',body:{song:{...opened.body.song,title:'Not saved'},expectedModified:opened.body.modified}});
-  assert.equal(update.status,500);assert.equal(await readFile(path.join(songs,id+'.json'),'utf8'),fileBefore,'the previous song file is put back');
-  assert.equal((await withFs('/api/songs/library',{method:'POST',body:{song:song('Not new')}})).status,500);
-  assert.equal((await withFs('/api/songs/library/import',{method:'POST',body:{format:'wordlight-song-library',version:1,songs:[song('Not imported')]}})).status,500);
-  assert.equal((await withFs('/api/songs/library/'+id,{method:'DELETE'})).status,500);
-  assert.deepEqual(await listing(),filesBefore,'no new, missing or moved song files, and no temporary files');
- }finally{await chmod(index,0o666);}
- assert.equal((await withFs('/api/songs/item?id='+id)).body.song.title,'Grace Alone (v2)');
- // A song file that cannot be moved aside is kept listed.
- await mkdir(path.join(songs,'removed',id+'.json'),{recursive:true});
- assert.equal((await withFs('/api/songs/library/'+id,{method:'DELETE'})).status,500);
- assert.equal((await withFs('/api/songs/item?id='+id)).status,200,'still in the library with its file');
- await rm(path.join(songs,'removed',id+'.json'),{recursive:true});
- assert.equal((await withFs('/api/songs/library/'+id,{method:'DELETE'})).status,200);
-});
-test('Remove moves the song file aside; a damaged index is kept and reported',async()=>{
+test('Remove keeps the song in removed_songs; legacy JSON libraries migrate automatically and damaged files are kept and reported',async()=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {createSongStore}=await import('./song-store.mjs');
  const id=(await noFs('/api/songs?q=fresh')).body.items[0].id;
  assert.equal((await noFs('/api/songs/library/'+id,{method:'DELETE'})).status,200);
  assert.equal((await noFs('/api/songs/item?id='+id)).status,404);assert.equal((await noFs('/api/songs/library/'+id,{method:'DELETE'})).status,404);
- assert.ok((await readdir(path.join(dir,'data-alone','songs','removed'))).includes(id+'.json'));
+ {const db=new DatabaseSync(path.join(dir,'data-alone','songs','songs.db'),{readOnly:true});try{assert.ok(db.prepare('SELECT id FROM removed_songs WHERE id=?').get(id),'removed song kept in removed_songs');}finally{db.close();}}
  assert.equal((await noFs('/api/songs/library/..%2Fevil',{method:'DELETE'})).status,404);
- const file=path.join(dir,'data-alone','songs','index.json');await writeFile(file,'{damaged');
- const list=await noFs('/api/songs');assert.equal(list.status,500);assert.match(list.body.error,/damaged/);
- assert.equal((await noFs('/api/songs/library',{method:'POST',body:{song:song('After damage')}})).status,500);
- assert.equal(await readFile(file,'utf8'),'{damaged');assert.equal(await readFile(file+'.damaged','utf8'),'{damaged');
+ // Legacy JSON folder migrates automatically to songs.db, keeping lyrics, modified times and usage counts.
+ const legacyDir=path.join(dir,'legacy-migrate'),legacySongs=path.join(legacyDir,'songs');
+ await mkdir(legacySongs,{recursive:true});
+ const legacySong=editSong(newSong('Legacy Grace'),{meta:{artist:'Choir',status:'checked'},lyrics:'[Verse 1]\nOld words carried forward',arrangement:'Verse 1'});
+ legacySong.id='wl-legacy-12345678';
+ await writeFile(path.join(legacySongs,legacySong.id+'.json'),JSON.stringify(legacySong));
+ await writeFile(path.join(legacySongs,'index.json'),JSON.stringify([{id:legacySong.id,title:legacySong.title,author:'Choir',ccli:'',collection:'',modified:12345}]));
+ await writeFile(path.join(legacySongs,'usage.json'),JSON.stringify({[legacySong.id]:7}));
+ const migrated=createSongStore({dataDir:legacyDir});
+ try{
+  const found=await migrated.search({query:'carried forward'});
+  assert.equal(found.total,1);assert.equal(found.items[0].id,legacySong.id);
+  assert.equal((await migrated.read(legacySong.id)).modified,12345);
+ }finally{migrated.close();}
+ // Damaged database is kept as songs.db.damaged and reported rather than overwritten.
+ const brokenDir=path.join(dir,'broken-db');await mkdir(path.join(brokenDir,'songs'),{recursive:true});
+ const brokenFile=path.join(brokenDir,'songs','songs.db');await writeFile(brokenFile,'{damaged');
+ const broken=createSongStore({dataDir:brokenDir});
+ await assert.rejects(()=>broken.count(),/damaged/);
+ assert.equal(await readFile(brokenFile,'utf8'),'{damaged');
+ assert.equal(await readFile(brokenFile+'.damaged','utf8'),'{damaged');
+ // Damaged legacy index.json is also kept as index.json.damaged and refused.
+ const brokenLegacy=path.join(dir,'broken-legacy');await mkdir(path.join(brokenLegacy,'songs'),{recursive:true});
+ const badIdx=path.join(brokenLegacy,'songs','index.json');await writeFile(badIdx,'{damaged');
+ const badStore=createSongStore({dataDir:brokenLegacy});
+ await assert.rejects(()=>badStore.count(),/damaged/);
+ assert.equal(await readFile(badIdx+'.damaged','utf8'),'{damaged');
+ // A damaged legacy song file aborts migration instead of silently writing blank lyrics.
+ const badSongLegacy=path.join(dir,'broken-song-legacy');await mkdir(path.join(badSongLegacy,'songs'),{recursive:true});
+ await writeFile(path.join(badSongLegacy,'songs','wl-bad-12345678.json'),'{not json');
+ await writeFile(path.join(badSongLegacy,'songs','index.json'),JSON.stringify([{id:'wl-bad-12345678',title:'Broken Song',modified:1}]));
+ const badSongStore=createSongStore({dataDir:badSongLegacy});
+ await assert.rejects(()=>badSongStore.count(),/damaged/);
+ assert.equal(await readFile(path.join(badSongLegacy,'songs','songs.db')).then(()=>true,()=>false),false);
+ // A failed mid-transaction SQLite insert rolls back the whole batch, leaving the existing library unchanged.
+ const rollbackDir=path.join(dir,'rollback-db');
+ const rbStore=createSongStore({dataDir:rollbackDir,limit:10});
+ try{
+  await rbStore.save(editSong(newSong('First Kept'),{lyrics:'[Verse 1]\nLine one',arrangement:'Verse 1'}));
+  rbStore.close();
+  // Install a trigger that aborts on the second imported song so BEGIN IMMEDIATE inserts song 1, fails on song 2, and rolls back.
+  const rawDb=new DatabaseSync(path.join(rollbackDir,'songs','songs.db'));
+  try{rawDb.exec("CREATE TRIGGER fail_second BEFORE INSERT ON songs WHEN new.title='Fail Me' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");}
+  finally{rawDb.close();}
+  const rbStore2=createSongStore({dataDir:rollbackDir,limit:10});
+  try{
+   await assert.rejects(()=>rbStore2.importSongs([
+    editSong(newSong('Should Roll Back'),{lyrics:'[Verse 1]\nTemp line',arrangement:'Verse 1'}),
+    editSong(newSong('Fail Me'),{lyrics:'[Verse 1]\nBoom',arrangement:'Verse 1'})
+   ]),/could not be written/);
+   assert.equal(await rbStore2.count(),1,'mid-transaction failure rolls back earlier inserts in the same batch');
+  }finally{rbStore2.close();}
+ }finally{rbStore.close();}
 });
 
 test('EasyWorship 6 and 7 song databases are imported into the library, once',async()=>{

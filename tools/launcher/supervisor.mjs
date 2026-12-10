@@ -5,13 +5,14 @@
 //   - A server that exits with code 0, or any exit after Stop Wordlight, is a stop on purpose and is not restarted.
 //   - If something else holds the port, nothing is started and nothing on the port is touched.
 //   - The server keeps running if the supervisor itself is closed or killed (OBS keeps its screen).
+import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {appendFile,mkdir,open} from 'node:fs/promises';
 import path from 'node:path';
 import {addNotice} from '../../notices.mjs';
 import {askToQuit,request,claimSupervisor,clearStop,emptyIfHuge,releaseSupervisor,rotateIfLarge,sleep,stopRequested,tailLines,updateState,whoIsThere,writeLog,SERVER_LOG_HARD,SERVER_LOG_MAX} from './shared.mjs';
 
-const HEARTBEAT_MS=10_000;   // refresh the state file and keep server.log bounded
+const HEARTBEAT_MS=30_000;   // refresh the state file and keep server.log bounded (well under STALE_MS=60s)
 const HEALTHY_MS=60_000;     // a server that ran this long was not crash-looping, so the wait starts over
 const MAX_WAIT_MS=30_000;
 const PORT_TRIES=5;          // starts to attempt while the port is taken, before giving up
@@ -57,10 +58,11 @@ export async function supervise(cfg){
  },HEARTBEAT_MS);
 
  const watch={...WATCH,...cfg.watch};let misses=0,childStartedAt=0,hung=false;
+ const watchAgent=new http.Agent({keepAlive:true,maxSockets:2});
  const watchdog=setInterval(async()=>{
   const watched=child;
   if(!watched?.pid||Date.now()-childStartedAt<watch.graceMs||await shouldStop()){misses=0;return;}
-  const answer=await request(cfg,'GET','/api/health',watch.timeoutMs);
+  const answer=await request(cfg,'GET','/api/health',watch.timeoutMs,watchAgent);
   if(child!==watched||await shouldStop())return;
   if(answer.body?.app==='wordlight'){misses=0;return;}
   if(++misses<watch.misses)return;
@@ -122,7 +124,7 @@ export async function supervise(cfg){
    await pause(wait);wait=Math.min(wait*2,MAX_WAIT_MS);
   }
  }finally{
-  clearInterval(heartbeat);clearInterval(watchdog);
+  clearInterval(heartbeat);clearInterval(watchdog);watchAgent.destroy();
   for(const signal of ['SIGINT','SIGTERM','SIGBREAK'])process.off(signal,onSignal);
   await releaseSupervisor(cfg);await clearStop(cfg);
  }

@@ -14,7 +14,7 @@ import {foldWords} from './dist/songs.mjs';
 import {wordKey,SMALL_WORDS} from './dist/verse-search.mjs';
 import {withoutPsalmTitles} from './bibles.mjs';
 
-const MAX_QUERY_WORDS=16,MAX_RESULTS=20,CANDIDATES_CHECKED=400;
+const MAX_QUERY_WORDS=16,MAX_RESULTS=20,CANDIDATES_CHECKED=400,BOOK_BATCH=16;
 // A verse must hold this share of the typed words (small words count a quarter) to be listed.
 const SHARE_NEEDED=0.6;
 const verseNumber=(bookIndex,chapter,verse)=>bookIndex*1e6+chapter*1e3+verse;
@@ -37,9 +37,15 @@ function growingList(size=1<<15){
 // bibleId picks the Psalm titles to take off, as the Bible library does when it reads a book.
 async function buildIndex(folder,bibleId){
  const numbers=growingList(),texts=[],keyIds=new Map(),verseKeys=growingList(1<<18),keysPerVerse=growingList();
+ const loaded=new Array(BIBLE_BOOKS.length);
+ for(let i=0;i<BIBLE_BOOKS.length;i+=BOOK_BATCH){
+  await Promise.all(BIBLE_BOOKS.slice(i,i+BOOK_BATCH).map(async(book,offset)=>{
+   try{loaded[i+offset]=JSON.parse(await readFile(path.join(folder,book.id+'.json'),'utf8'));}catch{loaded[i+offset]=null;}
+  }));
+ }
  for(const [bookIndex,book] of BIBLE_BOOKS.entries()){
   // A book file that is missing or unreadable is skipped, so the rest of the version can still be searched.
-  let chapters;try{chapters=JSON.parse(await readFile(path.join(folder,book.id+'.json'),'utf8'));}catch{continue;}
+  let chapters=loaded[bookIndex];
   if(!Array.isArray(chapters))continue;
   if(book.id==='PSA')chapters=withoutPsalmTitles(bibleId,chapters);
   chapters.forEach((verses,c)=>(Array.isArray(verses)?verses:[]).forEach((text,v)=>{
@@ -65,8 +71,8 @@ async function buildIndex(folder,bibleId){
  return packedIndex({numbers:numbers.done(),keys:[...keyIds.keys()],starts,positions,textStarts,textBytes:Buffer.concat(encoded)});
 }
 function packedIndex(parts){
- const {textStarts,textBytes}=parts;
- return {...parts,keyIds:new Map(parts.keys.map((key,k)=>[key,k])),verses:parts.numbers.length,
+ const {textStarts,textBytes}=parts,verses=parts.numbers.length;
+ return {...parts,keyIds:new Map(parts.keys.map((key,k)=>[key,k])),verses,scores:new Float32Array(verses),
   text:position=>textBytes.toString('utf8',textStarts[position],textStarts[position+1])};
 }
 
@@ -111,23 +117,51 @@ async function openIndex(folder,installedAt,bibleId){
 function searchIndex(index,words){
  const weights=new Map();
  for(const word of words){const key=wordKey(word);weights.set(key,Math.max(weights.get(key)||0,SMALL_WORDS.has(word)?0.25:1));}
- const total=[...weights.values()].reduce((sum,w)=>sum+w,0);
- // Scores in a flat array, one per verse, with the verses touched listed once.
- const scores=new Float32Array(index.verses),touched=[];
+ let total=0,smallTotal=0;
+ const contentPostings=[],smallPostings=[];
  for(const [key,weight] of weights){
+  total+=weight;
+  if(weight<1)smallTotal+=weight;
   const k=index.keyIds.get(key);if(k===undefined)continue;
-  for(let i=index.starts[k];i<index.starts[k+1];i++){const position=index.positions[i];if(!scores[position])touched.push(position);scores[position]+=weight;}
+  const entry=[index.starts[k],index.starts[k+1],weight];
+  if(weight<1)smallPostings.push(entry);else contentPostings.push(entry);
+ }
+ // Reuse one flat score array per index and reset touched entries in place, avoiding per-query allocations.
+ const scores=index.scores,touched=[];
+ contentPostings.sort((a,b)=>(a[1]-a[0])-(b[1]-b[0]));
+ for(let p=0;p<contentPostings.length;p++){
+  const [start,end,weight]=contentPostings[p];
+  for(let i=start;i<end;i++){const position=index.positions[i];if(!scores[position])touched.push(position);scores[position]+=weight;}
+ }
+ // A verse with zero content words can never pass `needed` when smallTotal < needed, so only add stopword
+ // weights to verses that already matched at least one content word (exact same scores, 0 stopword-only noise).
+ const needed=total*SHARE_NEEDED,filterSmall=smallTotal<needed&&contentPostings.length>0;
+ for(let p=0;p<smallPostings.length;p++){
+  const [start,end,weight]=smallPostings[p];
+  if(filterSmall){
+   for(let i=start;i<end;i++){const position=index.positions[i];if(scores[position]>0)scores[position]+=weight;}
+  }else{
+   for(let i=start;i<end;i++){const position=index.positions[i];if(!scores[position])touched.push(position);scores[position]+=weight;}
+  }
  }
  // Only the best-scoring verses are read again, to check for the whole phrase and for typed words kept side by side
  // ("Oluwa ni oluso" puts Psalm 23:1 above a verse that has the same words scattered).
- const needed=total*SHARE_NEEDED;
- const candidates=touched.filter(p=>scores[p]>=needed).map(p=>[p,scores[p]]).sort((a,b)=>b[1]-a[1]).slice(0,CANDIDATES_CHECKED);
+ const candidates=[];
+ for(let i=0;i<touched.length;i++){
+  const position=touched[i],sc=scores[position];
+  scores[position]=0;
+  if(sc>=needed)candidates.push([position,sc]);
+ }
+ candidates.sort((a,b)=>b[1]-a[1]);
+ const top=candidates.length>CANDIDATES_CHECKED?candidates.slice(0,CANDIDATES_CHECKED):candidates;
  const phrase=' '+words.join(' ')+' ',keys=words.map(wordKey);
  const typedPairs=keys.slice(1).map((key,i)=>keys[i]+' '+key);
- return candidates.map(([position,score])=>{
+ return top.map(([position,score])=>{
   const folded=foldWords(index.text(position)),verseKeys=folded.split(' ').map(wordKey);
-  const versePairs=new Set(verseKeys.slice(1).map((key,i)=>verseKeys[i]+' '+key));
-  const pairShare=typedPairs.length?typedPairs.filter(pair=>versePairs.has(pair)).length/typedPairs.length:0;
+  const versePairs=new Set();
+  for(let i=1;i<verseKeys.length;i++)versePairs.add(verseKeys[i-1]+' '+verseKeys[i]);
+  let pairHits=0;for(let i=0;i<typedPairs.length;i++)if(versePairs.has(typedPairs[i]))pairHits++;
+  const pairShare=typedPairs.length?pairHits/typedPairs.length:0;
   const exact=(' '+folded+' ').includes(phrase);
   return {position,exact,score:score/total+pairShare/2+(exact?1:0)};
  });
@@ -150,9 +184,11 @@ export function createBibleSearch({root,listInstalled}){
   for(const id of indexes.keys())if(!bibles.some(b=>b.id===id))indexes.delete(id);
   return bibles;
  }
- async function search(query){
+ async function search(query,{exclude=null}={}){
   const words=foldWords(String(query||'').slice(0,200)).split(' ').filter(Boolean).slice(0,MAX_QUERY_WORDS);
-  const bibles=await installed();
+  const allInstalled=await installed();
+  const skip=exclude?new Set(exclude):null;
+  const bibles=skip?allInstalled.filter(b=>!skip.has(b.id)):allInstalled;
   if(!words.length||!bibles.length)return {results:[],searched:bibles.map(b=>b.abbreviation)};
   // The best match for each verse across all versions. On a tie the version listed first wins.
   const best=new Map();
@@ -170,7 +206,7 @@ export function createBibleSearch({root,listInstalled}){
   });
   return {results,searched:bibles.map(b=>b.abbreviation)};
  }
- // Builds the indexes ahead of time, one version after another, so the first search in a service is instant.
- async function warm(){for(const bible of await installed())await indexFor(bible).catch(()=>{});}
+ // Builds/loads the indexes ahead of time in parallel, so the first search in a service is instant.
+ async function warm(){await Promise.all((await installed()).map(bible=>indexFor(bible).catch(()=>{})));}
  return {search,warm};
 }

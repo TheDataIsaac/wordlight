@@ -25,7 +25,7 @@ import {setupGettingStarted,paintGettingStarted,reopenGettingStarted} from './ge
 import {showUpdates,refreshUpdates} from './update-setup.mjs';
 import {mountSettingsExtras,updateObsStatus,getObsStatus,sceneButtons,switchObsScene} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
-import {FONTS,THEMES,DEFAULT,cleanDraft,deckFor,snapshot,validLive,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
+import {FONTS,THEMES,DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -142,18 +142,24 @@ function startListeningHooks(){
 }
 async function publish(next,base){
  next.timer=cleanTimer(next.timer||live.timer);next.lowerThird=cleanLowerThird(next.lowerThird||live.lowerThird);next.graphics=cleanGraphics(next.graphics||live.graphics);next.updated=Math.max(Date.now(),Number(live.updated||0)+1);
- const size=JSON.stringify(next).length,mb=n=>(n/1e6).toFixed(1)+' MB';
- if(isLocal&&size>24e6){toast('This deck is too large to send ('+mb(size)+'; the companion accepts 24 MB). Split it into scenes. The screen is unchanged.');return false;}
- if(!isLocal&&pairing&&size>9.5e6)toast('This deck ('+mb(size)+') is over the 10 MB bridge limit, so the OBS companion will not get it. Split it into scenes.');
+ // Small live changes (next slide, hide/show, timer, lower third, graphics, lit words) travel as a tiny delta op
+ // instead of serializing and uploading the entire slide deck.
+ const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null;
+ if(!liveOp){
+  const size=JSON.stringify(next).length,mb=n=>(n/1e6).toFixed(1)+' MB';
+  if(isLocal&&size>24e6){toast('This deck is too large to send ('+mb(size)+'; the companion accepts 24 MB). Split it into scenes. The screen is unchanged.');return false;}
+  if(!isLocal&&pairing&&size>9.5e6)toast('This deck ('+mb(size)+') is over the 10 MB bridge limit, so the OBS companion will not get it. Split it into scenes.');
+ }
  // The web studio holds its own screen: a send that waited (a lookup, a song) is dropped if the screen changed meanwhile.
  if(!isLocal&&base!==undefined&&Number(live.updated||0)!==Number(base)){toast('The screen just changed. Check it and press again.');return false;}
  if(isLocal){
   // A send that takes longer than usual (a busy computer) shows "sending…" by LIVE, so the operator waits for it
   // instead of pressing again.
   let answer;const slow=setTimeout(()=>document.body.classList.add('live-sending'),400);
-  try{answer=await apiWrite({live:next,...(isLocal&&base!==undefined?{base}:{})});localReachable=true;}catch{localReachable=false;if(!$('#offlineBanner'))toast('The local app is disconnected. The screen has kept its last slide. Start Wordlight again from the Desktop if this stays.',{sticky:true});return false;}
+  try{answer=await apiWrite(liveOp?{liveOp,base}:{live:next,...(base!==undefined?{base}:{})});localReachable=true;}catch{localReachable=false;if(!$('#offlineBanner'))toast('The local app is disconnected. The screen has kept its last slide. Start Wordlight again from the Desktop if this stays.',{sticky:true});return false;}
   finally{clearTimeout(slow);document.body.classList.remove('live-sending');}
   if(answer.superseded){toast('The screen just changed. Check it and press again.');reconcileWithCompanion();return false;}
+  if(answer.updated)next.updated=answer.updated;
   if(answer.saveFailed)showSaveProblem(true);
  }
  // The live stream may already have delivered something newer, such as a phone tap made in the same moment.
@@ -269,6 +275,20 @@ function paintLiveWords(){
   const b=document.createElement('button');b.className='word-token'+(lit.has(m[0].toLowerCase())?' highlighted':'');b.textContent=m[0];b.dataset.liveWord=m[0];words.append(b);cursor=m.index+m[0].length;
  }
  words.append(document.createTextNode(slide.text.slice(cursor)));box.append(heading,words);
+ // Every lit word is listed, including the item's words that are not in this verse, so each can be cleared even
+ // while a text slide is selected (the item's words are hidden from that slide's list).
+ const onScreen=live.style.highlights||[];if(!onScreen.length)return;
+ const chips=document.createElement('div');chips.className='note-chips';
+ for(const h of onScreen){const b=document.createElement('button');b.className='note-chip';b.dataset.liveWord=h.word;b.title='Clear this word from the screen and the item';b.textContent=h.word+' ×';chips.append(b);}
+ const clear=document.createElement('button');clear.className='note-chip';clear.dataset.action='clear-live-words';clear.textContent='Clear all';chips.append(clear);
+ box.append(chips);
+}
+// Clears every lit word from the screen, and the item's words with them, so the next verse from the phone has none.
+// Formatting kept for one text slide stays.
+function clearLiveWords(){
+ const before=draft.notes.length;draft.notes=draft.notes.filter(n=>n.slideId);
+ if(draft.notes.length!==before){if(!draft.notes.some(n=>n.id===draft.selectedNoteId))draft.selectedNoteId=draft.notes[0]?.id||'';remember();render();}
+ return publishChange({...live,style:{...live.style,highlights:[],highlightWords:[]}}).then(paintLiveWords);
 }
 // onAir: a word clicked on the verse showing now applies to the whole item, so it reaches the screen.
 function addWord(word,onAir=false){
@@ -283,7 +303,7 @@ function addWord(word,onAir=false){
 function toggleLiveWord(word){
  const key=word.trim().toLowerCase(),noted=n=>!n.slideId&&n.word.trim().toLowerCase()===key;
  const onScreen=live.style.highlights||[],lit=onScreen.some(h=>h.word.toLowerCase()===key);
- const show=highlights=>publishChange({...clone(live),style:{...live.style,highlights,highlightWords:highlights.map(h=>h.word)}}).then(paintLiveWords);
+ const show=highlights=>publishChange({...live,style:{...live.style,highlights,highlightWords:highlights.map(h=>h.word)}}).then(paintLiveWords);
  if(lit){
   if(draft.notes.some(noted)){
    draft.notes=draft.notes.filter(n=>!noted(n));
@@ -338,12 +358,15 @@ function referenceControls(){
 function renderDesign(){
  $('#panel').innerHTML='<h3 class="section-title">Design</h3><div class="theme-grid">'+Object.entries(THEMES).map(([id,t])=>'<button class="theme-button '+(draft.theme===id?'active':'')+'" data-theme="'+id+'"><div class="theme-sample theme-'+id+'">The Word</div><span>'+t.name+'</span></button>').join('')+'</div>'+label('Typeface','fontSelect')+'<select id="fontSelect">'+fontOptions(draft.font)+'</select><div class="body-tools"><label><input id="passageBold" type="checkbox" '+(draft.bold?'checked':'')+'> <b>Bold</b></label><label><input id="passageItalic" type="checkbox" '+(draft.italic?'checked':'')+'> <i>Italic</i></label></div>'+label('Text size · '+draft.fontSize+' px','fontSize')+'<input id="fontSize" type="range" min="52" max="112" value="'+draft.fontSize+'">'+'<label class="toggle-row"><input id="passageFit" type="checkbox" '+(draft.fit?'checked':'')+'>Fit Bible and pasted slides to screen</label>'+label('Fit padding · '+fitPadding(draft.fitPadding)+' px','fitPaddingRange')+'<input id="fitPaddingRange" type="range" min="'+FIT_PADDING.min+'" max="'+FIT_PADDING.max+'" step="4" value="'+fitPadding(draft.fitPadding)+'">'+tip('Fit picks the largest text that fits inside the padding: short verses grow, long ones shrink. With Fit off, Text size is used.')+''+label('Words per passage slide · '+draft.wordsPerSlide,'slideWords')+'<input id="slideWords" type="range" min="20" max="80" value="'+draft.wordsPerSlide+'">'+tip('Text also shrinks to fit. Fewer words per slide are easier to read across a room.')+''+label('Small heading on screen','brandLabel')+input('brandLabel',draft.brand,'placeholder="e.g. SUNDAY BIBLE STUDY" maxlength="80"')+referenceControls()+label('Default highlight color','accentColor')+'<div class="lookup-row"><input type="color" id="accentColor" value="'+(draft.accent||THEMES[draft.theme].accent)+'" aria-label="Highlight color">'+button('Use theme color','reset-accent')+'</div>'+backgroundSection();
  bindBackgroundSection();
+ // Coalesce rapid slider drags to one preview+deck paint per animation frame.
+ let sliderRaf=0;
+ const queueDesignPaint=(withDeck=true)=>{if(sliderRaf)return;sliderRaf=requestAnimationFrame(()=>{sliderRaf=0;renderPreview();if(withDeck)renderDeck();});};
  for(const [id,key] of [['passageBold','bold'],['passageItalic','italic'],['passageFit','fit']])$('#'+id).addEventListener('change',ev=>{draft[key]=ev.target.checked;remember();renderPreview();renderDeck();});
- $('#fitPaddingRange').addEventListener('input',ev=>{draft.fitPadding=fitPadding(ev.target.value);$('label[for=fitPaddingRange]').textContent='Fit padding · '+draft.fitPadding+' px';remember();renderPreview();renderDeck();});
- for(const [id,key,name,clean] of [['referenceSize','referenceSize','Bible reference size on screen',referenceSize],['lowerReferenceSize','lowerReferenceSize','Bible reference size on lower third',lowerReferenceSize]])$('#'+id).addEventListener('input',ev=>{draft[key]=clean(ev.target.value);$('label[for='+id+']').textContent=name+' · '+draft[key]+' px';remember();renderPreview();renderDeck();});
- $('#referenceColor').addEventListener('input',ev=>{draft.referenceColor=ev.target.value;remember();renderPreview();renderDeck();});
+ $('#fitPaddingRange').addEventListener('input',ev=>{draft.fitPadding=fitPadding(ev.target.value);$('label[for=fitPaddingRange]').textContent='Fit padding · '+draft.fitPadding+' px';remember();queueDesignPaint(true);});
+ for(const [id,key,name,clean] of [['referenceSize','referenceSize','Bible reference size on screen',referenceSize],['lowerReferenceSize','lowerReferenceSize','Bible reference size on lower third',lowerReferenceSize]])$('#'+id).addEventListener('input',ev=>{draft[key]=clean(ev.target.value);$('label[for='+id+']').textContent=name+' · '+draft[key]+' px';remember();queueDesignPaint(true);});
+ $('#referenceColor').addEventListener('input',ev=>{draft.referenceColor=ev.target.value;remember();queueDesignPaint(true);});
  for(const [id,key] of [['fontSelect','font'],['fontSize','fontSize'],['slideWords','wordsPerSlide'],['brandLabel','brand'],['accentColor','accent']]){
-  $('#'+id).addEventListener('input',ev=>{draft[key]=['fontSize','wordsPerSlide'].includes(key)?Number(ev.target.value):ev.target.value;remember();renderPreview();renderDeck();if(id==='fontSize')$('label[for=fontSize]').textContent='Text size · '+draft.fontSize+' px';if(id==='slideWords')$('label[for=slideWords]').textContent='Words per passage slide · '+draft.wordsPerSlide;});
+  $('#'+id).addEventListener('input',ev=>{draft[key]=['fontSize','wordsPerSlide'].includes(key)?Number(ev.target.value):ev.target.value;remember();queueDesignPaint(true);if(id==='fontSize')$('label[for=fontSize]').textContent='Text size · '+draft.fontSize+' px';if(id==='slideWords')$('label[for=slideWords]').textContent='Words per passage slide · '+draft.wordsPerSlide;});
  }
 }
 // Background image for every full-screen slide of this item. Images live in the companion's store; the web studio
@@ -380,7 +403,7 @@ function drawStage(frame,slide,style,blank=false,words=[]){
  const transparent=frame.id==='outputStage'&&isTransparent;
  const slidePicture=!blank&&slide?.type==='text'?assetId(slide.format?.image):'',slidePictureFit=slide?.format?.imageFit==='cover'?'cover':'contain';
  const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(style.backgroundAssetId||'')&&!(slide.type==='text'&&safeColor(slide.format?.background))?style.backgroundAssetId:'',dim=Math.max(0,Math.min(80,Number(style.backgroundDim)||0));
- const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" alt="" src="'+e(assetUrl(slidePicture))+'">':'')+'<div class="stage-inner">'+
+ const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'+(image?'<img class="stage-background" decoding="sync" alt="" src="'+e(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')+(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" decoding="sync" alt="" src="'+e(assetUrl(slidePicture))+'">':'')+'<div class="stage-inner">'+
  (slide?.type==='text'?textSlideMarkup(slide,colors,words):(slide?'<div class="slide-kicker">'+e(style.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(style.fit?' fit-mode':'')+'" data-fit="'+!!style.fit+'" data-fit-pad="'+fitPadding(style.fitPadding)+'" style="--fit-pad:'+fitPadding(style.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(style.fontSize)||88))+'px;font-weight:'+(style.bold?'700':'400')+';font-style:'+(style.italic?'italic':'normal')+'">'+highlight(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlight(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'+
  (note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlight(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+e(note.original)+'</div>':'')+'<div class="study-meta">'+e([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+e(note.meaning)+'</p>':'')+'</div>':'')+'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(style.referenceSize)+'px'+(safeColor(style.referenceColor)?';color:'+safeColor(style.referenceColor)+';opacity:1':'')+'"><span>'+e(slide.reference)+' &nbsp; <span class="scripture-version">'+e(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+e(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>':'<div class="empty-stage">Add text or a Bible passage to begin.</div>'))+'</div></div>';
  // Same slide, style and credit: keep the fitted DOM (and timer overlay) instead of rebuilding and refitting.
@@ -1043,15 +1066,43 @@ function liveInCurrentScene(){const show=activeShow(library);return live.showId=
 function draftLook(){return {theme:draft.theme,font:draft.font,fontSize:draft.fontSize,brand:draft.brand,accent:draft.accent,bold:!!draft.bold,italic:!!draft.italic,fit:!!draft.fit,fitPadding:fitPadding(draft.fitPadding),backgroundAssetId:assetId(draft.backgroundAssetId),backgroundDim:draft.backgroundDim??45,referenceSize:referenceSize(draft.referenceSize),lowerReferenceSize:lowerReferenceSize(draft.lowerReferenceSize),referenceColor:safeColor(draft.referenceColor)||''};}
 // True only when this slide, from this item, is on screen exactly as the preview draws it: same words, same look, same
 // highlights. A slide sent earlier and edited since is a "sent copy".
+function sameSlideFields(a,b){
+ if(a===b)return true;
+ if(!a||!b||a.id!==b.id||a.type!==b.type||a.text!==b.text||a.reference!==b.reference||a.translation!==b.translation||a.heading!==b.heading||a.subtitle!==b.subtitle||a.page!==b.page||a.pages!==b.pages||a.title!==b.title||a.sourceId!==b.sourceId)return false;
+ if(!!a.second!==!!b.second||(a.second&&(a.second.text!==b.second.text||a.second.translation!==b.second.translation)))return false;
+ if(!!a.note!==!!b.note||(a.note&&(a.note.id!==b.note.id||a.note.word!==b.note.word||a.note.meaning!==b.note.meaning||a.note.original!==b.note.original||a.note.transliteration!==b.note.transliteration||a.note.strong!==b.note.strong||a.note.color!==b.note.color||a.note.emphasis!==b.note.emphasis||a.note.bold!==b.note.bold||a.note.italic!==b.note.italic)))return false;
+ if(!!a.format!==!!b.format)return false;
+ if(a.format){for(const k of Object.keys(a.format))if(a.format[k]!==b.format[k])return false;for(const k of Object.keys(b.format))if(a.format[k]!==b.format[k])return false;}
+ return true;
+}
+function sameHighlightList(a,b){
+ if(a===b)return true;
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++){
+  const x=a[i],y=b[i];
+  if(x===y)continue;
+  if(!x||!y||x.word!==y.word||x.color!==y.color||x.emphasis!==y.emphasis||x.slideId!==y.slideId||x.bold!==y.bold||x.italic!==y.italic)return false;
+ }
+ return true;
+}
 function sameLiveVisual(slide){
  const liveSlide=live.slides[live.index];
- if(!slide||!liveSlide||live.blank||!liveInCurrentScene()||liveSlide.id!==slide.id||JSON.stringify(slide)!==JSON.stringify(liveSlide))return false;
+ if(!slide||!liveSlide||live.blank||!liveInCurrentScene()||!sameSlideFields(slide,liveSlide))return false;
  const look=draftLook();
- return Object.keys(look).every(k=>look[k]===live.style[k])&&JSON.stringify(getHighlights(draft))===JSON.stringify(live.style.highlights||[]);
+ return Object.keys(look).every(k=>look[k]===live.style[k])&&sameHighlightList(getHighlights(draft),live.style.highlights||[]);
 }
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('button,a');if(!t)return;
- if(t.dataset.tab){tab=t.dataset.tab;render();return;}
+ if(t.dataset.tab){
+  const nextTab=t.dataset.tab;
+  if(tab===nextTab)return;
+  tab=nextTab;
+  if($('#panel')&&document.querySelector('.steps')){
+   document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+   $('#panel').scrollTop=0;renderedTab=tab;renderPanel();return;
+  }
+  render();return;
+ }
  if(t.dataset.word){addWord(t.dataset.word);return;}
  if(t.dataset.liveWord){toggleLiveWord(t.dataset.liveWord);return;}
  if(t.dataset.note){draft.selectedNoteId=t.dataset.note;if(!draft.previewId.startsWith('passage-')&&!activeTextSlide())draft.previewId='study-'+t.dataset.note+'-0';remember();render();return;}
@@ -1068,6 +1119,7 @@ document.addEventListener('click',async ev=>{
   draft.previewId=t.dataset.slide;const s=deckFor(draft).find(s=>s.id===draft.previewId);if(s?.note)draft.selectedNoteId=s.note.id;remember();renderPreview();renderDeck();if(s?.type==='text'&&!s.song){tab='slides';render();}else if(tab==='words')renderWords();else if(tab==='slides')renderSlides();return;}
  const a=t.dataset.action;if(!a)return;
  if(a==='timer'||a.startsWith('timer-')){await handleTimerAction(a);return;}
+ if(a==='clear-live-words'){clearLiveWords();return;}
  if(a==='copy-url'){try{await navigator.clipboard.writeText(t.dataset.url);toast(t.dataset.copied||'Copied. Paste it into the URL box in OBS.');}catch{toast('Select the address and press Ctrl+C to copy it.');}return;}
  if(a==='duplicate-preview'){duplicatePreviewSlide();return;}
  if(a==='delete-preview'){if(activeTextSlide())deleteTextSlide();else{const selected=deckFor(draft).find(s=>s.id===draft.previewId);if(!selected)return;lastRemovedBible={previewId:draft.previewId,excludedSlides:[...(draft.excludedSlides||[])],songs:[...(draft.songs||[])]};lastRemovedSlide=null;removeGroups(draft,[groupKey(selected)]);remember();render();toast((selected.song?'Song':'Slide')+' deleted from this show.',{action:{label:'Undo',run:()=>$('[data-action=undo-preview]')?.click()}});}return;}
@@ -1127,11 +1179,11 @@ document.addEventListener('click',async ev=>{
  else if(a==='reset-accent'){draft.accent='';remember();render();}
  else if(a==='reset-reference-color'){draft.referenceColor='';remember();render();}
  else if(a.startsWith('use-entry-'))useEntry(Number(a.slice(10)));
- else if(a==='blank')publishChange({...clone(live),blank:!live.blank});
+ else if(a==='blank')publishChange({...live,blank:!live.blank});
  else if(a==='live-prev'||a==='live-next')moveLive(a==='live-prev'?-1:1);
  else if(a==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast('Use your browser’s full-screen shortcut instead.');}}
 });
-function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...clone(live),index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
+function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
 $('#importFile').addEventListener('change',async ev=>{
  const file=ev.target.files[0];if(!file)return;
  try{if(file.size>EXPORT_LIMIT)throw new Error('That file is too large (maximum 250 MB).');const raw=JSON.parse(await file.text());
@@ -1165,7 +1217,7 @@ document.addEventListener('keydown',ev=>{
  if(jumpToSongSection(ev.key)){ev.preventDefault();return;}
  // Space steps the screen forward, as in other presentation apps, whatever button was last clicked.
  if(ev.key===' '&&!ev.target.closest('summary')){ev.preventDefault();moveLive(1,true);return;}
- if(ev.key==='ArrowRight'||ev.key==='PageDown'){ev.preventDefault();moveLive(1,true);}else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ev.preventDefault();moveLive(-1,true);}else if(ev.key.toLowerCase()==='b'){ev.preventDefault();publishChange({...clone(live),blank:!live.blank});}
+ if(ev.key==='ArrowRight'||ev.key==='PageDown'){ev.preventDefault();moveLive(1,true);}else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ev.preventDefault();moveLive(-1,true);}else if(ev.key.toLowerCase()==='b'){ev.preventDefault();publishChange({...live,blank:!live.blank});}
 });
 
 function fontOptions(value,follow=false){return (follow?'<option value="">Follow slide font</option>':'')+Object.entries(FONTS).map(([id,f])=>'<option value="'+id+'" '+(value===id?'selected':'')+'>'+f.name+'</option>').join('');}
@@ -1400,6 +1452,7 @@ function paintTimers(){
  const condition=state==='over'?'Over time':state==='expired'?'Finished':timer.mode==='until'?'Counting to '+timer.untilTime:timer.running?'Running':timer.mode!=='stopwatch'&&timer.valueMs===timer.durationMs||timer.mode==='stopwatch'&&!timer.valueMs?'Ready':'Paused';
  const gState=$('#gTimerState');if(gState&&gState.textContent!==condition+' · '+formatted)gState.textContent=condition+' · '+formatted;
  const status=$('#timerStatus');if(status)status.textContent=condition+' · '+(!timer.visible?'Overlay hidden'+(cleanGraphics(live.graphics).timer.visible&&timer.onObs?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));
+ scheduleTimerTick(timer);
 }
 function showTimer(){
  const timer=cleanTimer(live.timer);
@@ -1448,14 +1501,25 @@ async function handleTimerAction(action){
   timer=cleanTimer({...timer,onScreen,onObs,position:$('#timerPosition').value});
  }
  else timer=changeTimer(timer,action.slice(6));
- if(!await publishChange({...clone(live),timer}))return;
+ if(!await publishChange({...live,timer}))return;
  if(action==='timer-apply'){showTimer();return;}
  const toggle=$('#timerDialog [data-action=timer-show],#timerDialog [data-action=timer-hide]');
  if(action==='timer-hide'&&cleanGraphics(live.graphics).timer.visible&&timer.onObs)toast('The overlay is hidden. The Graphics timer is still showing in OBS: Graphics > Hide timer takes it off.',{sticky:true});
  if(toggle){const shown=cleanTimer(live.timer).visible;toggle.dataset.action=shown?'timer-hide':'timer-show';toggle.textContent=shown?'Hide overlay':'Show overlay';}
  paintTimers();if($('#graphicsDialog')?.open)renderGraphicsPanel();
 }
-setInterval(paintTimers,250);
+// Schedule timer repaints on exact second boundaries only while a timer is actually running (0 wakeups when idle).
+let timerTickHandle=null;
+function scheduleTimerTick(timer){
+ clearTimeout(timerTickHandle);timerTickHandle=null;
+ if(!timer.running||document.visibilityState==='hidden')return;
+ const hasVisible=timer.visible||cleanGraphics(live.graphics).timer.visible||$('#timerDialog')?.open||$('#graphicsDialog')?.open;
+ if(!hasVisible)return;
+ const signed=timerSigned(timer,Date.now());
+ const delay=signed>0&&timer.mode!=='stopwatch'?((signed%1000)||1000)+15:(1000-(Math.abs(signed)%1000))+15;
+ timerTickHandle=setTimeout(paintTimers,Math.max(40,Math.min(1020,delay)));
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')paintTimers();});
 
 // A fault in the first drawing must not stop the page reaching the companion further down.
 try{render();}catch(err){console.error(err);}
@@ -1581,10 +1645,10 @@ async function connectLocal(){
   try{render();}catch(err){console.error(err);}
   if(!isOutput&&!installedBibles)refreshInstalledBibles();
   if(events)events.close();
-  const stream=new EventSource('/api/events'+(isOutput?'?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':''):''));
+  const stream=new EventSource('/api/events?'+(isOutput?'view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&':'')+'delta=1');
   events=stream;lastEventAt=Date.now();
   stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);});
-  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.settings&&!isOutput)syncPinnedOnce();if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
+  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
   stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
   let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
@@ -1862,7 +1926,7 @@ async function handleLowerAction(action){
  if(action==='lower-close'){$('#lowerDialog').close();return;}
  if(action==='lower-window'){const w=window.open('./?view=lower','wordlight-lower-third','popup,width=1280,height=720');if(!w)toast('Allow pop-ups for this site to open the lower third window.');return;}
  if(action==='lower-copy'){try{await navigator.clipboard.writeText(lowerThirdURL());toast('Lower third URL copied. Use it in an OBS Browser source.');}catch{toast('Copy the lower third URL shown in the dialog.');}return;}
- if(action==='lower-apply'){if(await publishChange({...clone(live),lowerThird:lowerThirdFromForm()})){liveView='lower';try{localStorage.setItem('wordlight-live-view',liveView);}catch{}renderLive();toast('Lower third settings applied. The full-screen output is unchanged.');}}
+ if(action==='lower-apply'){if(await publishChange({...live,lowerThird:lowerThirdFromForm()})){liveView='lower';try{localStorage.setItem('wordlight-live-view',liveView);}catch{}renderLive();toast('Lower third settings applied. The full-screen output is unchanged.');}}
 }
 
 // Companion connection: the web studio sends live screens to the paired local companion; the local studio
@@ -1927,7 +1991,8 @@ async function handleCompanionAction(action){
   else if(action==='companion-rotate'){const r=await fetch('/api/bridge/code',{method:'POST'});if(!r.ok)throw new Error((await r.json()).error);await refreshCompanion();toast('New code made. The web studio needs the new code.');}
  }catch(err){toast(err.message);}
 }
-if(!isOutput){setInterval(refreshCompanion,5000);setTimeout(refreshCompanion,800);}
+// In local mode, viewer counts arrive live over SSE (/api/events); only the hosted web studio polls every 5 s.
+if(!isOutput){setInterval(()=>{if(!isLocal)refreshCompanion();},5000);setTimeout(refreshCompanion,800);}
 
 // Passage picker: book grid by section, then chapter and verse grids side by side. Uses the local verse table only.
 const picker={book:'',chapter:0,selection:null,filter:''};
@@ -2182,7 +2247,7 @@ function paintSongDetail(){
 }
 async function handleSongAction(action,t,ev){
  try{
-  if(action==='song-live-jump'){const i=Number(t.dataset.liveIndex);if(live.slides[i]?.song)await publishChange({...clone(live),index:i,blank:false});return;}
+  if(action==='song-live-jump'){const i=Number(t.dataset.liveIndex);if(live.slides[i]?.song)await publishChange({...live,index:i,blank:false});return;}
   if(action==='song-more'){await searchSongLibrary(true);return;}
   if(action==='song-retry'){forgetCompanionSongs();renderSongs();return;}
   if(action==='song-peek'){
@@ -2256,7 +2321,7 @@ function jumpToSongSection(key){
  if(!matches.length&&want.number){const seen=[];for(const m of firstPages)if(!seen.some(x=>x.s.song.position===m.s.song.position))seen.push(m);if(seen[want.number-1]&&firstPages.every(({s})=>s.song.number===null))matches=[seen[want.number-1]];}
  if(!matches.length){toast('This song has no '+(want.number?'verse '+want.number:want.kind)+'.');return true;}
  const next=matches.find(m=>m.i>live.index)||matches[0];
- publishChange({...clone(live),index:next.i,blank:false}).then(ok=>{if(ok)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});
+ publishChange({...live,index:next.i,blank:false}).then(ok=>{if(ok)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});
  return true;
 }
 
@@ -2567,22 +2632,22 @@ async function handleGraphicsAction(action,t){
   if(action==='graphics-window'){if(!window.open('./?view=graphics','wordlight-graphics','popup,width=1280,height=720'))toast('Allow pop-ups for this site to open the graphics window.');return;}
   if(action==='graphics-upload-logo'||action==='graphics-upload-background'){readGraphicsForm();graphicsUpload=action.endsWith('logo')?'logo':'background';chooseFile($('#graphicsFile'));return;}
   readGraphicsForm();
-  if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...clone(live),timer:changeTimer(cleanTimer(live.timer),action.slice(15))}))renderGraphicsPanel();return;}
+  if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...live,timer:changeTimer(cleanTimer(live.timer),action.slice(15))}))renderGraphicsPanel();return;}
   if(action==='graphics-clean'){
    const g=graphicsForm(),used=new Set([g.logo.assetId,g.background.assetId,cleanGraphics(live.graphics).logo.assetId,cleanGraphics(live.graphics).background.assetId,live.style?.backgroundAssetId,...live.slides.map(s=>s.format?.image),...backgroundAssetIds(library)].filter(Boolean));
    if(graphicsAssetError)throw new Error('The image list could not be loaded, so nothing was removed.');
    let removed=0;for(const a of graphicsAssets)if(!used.has(a.id)){const r=await fetch('/api/assets/'+a.id,{method:'DELETE'});if(r.ok)removed++;}
    await loadGraphicsAssets();renderGraphicsPanel();toast(removed+' unused image'+(removed===1?'':'s')+' removed from the image library.');return;
   }
-  if(action==='graphics-apply'){if(await publishChange({...clone(live),graphics:graphicsForm()})){renderGraphicsPanel();toast('Graphics settings applied.');}return;}
+  if(action==='graphics-apply'){if(await publishChange({...live,graphics:graphicsForm()})){renderGraphicsPanel();toast('Graphics settings applied.');}return;}
   if(action==='graphics-show'||action==='graphics-hide'){
    const el=t.dataset.graphicsEl;if(!graphicsEls.includes(el))return;
    const air=cleanGraphics(live.graphics);
    // Hide changes only visibility, so unsent or invalid edits elsewhere never block it.
-   if(action==='graphics-hide'){if(await publishChange({...clone(live),graphics:{...air,[el]:{...air[el],visible:false}}}))renderGraphicsPanel();return;}
+   if(action==='graphics-hide'){if(await publishChange({...live,graphics:{...air,[el]:{...air[el],visible:false}}}))renderGraphicsPanel();return;}
    const one=cleanGraphics({...air,[el]:{...(graphicsDraft?.[el]||air[el]),visible:true}});
    if(!one[el].visible)throw new Error(el==='logo'?'Choose a logo image first.':el==='card'?'Type a title or subtitle first.':el==='background'&&one.background.kind==='image'?'Choose a background image first.':'This cannot be shown yet.');
-   if(await publishChange({...clone(live),graphics:one}))renderGraphicsPanel();
+   if(await publishChange({...live,graphics:one}))renderGraphicsPanel();
   }
  }catch(err){toast(err.message);}
 }
@@ -2641,7 +2706,7 @@ if(!isOutput)setupPalette({
  switchObsScene,
  getActions:()=>[
   {title:'Present',detail:'Open the projector or presentation window',keywords:'projector screen window',run:present},
-  {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Blank the screen (B)',keywords:'blank hide show',run:()=>publishChange({...clone(live),blank:!live.blank})},
+  {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Blank the screen (B)',keywords:'blank hide show',run:()=>publishChange({...live,blank:!live.blank})},
   {title:'Timer',detail:'Countdown or stopwatch on screen',keywords:'clock countdown',run:()=>handleTimerAction('timer')},
   ...(isLocal?[{title:'Stage display',detail:'Confidence screen for the preacher or singers',keywords:'stage monitor confidence',run:openStageDisplay},
    {title:'Listen for verses',detail:'Suggest verses as they are read aloud',keywords:'listen microphone',run:openListening},

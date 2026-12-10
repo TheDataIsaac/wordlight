@@ -68,25 +68,35 @@ function libraryFrom(saved){
  return {library,showCount:library.shows.length,activeTitle:activeShow(library).draft.title};
 }
 
+const backupMetaCache=new Map();
+const BACKUP_CACHE_MAX=100;
 export async function listBackups(dataDir){
  const dir=path.join(dataDir,'backups');
  let names=[];try{names=(await readdir(dir)).filter(name=>BACKUP_NAME.test(name));}catch{return [];}
  // Names start with the time, so sorting the names sorts by age.
  names=names.sort().reverse().slice(0,MAX_BACKUPS);
- const backups=[];
- for(const name of names){
+ const inspect=async name=>{
+  const file=path.join(dir,name);
   const entry={name,timeLabel:'',timestamp:0,bytes:0,showCount:0,activeTitle:'',readable:false};
   try{
-   const info=await stat(path.join(dir,name));
+   const info=await stat(file),cacheKey=file+'|'+info.size+'|'+info.mtimeMs;
+   const cached=backupMetaCache.get(cacheKey);
+   if(cached)return {...cached};
    entry.bytes=info.size;entry.timestamp=backupTimestamp(name,info.mtimeMs);
    if(info.size<=MAX_BACKUP_BYTES){
-    const {showCount,activeTitle}=libraryFrom(JSON.parse(await readFile(path.join(dir,name),'utf8')));
+    const {showCount,activeTitle}=libraryFrom(JSON.parse(await readFile(file,'utf8')));
     Object.assign(entry,{showCount,activeTitle,readable:true});
    }
+   entry.timeLabel=entry.timestamp?timeLabel(entry.timestamp):name;
+   backupMetaCache.set(cacheKey,{...entry});
+   while(backupMetaCache.size>BACKUP_CACHE_MAX)backupMetaCache.delete(backupMetaCache.keys().next().value);
+   return entry;
   }catch{}
   entry.timeLabel=entry.timestamp?timeLabel(entry.timestamp):name;
-  backups.push(entry);
- }
+  return entry;
+ };
+ const backups=[];
+ for(let i=0;i<names.length;i+=8)backups.push(...await Promise.all(names.slice(i,i+8).map(inspect)));
  return backups;
 }
 
