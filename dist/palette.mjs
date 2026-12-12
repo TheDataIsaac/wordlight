@@ -5,7 +5,7 @@ import {parseReference} from './reference.mjs';
 
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SONG_DELAY_MS=150;
-const LIMITS={item:8,quick:12,scene:12,action:20,song:8};
+const LIMITS={item:8,standby:12,quick:12,scene:12,action:20,song:8};
 
 let hooks=null,dialog=null,returnFocus=null;
 let results=[],active=0,songHits=[],songQuery='',songRequest=0,songTimer=0;
@@ -75,6 +75,7 @@ function refresh(typed){
  if(reference)list.push({kind:'bible',group:'Bible',title:reference,detail:'Enter shows it in the preview · Shift+Enter sends it',send:true,run:sendNow=>hooks.lookupReference(reference,sendNow)});
  const add=(kind,group,rows)=>{let n=0;for(const row of rows){if(n>=LIMITS[kind])break;list.push({kind,group,...row});n++;}};
  add('item','Items in this show',(hooks.getShowItems?.()||[]).filter(i=>matches(words,i.title,i.detail,'item')).map(i=>({title:i.title,detail:i.detail,send:!!i.send,run:sendNow=>i.jump(sendNow)})));
+ add('standby','Standby screens',(hooks.getStandbyPresets?.()||[]).filter(p=>matches(words,p.name,p.obsScene||'','standby holding section graphic')).map(p=>({title:p.name,detail:'Enter selects standby · Shift+Enter shows now'+(p.obsScene?' · OBS: '+p.obsScene:''),send:true,run:sendNow=>hooks.selectStandby(p,{hideNow:sendNow})})));
  add('quick','Quick text',(hooks.getQuickTexts?.()||[]).filter(q=>matches(words,q.label,q.heading,q.body,'quick text message announcement')).map(q=>({title:q.label,detail:'Puts it on screen · '+[q.heading,q.body].filter(Boolean).join(' · '),run:()=>hooks.sendQuickText(q)})));
  const obs=hooks.getObsStatus?.();
  if(obs?.connected)add('scene','OBS scenes',(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',run:()=>hooks.switchObsScene(n)})));

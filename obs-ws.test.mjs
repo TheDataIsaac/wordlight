@@ -228,3 +228,83 @@ test('Saved settings come back on start, the password is kept unless cleared, an
  assert.equal(link.status().hasPassword,false);
  assert.equal(JSON.parse(await readFile(path.join(dir,'obs-ws.json'),'utf8')).password,'');
 });
+
+test('Standby OBS scene overrides blank rule unless blacked out, and autoPaused holds OBS on camera',async t=>{
+ const standby={id:'sb-1',label:'Praise & Worship',assetId:'0123456789abcdef',obsScene:'Section · Praise'};
+ assert.equal(sceneForLive(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}),rules),'Section · Praise');
+ assert.equal(sceneForLive(live(null,{blank:true,standby}),rules),'Section · Praise');
+ assert.equal(sceneForLive(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}),rules),'Blank');
+ assert.equal(sceneForLive(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}),rules),'Songs');
+
+ const obs=await fakeObs({scenes:['Scripture','Songs','Words','Blank','Section · Praise','Section · Word','Camera 1']}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected);
+
+ // Hiding drops OBS straight to the active standby section scene, and switching sections while hidden updates OBS.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Section · Word');
+
+ // Pausing auto-switch keeps OBS on Camera 1 while manual switches still work.
+ assert.equal(link.setAutoPaused(true).autoPaused,true);
+ await link.switchScene('Camera 1');
+ assert.equal(obs.current,'Camera 1');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await new Promise(r=>setTimeout(r,80));
+ assert.equal(obs.current,'Camera 1','paused auto-switch never leaves the camera');
+
+ // Resuming auto-switch lets liveChanged drive OBS again.
+ assert.equal(link.setAutoPaused(false).autoPaused,false);
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+
+ // With empty slide rules, standby remembers the scene before standby and restores it on reveal (unless changed manually in OBS).
+ await link.configure({rules:{scripture:'',song:'',text:'',blank:''}});
+ await link.switchScene('Scripture');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Section · Word');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Scripture');
+
+ // If the operator moves OBS to Camera 1 manually while on standby, revealing a slide leaves Camera 1 alone.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ obs.pick('Camera 1');
+ await until(()=>link.status().currentScene==='Camera 1');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await new Promise(r=>setTimeout(r,80));
+ assert.equal(obs.current,'Camera 1','manual OBS change while hidden cancels standby restore');
+
+ // R8 + R11: failed standby-to-standby switch and failed manual switch keep the return scene intact.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Missing Scene'}}));
+ await until(()=>/Missing Scene/.test(link.status().lastError));
+ await assert.rejects(link.switchScene('Deleted Scene'),err=>err.status===502);
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+
+ // R10: rapid hide + reveal before OBS replies still ends back on Camera 1.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1'&&obs.switches().at(-1)==='Camera 1');
+
+ // R9: dropping OBS and reconnecting on another scene clears stale return state.
+ await link.switchScene('Scripture');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ obs.drop();
+ await until(()=>!link.status().connected);
+ obs.current='Camera 1';
+ await until(()=>link.status().connected&&link.status().currentScene==='Camera 1',6000);
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+});

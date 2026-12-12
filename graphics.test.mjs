@@ -112,6 +112,23 @@ test('Slide background images in any saved item or on air cannot be deleted; a p
  assert.equal((await request('POST','/api/state',{body:{live:{...liveWith(undefined),updated:Date.now()+30000}}})).status,200);
  assert.equal((await request('DELETE','/api/assets/'+id)).status,200,'no longer used anywhere');
 });
+test('Standby screens protect their images from deletion while saved in settings or active on air',async()=>{
+ const id=(await upload(png(64,36,9),'image/png','praise-standby')).body.asset.id;
+ assert.equal((await request('POST','/api/settings',{body:{standbyPresets:[{id:'sb-praise',name:'Praise & Worship',assetId:id,obsScene:'Section · Praise'}]}})).status,200);
+ assert.equal((await request('DELETE','/api/assets/'+id)).status,409,'used by a saved standby preset');
+ assert.equal((await request('POST','/api/state',{body:{live:{...liveWith(undefined),blank:true,standby:{id:'sb-praise',label:'Praise & Worship',assetId:id,obsScene:'Section · Praise'},updated:Date.now()+40000}}})).status,200);
+ assert.equal((await request('POST','/api/settings',{body:{standbyPresets:[]}})).status,200);
+ assert.equal((await request('DELETE','/api/assets/'+id)).status,409,'still active as the live standby image');
+ assert.equal((await request('POST','/api/state',{body:{live:{...liveWith(undefined),blank:true,standby:null,updated:Date.now()+50000}}})).status,200);
+ assert.equal((await request('DELETE','/api/assets/'+id)).status,200,'safe to remove once cleared from settings and live');
+
+ // 24 full-length standby presets must fit comfortably inside /api/settings body limit (R2).
+ const full24=Array.from({length:24},(_,i)=>({id:'sb-'+i,name:('Service Section '+i+' ').padEnd(55,'x'),assetId:id,obsScene:('Section · Service Loop '+i+' ').padEnd(110,'y')}));
+ const saved24=await request('POST','/api/settings',{body:{standbyPresets:full24}});
+ assert.equal(saved24.status,200,'24 full-length standby presets save without 413');
+ assert.equal(saved24.body.standbyPresets.length,24);
+ assert.equal((await request('POST','/api/settings',{body:{standbyPresets:[]}})).status,200);
+});
 test('Removing an image only takes it out of the image library: it is still served by id, and uploading it again brings it back',async()=>{
  const bytes=png(48,27,7),id=(await upload(bytes,'image/png','hidden-use')).body.asset.id;
  assert.equal((await request('DELETE','/api/assets/'+id)).status,200);

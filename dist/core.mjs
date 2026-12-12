@@ -190,7 +190,14 @@ export function deckFor(d){
  const hit=deckCache.get(d);if(hit&&hit.key===key)return hit.deck;
  const deck=makeDeck(d);deckCache.set(d,{key,deck});return deck;
 }
-// Applies a small live screen delta (next slide, hide/show, timer, lower third, graphics, lit words)
+export function cleanStandby(v){
+ const s=v&&typeof v==='object'?v:{};
+ const id=typeof s.id==='string'&&/^[A-Za-z0-9_-]{1,40}$/.test(s.id.trim())?s.id.trim():'';
+ const label=str(s.label,60),asset=assetId(s.assetId),obsScene=str(s.obsScene,120);
+ return asset||obsScene||label?{id,label,assetId:asset,obsScene}:{id:'',label:'',assetId:'',obsScene:''};
+}
+const sameStandby=(a,b)=>{const x=cleanStandby(a),y=cleanStandby(b);return x.id===y.id&&x.label===y.label&&x.assetId===y.assetId&&x.obsScene===y.obsScene;};
+// Applies a small live screen delta (next slide, hide/show, standby, timer, lower third, graphics, lit words)
 // without cloning or resending the whole slide deck. Returns a new live object sharing unchanged slides.
 export function applyLiveOp(live,op){
  if(!live||!Array.isArray(live.slides)||!op||typeof op!=='object')return null;
@@ -201,6 +208,9 @@ export function applyLiveOp(live,op){
   next.index=idx;
  }
  if(op.blank!==undefined)next.blank=!!op.blank;
+ if(op.blankBlack!==undefined)next.blankBlack=!!op.blankBlack;
+ else if(op.blank===false)next.blankBlack=false;
+ if(op.standby!==undefined)next.standby=cleanStandby(op.standby);
  if(op.timer!==undefined)next.timer=op.timer;
  if(op.lowerThird!==undefined)next.lowerThird=op.lowerThird;
  if(op.graphics!==undefined)next.graphics=op.graphics;
@@ -225,6 +235,8 @@ export function diffLiveOp(prev,next){
  const op={base:Number(prev.updated||0),updated:Number(next.updated||Date.now())};
  if(next.index!==prev.index)op.index=next.index;
  if(next.blank!==prev.blank)op.blank=!!next.blank;
+ if(!!next.blankBlack!==!!prev.blankBlack)op.blankBlack=!!next.blankBlack;
+ if(!sameStandby(prev.standby,next.standby))op.standby=cleanStandby(next.standby);
  if(next.timer!==prev.timer)op.timer=next.timer;
  if(next.lowerThird!==prev.lowerThird)op.lowerThird=next.lowerThird;
  if(next.graphics!==prev.graphics)op.graphics=next.graphics;

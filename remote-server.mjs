@@ -22,7 +22,7 @@ import path from 'node:path';
 import {readFile,writeFile,rename,mkdir,unlink,stat} from 'node:fs/promises';
 import {brotliCompressSync,gzipSync,constants as zc} from 'node:zlib';
 import {scrypt,randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {snapshot,deckFor,validLive,THEMES} from './dist/core.mjs';
+import {snapshot,deckFor,validLive,THEMES,cleanStandby} from './dist/core.mjs';
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
 import {cleanTimer,changeTimer,timerSummary,nextOccurrence} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
@@ -354,8 +354,8 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
  // What the audience is reading: hidden or not, which slide, and every slide of the deck.
  const screenNow=live=>JSON.stringify([!!live.blank,live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
- // New content keeps the timer, lower third and graphics that are on air.
- function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics};}
+ // New content keeps the timer, lower third, graphics and standby graphic that are on air.
+ function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics,standby:cleanStandby(live.standby),blankBlack:false};}
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
  function decide(body,state,ready){
   const live=state.live,now=Date.now();let next,remember=false;
@@ -372,14 +372,14 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(ready.endOfBible)return conflict('You are at the '+(body.action==='next'?'last':'first')+' verse in this translation.',live);
    const index=Math.max(0,Math.min(live.slides.length-1,live.index+(body.action==='next'?1:-1)));
    if(ready.verse){
-    next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank};
+    next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)};
     // Stepping out of a deck from the studio keeps a way back to it; stepping verse by verse does not add up.
     remember=!live.bibleVersion;
    }else next={...live,index};
   }else if(body.action==='goto'){
    if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
    if(!Number.isInteger(body.index)||!live.slides[body.index]||(body.slideId&&slideTag(live.slides[body.index])!==body.slideId))return conflict('That slide is no longer on screen.',live);
-   next={...live,index:body.index,blank:false};
+   next={...live,index:body.index,blank:false,blankBlack:false};
   }else if(body.action==='word'){
    if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
    const word=typeof body.word==='string'?body.word.trim().slice(0,200):'';
@@ -410,7 +410,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    next={...onAir(screen,live),blank:false};
   }else if(body.action==='blank'){
    if(typeof body.blank!=='boolean')return {status:400,body:{error:'Choose hide or show.'}};
-   next={...live,blank:body.blank};
+   next={...live,blank:body.blank,blankBlack:false};
   }else if(body.action==='timer'){
    if(!['start','pause','reset','show','hide'].includes(body.timer))return {status:400,body:{error:'Unknown timer action.'}};
    next={...live,timer:changeTimer(cleanTimer(live.timer),body.timer,now)};

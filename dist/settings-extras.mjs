@@ -4,7 +4,7 @@
 // Everything here talks only to the loopback companion.
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
-const MAX_QUICK_TEXTS=12;
+const MAX_QUICK_TEXTS=12,MAX_STANDBY_PRESETS=24;
 // Settings is redrawn whenever any setting changes (here or from the phone), so the answers fetched last time are
 // drawn again at once and only fetched again when older than this.
 const STALE_MS=20000;
@@ -15,6 +15,7 @@ let obsStatus=null;
 // What the operator has typed but not saved yet, kept across redraws of the dialog.
 const obsForm={url:null,password:'',rules:null,enabled:null};
 const quickForm={label:'',heading:'',body:''};
+const standbyForm={name:'',assetId:'',obsScene:''};
 let obsNote='',obsBusy=false;
 let screensData=null,screensAt=0,screensError='';
 let backupsData=null,backupsAt=0,backupsError='',confirmName='',restoring='';
@@ -38,11 +39,21 @@ export function updateObsStatus(status){
 
 export function mountSettingsExtras(h){
  hooks=h;
- paintProjector();paintQuickTexts();paintObs();paintBackups();paintDiagnostics();
+ paintProjector();paintStandby();paintQuickTexts();paintObs();paintBackups();paintDiagnostics();
  if(!fresh(screensAt))loadScreens();
  if(!obsStatus)loadObs();
  if(!fresh(backupsAt))loadBackups();
  if(!fresh(diagAt))loadDiagnostics();
+}
+export function paintStandbySection(){paintStandby();}
+export function setStandbyFormAsset(asset){
+ if(!asset?.id)return;
+ standbyForm.assetId=asset.id;
+ if(!standbyForm.name&&asset.name){
+  const pretty=asset.name.replace(/^\d+[-_\s]+/,'').replace(/[-_]+(titled|clean)$/i,'').replace(/[-_]+/g,' ').trim();
+  if(pretty)standbyForm.name=pretty.charAt(0).toUpperCase()+pretty.slice(1);
+ }
+ paintStandby();
 }
 
 // ---- Projector display ----
@@ -61,6 +72,40 @@ function paintProjector(){
  box.innerHTML='<div class="settings-row"><label for="setProjectorDisplay">Projector opens on</label><select id="setProjectorDisplay">'+options.join('')+'</select><button class="button" type="button" data-extras="screens-refresh">Refresh</button></div>'+
   (screensError?'<p class="small-note status-error">'+e(screensError)+'</p>':!screensData?'<p class="small-note">Looking for screens…</p>':'');
  $('setProjectorDisplay').addEventListener('change',ev=>hooks.changeSettings({projectorDisplay:ev.target.value}));
+}
+
+// ---- Standby / service-section holding screens ----
+function paintStandby(){
+ const box=$('standbySection');if(!box||!hooks)return;
+ const list=hooks.settings().standbyPresets||[],assets=hooks.getAssets?.()||[],active=hooks.getLiveStandby?.()||{};
+ const full=list.length>=MAX_STANDBY_PRESETS;
+ const assetName=id=>assets.find(a=>a.id===id)?.name||(id?'Saved image':'No image');
+ const assetOpts='<option value="">No image (OBS scene only)</option>'
+  +(standbyForm.assetId&&!assets.some(a=>a.id===standbyForm.assetId)?'<option value="'+e(standbyForm.assetId)+'" selected>Selected image</option>':'')
+  +assets.map(a=>'<option value="'+e(a.id)+'"'+(a.id===standbyForm.assetId?' selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
+ const isCurrent=p=>!!((p.id&&active.id===p.id)||(p.assetId&&active.assetId===p.assetId&&p.obsScene===active.obsScene));
+ box.innerHTML='<h3>Standby screens <span class="settings-optional">holding graphics</span></h3><p class="small-note">Shown on the projector when you hide the screen (B), instead of black. Optionally link an OBS scene (such as a section loop) to switch OBS automatically when Auto is on.</p>'+
+  (list.length?'<ul class="standby-list">'+list.map(p=>{
+   const on=isCurrent(p);
+   const meta=[p.assetId?assetName(p.assetId):'',p.obsScene?'OBS: '+p.obsScene:''].filter(Boolean).join(' · ');
+   const thumb=p.assetId?'<img class="standby-thumb" alt="" src="/api/assets/'+e(p.assetId)+'">':'<div class="standby-thumb standby-thumb-empty" aria-hidden="true">OBS</div>';
+   return '<li class="standby-row'+(on?' active':'')+'">'+thumb+'<div class="quick-text-words"><strong>'+e(p.name)+(on?' <span class="standby-active-tag">Selected</span>':'')+'</strong><span>'+e(meta)+'</span></div><button class="button" type="button" data-extras="sb-use" data-sb="'+e(p.id)+'">'+(on?'Show now':'Use')+'</button><button class="button" type="button" data-extras="sb-remove" data-sb="'+e(p.id)+'">Remove</button></li>';
+  }).join('')+'</ul>':'<p class="small-note">No standby screens yet. Upload section graphics (for example Praise &amp; Worship) to switch to them while searching for the next song.</p>')+
+  (full?'<p class="small-note">That is the most ('+MAX_STANDBY_PRESETS+'). Remove one to add another.</p>':
+  '<div class="standby-add"><input class="input" id="sbName" maxlength="60" placeholder="Section name (e.g. Praise & Worship)" aria-label="Section name" value="'+e(standbyForm.name)+'"><div class="standby-asset-row"><select id="sbAsset" aria-label="Standby image">'+assetOpts+'</select><button class="button" type="button" data-extras="sb-upload">Upload</button></div><input class="input" id="sbObsScene" list="obsSceneOptions" maxlength="120" placeholder="OBS scene (optional)" aria-label="OBS scene (optional)" value="'+e(standbyForm.obsScene)+'"><button class="button primary" type="button" data-extras="sb-add">Add</button></div>');
+ $('sbName')?.addEventListener('input',ev=>{standbyForm.name=ev.target.value;});
+ $('sbAsset')?.addEventListener('change',ev=>{standbyForm.assetId=ev.target.value;});
+ $('sbObsScene')?.addEventListener('input',ev=>{standbyForm.obsScene=ev.target.value;});
+ $('sbObsScene')?.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();addStandbyPreset();}});
+}
+async function addStandbyPreset(){
+ const name=standbyForm.name.trim(),assetId=standbyForm.assetId,obsScene=standbyForm.obsScene.trim(),list=hooks.settings().standbyPresets||[];
+ if(!name)return hooks.toast('Give the standby screen a section name.');
+ if(!assetId&&!obsScene)return hooks.toast('Choose or upload an image, or enter an OBS scene.');
+ if(list.length>=MAX_STANDBY_PRESETS)return hooks.toast('That is the most ('+MAX_STANDBY_PRESETS+'). Remove one to add another.');
+ const preset={id:'sb-'+Date.now().toString(36),name,assetId,obsScene};
+ const ok=await hooks.changeSettings({standbyPresets:[...list,preset]});
+ if(ok){standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';paintStandby();}
 }
 
 // ---- Quick-text presets ----
@@ -133,6 +178,11 @@ export function sceneButtons(s=obsStatus){
 }
 export async function switchObsScene(name){
  try{const r=await call('/api/obs/scene',{scene:name});if(obsStatus)updateObsStatus({...obsStatus,currentScene:r.currentScene});return true;}
+ catch(err){hooks?.toast?.(err.message);return false;}
+}
+export async function toggleObsAutoPaused(){
+ const nextPaused=!obsStatus?.autoPaused;
+ try{const s=await call('/api/obs/pause',{paused:nextPaused});updateObsStatus(s);hooks?.toast?.(s.autoPaused?'OBS auto-switching paused (camera safe). Manual scene buttons still work.':'OBS auto-switching resumed.');return true;}
  catch(err){hooks?.toast?.(err.message);return false;}
 }
 function obsChanges(){
@@ -236,11 +286,17 @@ async function copyReport(){
 // One listener for every button in these sections; the dialog is redrawn often, so buttons are never bound one by one.
 document.addEventListener('click',ev=>{
  // Scene buttons here and in the studio's live OBS bar.
+ const autoToggle=ev.target.closest?.('[data-obs-auto-toggle]');
+ if(autoToggle){toggleObsAutoPaused();return;}
  const scene=ev.target.closest?.('[data-obs-scene]');
  if(scene){switchObsScene(scene.dataset.obsScene);return;}
  const t=ev.target.closest?.('[data-extras]');if(!t||!hooks)return;
  const a=t.dataset.extras;
  if(a==='screens-refresh')loadScreens();
+ else if(a==='sb-upload')hooks.uploadStandbyImage?.();
+ else if(a==='sb-add')addStandbyPreset();
+ else if(a==='sb-use'){const preset=(hooks.settings().standbyPresets||[]).find(p=>p.id===t.dataset.sb);if(preset){const active=hooks.getLiveStandby?.()||{};const same=(preset.id&&active.id===preset.id)||(preset.assetId&&active.assetId===preset.assetId&&preset.obsScene===active.obsScene);hooks.selectStandby?.(preset,{hideNow:same});}}
+ else if(a==='sb-remove')hooks.changeSettings({standbyPresets:(hooks.settings().standbyPresets||[]).filter(p=>p.id!==t.dataset.sb)});
  else if(a==='qt-add')addQuickText();
  else if(a==='qt-send'){const preset=(hooks.settings().quickTexts||[]).find(q=>q.id===t.dataset.qt);if(preset)hooks.sendQuickText(preset);}
  else if(a==='qt-remove')hooks.changeSettings({quickTexts:(hooks.settings().quickTexts||[]).filter(q=>q.id!==t.dataset.qt)});

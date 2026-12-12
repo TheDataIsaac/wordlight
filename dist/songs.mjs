@@ -136,17 +136,31 @@ export const DEFAULT_QUICK_TEXTS=[
  {id:'parking',label:'Car alert',heading:'Parking notice',body:'Will the owner of the vehicle blocking the exit please move it.'}
 ];
 const copyQuickTexts=list=>list.map(item=>({...item}));
+export const MAX_STANDBY_PRESETS=24;
 export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2,
- projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[]};
+ projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[],standbyPresets:[]};
 // One Bible setting lives here too: a second version shown under each looked-up verse (for example Yoruba under NKJV).
 export const SECOND_VERSIONS=['kjv','web','asv','bbe','darby','oeb-us','oycb','nkjv'];
 export function cleanSettings(v){
  const s=v&&typeof v==='object'?v:{},flag=(key)=>typeof s[key]==='boolean'?s[key]:DEFAULT_SETTINGS[key],lines=Number(s.linesPerSlide);
  return {linesPerSlide:LINES_PER_SLIDE.includes(lines)?lines:0,hideRepeatMarks:flag('hideRepeatMarks'),allCaps:flag('allCaps'),songFooter:flag('songFooter'),
   resultClick:s.resultClick==='send'?'send':'preview',phoneTap:s.phoneTap==='send'?'send':'select',checkFirst:flag('checkFirst'),searchFreeShow:flag('searchFreeShow'),searchReserve:flag('searchReserve'),secondVersion:SECOND_VERSIONS.includes(s.secondVersion)?s.secondVersion:'',fadeSlides:flag('fadeSlides'),stageNextLines:[0,1,2].includes(Number(s.stageNextLines))?Number(s.stageNextLines):2,
-  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions)};
+  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions),standbyPresets:cleanStandbyPresets(s.standbyPresets)};
 }
 const trimmed=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+function cleanStandbyPresets(list){
+ const out=[],ids=new Set();
+ for(const raw of Array.isArray(list)?list:[]){
+  if(out.length>=MAX_STANDBY_PRESETS||!raw||typeof raw!=='object')continue;
+  const name=trimmed(raw.name,60),assetId=typeof raw.assetId==='string'&&/^[a-f0-9]{16}$/.test(raw.assetId)?raw.assetId:'',obsScene=trimmed(raw.obsScene,120);
+  if(!name||(!assetId&&!obsScene))continue;
+  let id=trimmed(raw.id,40).replace(/[^A-Za-z0-9_-]/g,'');
+  if(!id||ids.has(id))id='sb-'+(out.length+1);
+  while(ids.has(id))id+='x';
+  ids.add(id);out.push({id,name,assetId,obsScene});
+ }
+ return out;
+}
 // The screen the projector window opens on, by its display id. Anything unexpected means "let Wordlight choose".
 function cleanProjectorDisplay(v){
  // Too long is refused, not cut: a shortened id would name a different screen.

@@ -11,15 +11,51 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {parseSlideMarkdown,renderMarkdownHtml,stripMarkdown,markdownBlocksPlain} from './dist/markdown.mjs';
-import {THEMES,SLIDE_PRESETS,cleanTextSlide,cleanDraft,highlightPalette,makeDeck} from './dist/core.mjs';
+import {THEMES,SLIDE_PRESETS,cleanTextSlide,cleanDraft,highlightPalette,makeDeck,cleanStandby,applyLiveOp,diffLiveOp,snapshot} from './dist/core.mjs';
 import {stageMarkup,lowerThirdMarkup} from './dist/slide-render.mjs';
 import {applyMarkdownFormat} from './dist/studio-slides.mjs';
 import {songResultsMarkup,songSplitPreviewMarkup} from './dist/studio-songs.mjs';
 import {createSongStore} from './song-store.mjs';
-import {newSong,editSong} from './dist/songs.mjs';
+import {newSong,editSong,cleanSettings,MAX_STANDBY_PRESETS} from './dist/songs.mjs';
 
 const cwd=path.dirname(fileURLToPath(import.meta.url));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+
+test('Standby holding screens: state sanitization, delta ops, settings cap, and transparent/blackout isolation',()=>{
+ const asset='0123456789abcdef';
+ assert.deepEqual(cleanStandby({id:'sb-1',label:'Praise & Worship',assetId:asset,obsScene:'Section · Praise'}),{id:'sb-1',label:'Praise & Worship',assetId:asset,obsScene:'Section · Praise'});
+ assert.deepEqual(cleanStandby({id:'../bad',label:'X',assetId:'not-hex',obsScene:''}),{id:'',label:'X',assetId:'',obsScene:''});
+ const cleaned=cleanSettings({standbyPresets:[
+  {id:'p1',name:'Praise',assetId:asset,obsScene:'Section · Praise'},
+  {id:'bad',name:'Missing target',assetId:'',obsScene:''},
+  ...Array.from({length:30},(_,i)=>({id:'s'+i,name:'Section '+i,assetId:asset,obsScene:''}))
+ ]});
+ assert.equal(cleaned.standbyPresets.length,MAX_STANDBY_PRESETS,'caps presets at 24 and drops empty ones');
+
+ const base={...snapshot(cleanDraft({schema:1,passage:'Hello world',reference:'John 1:1',translation:'KJV'})),updated:100};
+ const standby={id:'p1',label:'Praise',assetId:asset,obsScene:'Section · Praise'};
+ const withSb={...base,blank:true,standby,blankBlack:false,updated:101};
+ const op=diffLiveOp(base,withSb);
+ assert.ok(op&&op.blank===true&&op.standby?.assetId===asset);
+ const applied=applyLiveOp(base,op);
+ assert.equal(applied.blank,true);assert.equal(applied.standby.assetId,asset);assert.equal(!!applied.blankBlack,false);
+ const blacked=applyLiveOp(applied,{blank:true,blankBlack:true,updated:102});
+ assert.equal(blacked.blankBlack,true);
+ const revealed=applyLiveOp(blacked,{blank:false,updated:103});
+ assert.equal(revealed.blank,false);assert.equal(revealed.blankBlack,false,'revealing a slide clears blackout');
+ assert.equal(revealed.standby.assetId,asset,'revealing keeps the chosen standby preset');
+
+ const slide=base.slides[0],style=base.style;
+ const shownStandby=stageMarkup(slide,style,{blank:true,standby,blankBlack:false});
+ assert.match(shownStandby.html,/stage-canvas blank has-standby/);
+ assert.match(shownStandby.html,/class="stage-standby"[^>]+src="\/api\/assets\/0123456789abcdef"/);
+ const shownBlack=stageMarkup(slide,style,{blank:true,standby,blankBlack:true});
+ assert.doesNotMatch(shownBlack.html,/stage-standby/);assert.doesNotMatch(shownBlack.html,/has-standby/);
+ const shownTransparent=stageMarkup(slide,style,{blank:true,standby,blankBlack:false,transparent:true});
+ assert.doesNotMatch(shownTransparent.html,/stage-standby/,'transparent OBS output stays see-through when hidden');
+ const lowerBlank=lowerThirdMarkup(slide,style,{blank:true});
+ assert.doesNotMatch(lowerBlank,/stage-standby/);
+});
 
 test('Markdown parser renders blocks, inline styles, strips cleanly and escapes XSS payloads',()=>{
  const md='# Main Title\n## Section\nA **bold** and *italic* ==key== `tag` line\n> Faith comes by hearing\n- First bullet\n- Second bullet\n1. Step one\n2. Step two\n---\n<script>alert(1)</script> <img src=x onerror=alert(2)>';
@@ -355,6 +391,51 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await until("document.querySelector('#preview .header-pill')!==null",'markdown item selected');
  await run("document.querySelector('[data-action=send]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.heading||'')==='Walking in Faith')",'markdown slide live');
+
+ // Standby holding screen flow: upload a 1x1 PNG, add a Standby preset in Settings, pick it in the toolbar,
+ // hide the screen -> standby graphic shows on Live and output, Blackout clears to pure black, Show restores slide with standby intact.
+ const tinyPng=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
+ const upRes=await fetch(site+'api/assets?name=praise-poster',{method:'POST',headers:{'Content-Type':'image/png'},body:tinyPng});
+ assert.equal(upRes.status,201);
+ const assetId=(await upRes.json()).asset.id;
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("document.querySelector('#standbySection #sbAsset option[value="+JSON.stringify(assetId)+"]')!==null",'standby asset loaded in settings');
+ await run(`{
+  const n=document.querySelector('#sbName'),a=document.querySelector('#sbAsset'),o=document.querySelector('#sbObsScene');
+  n.value='Praise & Worship';n.dispatchEvent(new Event('input',{bubbles:true}));
+  a.value=${JSON.stringify(assetId)};a.dispatchEvent(new Event('change',{bubbles:true}));
+  o.value='Section · Praise';o.dispatchEvent(new Event('input',{bubbles:true}));
+  document.querySelector('[data-extras=sb-add]').click();
+ }`);
+ await until("document.querySelector('#standbySection .standby-row')?.innerText.includes('Praise & Worship')",'saved standby row');
+ await run("document.querySelector('[data-action=settings-close]').click()");
+ await until("[...document.querySelectorAll('#standbySelect option')].some(o=>o.textContent.includes('Praise & Worship'))",'standby option in toolbar');
+ await run("{const s=document.querySelector('#standbySelect');s.value=[...s.options].find(o=>o.textContent.includes('Praise & Worship')).value;s.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.standby?.assetId==="+JSON.stringify(assetId)+")",'standby active on live');
+ await run("document.querySelector('#screenToggle').click()");
+ await until("document.querySelector('#liveStage .stage-standby')!==null",'standby image shown in live monitor');
+ assert.equal(await run("document.querySelector('#liveStage').classList.contains('screen-standby')"),true);
+ assert.equal(await run("document.querySelector('#liveStage').classList.contains('screen-hidden')"),false);
+
+ // Blackout button switches from standby graphic to solid black.
+ await run("document.querySelector('#blackoutToggle').click()");
+ await until("document.querySelector('#liveStage .stage-standby')===null&&document.querySelector('#blackoutToggle').classList.contains('active')",'blackout clears standby');
+ // Clicking Blackout again returns safely to Standby (without flashing a slide), then Show screen restores the slide.
+ await run("document.querySelector('#blackoutToggle').click()");
+ await until("document.querySelector('#liveStage .stage-standby')!==null",'second blackout click returns to standby');
+
+ // Verify lightweight output shows standby when hidden, and transparent OBS output stays clear.
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
+ await until("document.querySelector('#outputStage .stage-standby')!==null",'output renders standby image while hidden');
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1&transparent=1'});
+ await until("document.querySelector('#outputStage .stage-canvas.transparent-canvas.blank')!==null",'transparent output blank');
+ assert.equal(await run("document.querySelector('#outputStage .stage-standby')"),null,'transparent output never paints standby image');
+
+ // Navigate back to studio, show screen, and verify output renders rich Markdown slide identically with standby still saved.
+ await cdp('Page.navigate',{url:site});
+ await until("document.querySelector('[data-action=settings-open]')!==null&&document.querySelector('#screenToggle')&&!document.querySelector('#screenToggle').disabled",'studio reloaded and connected');
+ await run("document.querySelector('#screenToggle').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.blank&&!s.live.blankBlack&&s.live.standby?.assetId==="+JSON.stringify(assetId)+")",'show screen keeps standby preset');
  await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
  await until("document.querySelector('#outputStage .header-pill')!==null&&document.querySelector('#outputStage .md-mark')!==null",'output renders rich Markdown slide identically');
  assert.deepEqual(bErrors,[],'no script errors');

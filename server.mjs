@@ -13,7 +13,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp} from './dist/core.mjs';
+import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby} from './dist/core.mjs';
 import {cleanLibrary,activeShow,backgroundAssetIds} from './dist/library.mjs';
 import {createApiBible} from './apibible.mjs';
 import {createBibleLibrary} from './bibles.mjs';
@@ -40,7 +40,7 @@ const initialLibrary=cleanLibrary(null,DEFAULT);initialLibrary.shows.forEach(s=>
 let state={app:'wordlight',library:initialLibrary,draft:activeShow(initialLibrary).draft,live:{...snapshot(DEFAULT),slides:[],index:0,blank:true}};
 // A new install starts with nothing on screen (not a hidden sample verse), so the studio says "Nothing sent yet".
 let liveFromDisk=false;
-function loadSaved(saved){if(saved.library||saved.draft){state.library=cleanLibrary(saved.library,saved.draft);state.draft=activeShow(state.library).draft;}if(validLive(saved.live)){liveFromDisk=true;state.live=saved.live;try{state.live.graphics=cleanGraphics(saved.live.graphics);}catch(err){console.error('Saved graphics settings were not valid and were reset: '+err.message);state.live.graphics=cleanGraphics();}}}
+function loadSaved(saved){if(saved.library||saved.draft){state.library=cleanLibrary(saved.library,saved.draft);state.draft=activeShow(state.library).draft;}if(validLive(saved.live)){liveFromDisk=true;state.live=saved.live;try{state.live.graphics=cleanGraphics(saved.live.graphics);}catch(err){console.error('Saved graphics settings were not valid and were reset: '+err.message);state.live.graphics=cleanGraphics();}state.live.standby=cleanStandby(saved.live.standby);state.live.blankBlack=!!(saved.live.blank&&saved.live.blankBlack);}}
 // Windows can refuse a read or rename for a moment while another program (OneDrive, antivirus, an indexer) holds
 // the file. This tries again a few times over about 1.5 s before giving up.
 async function retryBusy(work){
@@ -287,6 +287,7 @@ async function handleAssetsInner(req,res,url,trusted=false){
   // Slide backgrounds: the screen on air and every item saved in the local studio. Shows kept only in a web
   // studio's browser are not known here; their exports carry the images.
   if(state.live.style?.backgroundAssetId===id||state.live.slides.some(s=>s.format?.image===id)||backgroundAssetIds(state.library).has(id)){json(res,409,{error:'This image is a slide background in a show. Choose another background first.'});return;}
+  if(state.live.standby?.assetId===id||(settings().standbyPresets||[]).some(p=>p.assetId===id)){json(res,409,{error:'This image is used as a standby screen. Choose another image first.'});return;}
   // Remove from the image library: the image leaves the lists, but its file stays and is still served by id, because a
   // show kept only in a web studio's browser may still use it. Uploading the same image again brings it back.
   await inAssetQueue(async()=>{await writeAssetIndex((await readAssetIndex()).map(a=>a.id===id?{...a,removed:true}:a));});
@@ -501,8 +502,8 @@ async function handleBridge(req,res,url){
   await inStateQueue(async()=>{
    // Never replace a newer screen (for example one sent from the local studio) with an older one.
    if(!(Number(update.live.updated)>Number(state.live.updated||0))){json(res,409,{error:'The companion already has a newer screen.',liveUpdated:state.live.updated||0},cors);return;}
-   // Graphics belong to the local studio (they refer to images stored here), so a web studio screen keeps them.
-   const previous=state;state={...state,live:{...update.live,graphics:state.live.graphics}};
+   // Graphics and standby belong to the local studio (they refer to images/scenes here), so a web studio screen keeps them.
+   const previous=state;state={...state,live:{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)}};
    try{await persistLive();}catch{state=previous;json(res,500,{error:'The companion could not save the screen.'},cors);return;}
    broadcast();json(res,200,{ok:true,liveUpdated:state.live.updated,viewers},cors);
   });return;
@@ -551,13 +552,14 @@ async function handleLocalAdmin(req,res,url){
    json(res,404,{error:'Not found'});return;
   }
   if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
-  const limits={'/api/backups/restore':1000,'/api/obs/config':4000,'/api/obs/test':4000,'/api/obs/scene':1000},limit=limits[url.pathname];
+  const limits={'/api/backups/restore':1000,'/api/obs/config':4000,'/api/obs/test':4000,'/api/obs/scene':1000,'/api/obs/pause':200},limit=limits[url.pathname];
   if(!limit){json(res,404,{error:'Not found'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   let body;try{body=await readJSON(req,limit);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
   if(url.pathname==='/api/obs/config'){json(res,200,await obsWs.configure(body&&typeof body==='object'?body:{}));return;}
   if(url.pathname==='/api/obs/test'){json(res,200,await obsWs.test(body&&typeof body==='object'?body:{}));return;}
   if(url.pathname==='/api/obs/scene'){json(res,200,await obsWs.switchScene(body?.scene));return;}
+  if(url.pathname==='/api/obs/pause'){json(res,200,obsWs.setAutoPaused(!!body?.paused));return;}
   // Restore a backup of the shows. The backup is checked first; then, in the session queue, the shows now in use are
   // copied to backups/ (so the restore can be undone), and the backup's shows are saved as the newest library.
   const restored=await readBackupForRestore(dataDir,body?.name);
@@ -801,7 +803,7 @@ async function handle(req,res){
  if(url.pathname==='/api/settings'&&req.method==='POST'){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
-  let body;try{body=await readJSON(req,2000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
+  let body;try{body=await readJSON(req,24000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
   try{json(res,200,await changeSettings(body));}catch{json(res,500,{error:'The settings could not be saved.'});}return;
  }
  if(req.method==='POST'&&url.pathname==='/api/state'){
@@ -831,13 +833,15 @@ async function handle(req,res){
     let nextLibrary=state.library,nextDraft=state.draft,nextLive=state.live,liveOpToSend=null;
     if(update.library){nextLibrary=cleanLibrary(update.library);nextDraft=activeShow(nextLibrary).draft;}
     else if(update.draft){nextDraft=cleanDraft(update.draft);nextLibrary=cleanLibrary(state.library);activeShow(nextLibrary).draft=nextDraft;}
-    if(update.live){if(!validLive(update.live))throw new Error('Invalid live slide data.');nextLive={...update.live,graphics:cleanGraphics(update.live.graphics)};}
+    if(update.live){if(!validLive(update.live))throw new Error('Invalid live slide data.');nextLive={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)};}
     else if(update.liveOp){
      const rawOp=update.liveOp;
      const cleanOp={...rawOp,base:current,updated:Math.max(Number.isFinite(Number(rawOp.updated))?Number(rawOp.updated):Date.now(),current+1)};
      if(cleanOp.timer!==undefined)cleanOp.timer=cleanTimer(cleanOp.timer);
      if(cleanOp.lowerThird!==undefined)cleanOp.lowerThird=cleanLowerThird(cleanOp.lowerThird);
      if(cleanOp.graphics!==undefined)cleanOp.graphics=cleanGraphics(cleanOp.graphics);
+     if(cleanOp.standby!==undefined)cleanOp.standby=cleanStandby(cleanOp.standby);
+     if(cleanOp.blankBlack!==undefined)cleanOp.blankBlack=!!cleanOp.blankBlack;
      const applied=applyLiveOp(state.live,cleanOp);
      if(!applied||!validLive(applied))throw new Error('Invalid live delta.');
      nextLive=applied;liveOpToSend=cleanOp;

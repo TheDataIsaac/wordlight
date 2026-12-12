@@ -87,10 +87,11 @@ function mountStage(frame,html,key=html,afterMount=null){
  ensureObserved(frame);
 }
 
-function drawStage(frame,slide,style,blank=false,words=[]){
+function drawStage(frame,slide,style,blank=false,words=[],standby=null,blankBlack=false){
  if(!frame)return;
- const {html,credit,key}=stageMarkup(slide,style,{blank,words,transparent:isTransparent,assetUrl});
+ const {html,credit,key}=stageMarkup(slide,style,{blank,words,transparent:isTransparent,assetUrl,standby,blankBlack});
  mountStage(frame,html,key,f=>{
+  f.querySelector('.stage-standby')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
   f.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;if(ev.target.nextElementSibling)ev.target.nextElementSibling.hidden=true;},{once:true});
   f.querySelector('.text-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
   f.querySelector('.split-picture')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
@@ -159,7 +160,7 @@ function renderOutput(){
  const words=live.style?.highlights||live.style?.highlightWords||[];
  if(isGraphics)mountStage(frame,graphicsMarkup(live.graphics));
  else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,live.lowerThird);
- else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words);
+ else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
  paintTimers();
 }
 
@@ -214,7 +215,9 @@ document.addEventListener('keydown',ev=>{
   if(!live.slides.length)return;ev.preventDefault();
   sendOp({index:Math.max(0,Math.min(live.slides.length-1,live.index-1))});
  }else if(ev.key.toLowerCase()==='b'){
-  ev.preventDefault();sendOp({blank:!live.blank});
+  ev.preventDefault();
+  if(ev.shiftKey)sendOp(live.blank&&live.blankBlack?{blank:!!(live.standby?.assetId||live.standby?.obsScene),blankBlack:false}:{blank:true,blankBlack:true});
+  else sendOp({blank:!live.blank,blankBlack:false});
  }
 });
 

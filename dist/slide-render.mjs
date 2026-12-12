@@ -54,7 +54,7 @@ export function textSlideMarkup(slide,colors,words,assetUrl=id=>'/api/assets/'+i
  return '<div class="'+classes+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="'+layoutStyle+'">'+inner+'</div><div class="slide-footer"><span>'+esc(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
 }
 
-export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,assetUrl=id=>'/api/assets/'+id,emptyHint=''}={}){
+export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,assetUrl=id=>'/api/assets/'+id,emptyHint='',standby=null,blankBlack=false}={}){
  const scopedWords=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
  const f=slide?.type==='text'?cleanTextSlide(slide.format):null;
  const mergedStyle=f?{...style,...(f.theme?{theme:f.theme}:{}),...(f.font?{font:f.font}:{})}:style;
@@ -70,12 +70,14 @@ export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,
  // Split image layouts render their picture inside the layout column instead of full-bleed behind the text.
  const isSplitImg=f&&(f.layout==='image-left'||f.layout==='image-right');
  const slidePicture=!blank&&f&&!isSplitImg?assetId(f.image):'',slidePictureFit=f?.imageFit==='cover'?'cover':'contain';
+ const standbyImage=blank&&!transparent&&!blankBlack?assetId(standby?.assetId):'';
  const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(mergedStyle.backgroundAssetId||'')&&!(f&&safeColor(f.background))?mergedStyle.backgroundAssetId:'';
  const dim=Math.max(0,Math.min(80,Number(mergedStyle.backgroundDim)||0));
  const scrimBack=f&&!blank&&(f.scrim==='gradient-bottom'||f.scrim==='gradient-full')
   ?'<div class="stage-scrim stage-scrim-'+f.scrim+'" style="--scrim-rgb:'+hexRgb(f.scrimColor||colors.bg)+';--scrim-alpha:'+(f.scrimOpacity/100).toFixed(2)+'"></div>'
   :'';
- const html='<div class="stage-canvas '+(blank?'blank':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'
+ const html='<div class="stage-canvas '+(blank?'blank':'')+(standbyImage?' has-standby':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'
+  +(standbyImage?'<img class="stage-standby" decoding="sync" alt="" src="'+esc(assetUrl(standbyImage))+'">':'')
   +(image?'<img class="stage-background" decoding="sync" alt="" src="'+esc(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')
   +(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" decoding="sync" alt="" src="'+esc(assetUrl(slidePicture))+'">':'')
   +scrimBack

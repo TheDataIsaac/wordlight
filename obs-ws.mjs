@@ -48,9 +48,10 @@ export function cleanObsConfig(raw){
 // Which scene the live screen belongs in. An empty string means no rule applies, so OBS is left as it is.
 export function sceneForLive(live,rules){
  const pick=kind=>str(rules?.[kind],120);
- if(!live||live.blank)return pick('blank');
+ const standbyObs=live&&!live.blankBlack?str(live.standby?.obsScene,120):'';
+ if(!live||live.blank)return standbyObs||pick('blank');
  const slide=live.slides?.[live.index];
- if(!slide)return pick('blank');
+ if(!slide)return standbyObs||pick('blank');
  if(slide.song)return pick('song');
  if(slide.type==='passage'||slide.type==='study')return pick('scripture');
  if(slide.type==='text')return pick('text');
@@ -129,9 +130,9 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
  const file=path.join(dataDir,CONFIG_FILE);
  let config=cleanObsConfig(null),loaded=null,writes=Promise.resolve();
  let session=null,connected=false,connecting=false,currentScene='',scenes=[],lastError='',switchingTo='';
- let reconnectTimer=null,attempt=0,stopped=false;
+ let reconnectTimer=null,attempt=0,stopped=false,autoPaused=false,returnScene='',standbySwitchedTo='',switchSeq=0;
 
- function status(){return {enabled:config.enabled,url:config.url,hasPassword:!!config.password,connected,connecting,currentScene,scenes:[...scenes],rules:{...config.rules},lastError};}
+ function status(){return {enabled:config.enabled,autoPaused,url:config.url,hasPassword:!!config.password,connected,connecting,currentScene,scenes:[...scenes],rules:{...config.rules},lastError};}
  function changed(){try{onStatusChange(status());}catch{}}
  // A missing or damaged file means OBS sync is off, never a crash at start.
  function load(){
@@ -153,11 +154,17 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   try{
    const data=await link.request('GetSceneList');
    if(link!==session)return;
-   scenes=sceneNames(data);currentScene=str(data.currentProgramSceneName,200);changed();
+   scenes=sceneNames(data);currentScene=str(data.currentProgramSceneName,200);
+   if(standbySwitchedTo&&currentScene!==standbySwitchedTo&&currentScene!==switchingTo){returnScene='';standbySwitchedTo='';}
+   changed();
   }catch(err){if(link===session&&connected){lastError='Could not read the OBS scene list: '+err.message;changed();}}
  }
  function onEvent(type,data){
-  if(type==='CurrentProgramSceneChanged'){currentScene=str(data.sceneName,200);changed();}
+  if(type==='CurrentProgramSceneChanged'){
+   currentScene=str(data.sceneName,200);
+   if(standbySwitchedTo&&currentScene!==standbySwitchedTo&&currentScene!==switchingTo){returnScene='';standbySwitchedTo='';}
+   changed();
+  }
   else if(type==='SceneListChanged')refreshScenes();
  }
  function scheduleReconnect(){
@@ -189,7 +196,7 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
  }
  function disconnect(){
   clearTimeout(reconnectTimer);reconnectTimer=null;
-  const link=session;session=null;connected=false;connecting=false;switchingTo='';
+  const link=session;session=null;connected=false;connecting=false;switchingTo='';returnScene='';standbySwitchedTo='';
   link?.close();
  }
 
@@ -225,25 +232,51 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   },
   // Called on every live change. It never waits and never throws, so the live screen is never held up by OBS.
   liveChanged(live){
-   if(!config.enabled||!connected||!session)return;
-   const target=sceneForLive(live,config.rules);
-   if(!target||target===currentScene||target===switchingTo)return;
+   if(!config.enabled||autoPaused||!connected||!session)return;
+   const isHidden=!live||live.blank||!live.slides?.[live.index];
+   const standbyScene=isHidden&&!live?.blankBlack?str(live?.standby?.obsScene,120):'';
+   let target=sceneForLive(live,config.rules);
+   let nextStandby=standbySwitchedTo,nextReturn=returnScene;
+   if(standbyScene&&target===standbyScene){
+    if(!standbySwitchedTo){
+     const baseScene=switchingTo||currentScene;
+     if(baseScene&&baseScene!==target)nextReturn=baseScene;
+    }
+    nextStandby=target;
+   }else if(!isHidden&&!target&&returnScene&&standbySwitchedTo&&(currentScene===standbySwitchedTo||switchingTo===standbySwitchedTo)){
+    // No explicit slide rule is set, and OBS is still on the standby scene we switched to: return to the scene before standby.
+    target=returnScene;nextReturn='';nextStandby='';
+   }else if(target){
+    nextReturn='';nextStandby='';
+   }
+   if(!target||target===(switchingTo||currentScene)){
+    standbySwitchedTo=nextStandby;returnScene=nextReturn;
+    return;
+   }
+   const prevStandby=standbySwitchedTo,prevReturn=returnScene,seq=++switchSeq;
+   standbySwitchedTo=nextStandby;returnScene=nextReturn;
    const link=session;switchingTo=target;
    link.request('SetCurrentProgramScene',{sceneName:target}).then(()=>{
-    if(link!==session)return;
+    if(link!==session||seq!==switchSeq)return;
     currentScene=target;changed();
    },err=>{
     if(link!==session)return;
+    if(seq===switchSeq){standbySwitchedTo=prevStandby;returnScene=prevReturn;}
     lastError='OBS could not switch to "'+target+'": '+err.message;changed();
-   }).finally(()=>{if(switchingTo===target)switchingTo='';});
+   }).finally(()=>{if(seq===switchSeq&&switchingTo===target)switchingTo='';});
+  },
+  setAutoPaused(paused){
+   autoPaused=!!paused;
+   changed();
+   return status();
   },
   async switchScene(sceneName){
    const name=str(sceneName,200);
    if(!name)throw fail(400,'Choose an OBS scene.');
    if(!connected||!session)throw fail(409,'OBS is not connected.');
-   const link=session;
+   const link=session,seq=++switchSeq;
    await link.request('SetCurrentProgramScene',{sceneName:name});
-   if(link===session){currentScene=name;changed();}
+   if(link===session&&seq===switchSeq){currentScene=name;returnScene='';standbySwitchedTo='';switchingTo='';changed();}
    return {ok:true,currentScene:name};
   },
   // Tries an address and password without saving them, so the operator can check before switching sync on.
