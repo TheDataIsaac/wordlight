@@ -164,8 +164,11 @@ export function liveSummary(live){
  const slides=Array.isArray(live?.slides)?live.slides:[],index=Number.isInteger(live?.index)?live.index:0,t=cleanTimer(live?.timer);
  const slide=slides[index],version=slide?.versePoint?slideVersion(live,slide):'';
  const rawTheme=slide?.format?.theme||live?.style?.theme||'';
+ const sb=cleanStandby(live?.standby);
  return {
-  updated:Number(live?.updated)||0,deck:slideTag(slides[0])+'|'+slideTag(slides.at(-1)),blank:!!live?.blank,showId:live?.showId||'',showTitle:clip(live?.showTitle,100),
+  updated:Number(live?.updated)||0,deck:slideTag(slides[0])+'|'+slideTag(slides.at(-1)),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),
+  standby:{id:sb.id,label:clip(sb.label,60),hasGraphic:!!sb.assetId,hasObs:!!sb.obsScene},
+  showId:live?.showId||'',showTitle:clip(live?.showTitle,100),
   sceneId:live?.showId?live.sceneId||MAIN_SCENE:'',sceneName:clip(live?.sceneName,80),index,count:slides.length,
   current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
   theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
@@ -353,7 +356,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   return {};
  }
  // What the audience is reading: hidden or not, which slide, and every slide of the deck.
- const screenNow=live=>JSON.stringify([!!live.blank,live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
+ const screenNow=live=>JSON.stringify([!!live.blank,!!(live.blank&&live.blankBlack),live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
  // New content keeps the timer, lower third, graphics and standby graphic that are on air.
  function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics,standby:cleanStandby(live.standby),blankBlack:false};}
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
@@ -411,6 +414,20 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   }else if(body.action==='blank'){
    if(typeof body.blank!=='boolean')return {status:400,body:{error:'Choose hide or show.'}};
    next={...live,blank:body.blank,blankBlack:false};
+  }else if(body.action==='blackout'){
+   if(typeof body.black!=='boolean')return {status:400,body:{error:'Choose blackout on or off.'}};
+   if(body.black)next={...live,blank:true,blankBlack:true};
+   else{const sb=cleanStandby(live.standby);next={...live,blank:!!(sb.assetId||sb.obsScene),blankBlack:false};}
+  }else if(body.action==='standby'){
+   if(typeof body.presetId!=='string')return {status:400,body:{error:'Choose a standby screen.'}};
+   const presetId=body.presetId.trim();
+   let standby=cleanStandby(null);
+   if(presetId){
+    const preset=(settings.get()?.standbyPresets||[]).find(p=>p.id===presetId);
+    if(!preset)return {status:404,body:{error:'That standby screen is no longer saved.'}};
+    standby=cleanStandby({id:preset.id,label:preset.name,assetId:preset.assetId,obsScene:preset.obsScene});
+   }
+   next={...live,standby,...(body.hideNow===true?{blank:true,blankBlack:false}:{})};
   }else if(body.action==='timer'){
    if(!['start','pause','reset','show','hide'].includes(body.timer))return {status:400,body:{error:'Unknown timer action.'}};
    next={...live,timer:changeTimer(cleanTimer(live.timer),body.timer,now)};
@@ -450,7 +467,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
   const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen;
-  const urgent=['next','previous','goto','blank','word','clearWords'].includes(body.action);
+  const urgent=['next','previous','goto','blank','blackout','standby','word','clearWords'].includes(body.action);
   if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.
@@ -515,6 +532,14 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(streamValid(s))s.res.write(message);else endStream(s);
   }
  }
+ function settingsChanged(){
+  if(!streams.size)return;
+  const message='event: settings\ndata: 1\n\n';
+  for(const s of streams){
+   if(s.res.writableLength>STREAM_UNREAD_BYTES){streams.delete(s);s.res.destroy();continue;}
+   if(streamValid(s))s.res.write(message);else endStream(s);
+  }
+ }
  async function handle(req,res){
   const own=bind==='127.0.0.1'?[]:ownLanAddresses(),local=String(req.socket.localAddress||'').replace(/^::ffff:/,'');
   if(!hostAllowed(req.headers.host,port,own)||!(local==='127.0.0.1'||own.includes(local))){send(res,403,{error:'Use the address shown in Wordlight.'});return;}
@@ -554,14 +579,15 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    let body;try{body=await readBody(req,8000);}catch(err){send(res,err.status,{error:err.message});return;}
    const result=await command(session,body);send(res,result.status,result.body);return;
   }
+  const phoneSettings=cur=>{const s=cur&&typeof cur==='object'?cur:{};return {...s,standbyPresets:Array.isArray(s.standbyPresets)?s.standbyPresets.map(x=>({id:x.id,name:x.name})):[]};};
   if(p==='/remote/api/settings'&&req.method==='POST'){
    const problem=mutationProblem(req);if(problem){send(res,problem[0],{error:problem[1]});return;}
    let body;try{body=await readBody(req,2000);}catch(err){send(res,err.status,{error:err.message});return;}
    const allowed=Object.fromEntries(Object.entries(body&&typeof body==='object'?body:{}).filter(([key])=>PHONE_SETTINGS.includes(key)));
-   try{send(res,200,await settings.change(allowed));}catch{send(res,500,{error:'The settings could not be saved.'});}return;
+   try{send(res,200,phoneSettings(await settings.change(allowed)));}catch{send(res,500,{error:'The settings could not be saved.'});}return;
   }
   if(req.method!=='GET'){send(res,405,{error:'Method not allowed.'});return;}
-  if(p==='/remote/api/settings'){send(res,200,settings.get());return;}
+  if(p==='/remote/api/settings'){send(res,200,phoneSettings(settings.get()));return;}
   const state=getState();
   if(p==='/remote/api/live'){send(res,200,summary(state.live));return;}
   if(p==='/remote/api/shows'){send(res,200,showList(state.library));return;}
@@ -716,7 +742,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
  return {
   async start(){await loaded;await start();},
-  handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,close,
+  handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,settingsChanged,close,
   stageScreens:()=>stageStreams.size,
   // Settles when every command already queued has finished (used when Wordlight quits).
   idle:()=>Promise.all([queue.catch(()=>{}),sessionSaves])

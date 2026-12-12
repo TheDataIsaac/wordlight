@@ -436,6 +436,41 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await until("document.querySelector('[data-action=settings-open]')!==null&&document.querySelector('#screenToggle')&&!document.querySelector('#screenToggle').disabled",'studio reloaded and connected');
  await run("document.querySelector('#screenToggle').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.blank&&!s.live.blankBlack&&s.live.standby?.assetId==="+JSON.stringify(assetId)+")",'show screen keeps standby preset');
+
+ // Phone Remote standby picker & blackout UI parity in real browser.
+ await fetch(site+'api/remote/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'standby-pass'})});
+ await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true})});
+ const remoteUrl='http://127.0.0.1:'+(port+5)+'/remote';
+ await cdp('Page.navigate',{url:remoteUrl});
+ await until("document.querySelector('#password')&&!document.querySelector('#login').hidden",'phone login for standby test');
+ await run("document.querySelector('#password').value='standby-pass';document.querySelector('#login').requestSubmit()");
+ await until("!document.querySelector('#remote').hidden&&!document.querySelector('#standbyBar').hidden",'phone remote standby bar visible');
+ await run("document.querySelector('#blank').click()");
+ await until("document.querySelector('#liveLabel').textContent==='STANDBY'&&document.querySelector('#liveStandby').textContent==='Praise & Worship'",'phone shows STANDBY badge and section label');
+ // Focused #standbyPick stays synced when settings/standby change remotely (Claude R3 + Neon N6), and OBS-only preset shows STANDBY (Claude R5 + Neon N5).
+ await run("document.querySelector('#standbyPick').focus()");
+ const curSet=await (await fetch(site+'api/settings')).json();
+ const obsOnly={id:'sb-obs-only',name:'Sermon Loop',assetId:'',obsScene:'Section · The Word'};
+ await fetch(site+'api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...curSet,standbyPresets:[...curSet.standbyPresets,obsOnly]})});
+ const curLive=(await (await fetch(site+'api/state')).json()).live;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...curLive,updated:Date.now()+10,blank:true,blankBlack:false,standby:{id:obsOnly.id,label:obsOnly.name,assetId:'',obsScene:obsOnly.obsScene}}})});
+ await until("document.querySelector('#standbyPick').value==='sb-obs-only'&&document.querySelector('#liveLabel').textContent==='STANDBY'&&document.querySelector('#liveStandby').textContent==='Sermon Loop'",'focused phone picker syncs to new OBS-only preset via settings SSE');
+ await run("document.querySelector('#blackout').click()");
+ await until("document.querySelector('#liveLabel').textContent==='BLACK'&&document.querySelector('#blackout').classList.contains('on')",'phone shows BLACK badge on blackout');
+ await run("document.querySelector('#blank').click()");
+ await until("document.querySelector('#liveLabel').textContent==='LIVE'",'phone restores LIVE slide');
+ // Unlabeled custom standby (label:'') still inserts Standby: Custom option instead of colliding with Black (Neon N9).
+ const customLive=(await (await fetch(site+'api/state')).json()).live;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...customLive,updated:Date.now()+15,blank:true,blankBlack:false,standby:{id:'',label:'',assetId,obsScene:''}}})});
+ await until("document.querySelector('#standbyPick').value==='__current'&&document.querySelector('#standbyPick').selectedOptions[0]?.textContent==='Standby: Custom'",'unlabeled custom standby builds Custom option cleanly');
+ // With no slides sent (live.count===0), Phone Remote keeps #blank disabled and shows STANDBY rather than LIVE (Neon N5).
+ const emptyLive=(await (await fetch(site+'api/state')).json()).live;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...emptyLive,updated:Date.now()+20,slides:[],index:0,blank:false,blankBlack:false}})});
+ await until("document.querySelector('#blank').disabled===true&&document.querySelector('#liveLabel').textContent==='STANDBY'",'empty live disables hide/show and shows STANDBY');
+ // Restore the rich Markdown slide for the output verification below.
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...emptyLive,updated:Date.now()+30,blank:false,blankBlack:false}})});
+ await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:false})});
+
  await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
  await until("document.querySelector('#outputStage .header-pill')!==null&&document.querySelector('#outputStage .md-mark')!==null",'output renders rich Markdown slide identically');
  assert.deepEqual(bErrors,[],'no script errors');

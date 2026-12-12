@@ -76,6 +76,7 @@ async function loadSettings(){
  if([...$('secondVersion').options].some(o=>o.value===(r.data.secondVersion||'')))$('secondVersion').value=r.data.secondVersion||'';
  $('setLines').value=String(r.data.linesPerSlide);$('setRepeat').checked=r.data.hideRepeatMarks;$('setCaps').checked=r.data.allCaps;$('setFooter').checked=r.data.songFooter;$('setTap').checked=r.data.phoneTap==='send';
  paintQuickTexts(Array.isArray(r.data.quickTexts)?r.data.quickTexts:[]);
+ paintStandby();
 }
 async function changeSettings(change){
  let r;try{r=await request('/remote/api/settings',change);}catch{r=null;}
@@ -106,17 +107,22 @@ function applyLive(summary,trust=false){
  // refusal are the companion's word, even if older: it may have restarted from the last save.
  if(live&&!trust&&summary.updated<live.updated)return;
  live=summary;clockOffset=summary.serverNow-Date.now();
- $('liveLabel').textContent=live.blank?'HIDDEN':'LIVE';$('liveLabel').classList.toggle('hidden-screen',live.blank);
- document.querySelector('.live').classList.toggle('blanked',live.blank);
+ const sb=live.standby||{},blankNow=!!(live.blank||!live.count);
+ const standbyShowing=!!(blankNow&&!live.blankBlack&&(sb.hasGraphic||sb.hasObs)),blackShowing=!!(blankNow&&live.blankBlack);
+ $('liveLabel').textContent=blackShowing?'BLACK':standbyShowing?'STANDBY':blankNow?'HIDDEN':'LIVE';
+ $('liveLabel').classList.toggle('hidden-screen',blankNow&&!standbyShowing);
+ $('liveLabel').classList.toggle('standby-screen',standbyShowing);
+ $('liveStandby').textContent=standbyShowing&&sb.label?sb.label:'';$('liveStandby').hidden=!(standbyShowing&&sb.label);
+ document.querySelector('.live').classList.toggle('blanked',blankNow);
  $('livePlace').textContent=[live.showTitle,live.sceneName].filter(Boolean).join(' · ');
  $('livePosition').textContent=live.count?(live.index+1)+' of '+live.count:'';
  $('liveTitle').textContent=live.current?.title||'Nothing on screen yet';
  paintLiveText();
  $('liveTheme').textContent=live.theme||'';$('liveTheme').hidden=!live.theme;
  $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';
- $('blank').textContent=live.blank?'Show screen':'Hide screen';$('blank').classList.toggle('restore',live.blank);
+ $('blank').textContent=live.blank&&live.count?'Show screen':'Hide screen';$('blank').classList.toggle('restore',!!(live.blank&&live.count));
  $('back').hidden=!live.backTo;$('back').textContent='‹ Back to '+live.backTo;
- updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
+ paintStandby();updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
  if(tab==='screen'){if(deckKey()!==deckShown)loadScreen(0);else markScreen();}
 }
@@ -141,8 +147,33 @@ function updateButtons(){
  const none=!live||!live.count,first=live?.index===0,last=live?.index>=live?.count-1;
  $('previous').disabled=none||(first&&!live.verseSteps);$('next').disabled=none||(last&&!live.verseSteps);
  $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
- $('blank').disabled=!live;
+ $('blank').disabled=none;
+ $('standbyPick').disabled=!live;$('blackout').disabled=!live;
  for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#stageToggle,#stageClear'))b.disabled=busy||!live;
+}
+let standbySig='';
+function paintStandby(){
+ const bar=$('standbyBar'),sel=$('standbyPick'),black=$('blackout');
+ if(!bar||!sel||!black)return;
+ const presets=Array.isArray(songSettings.standbyPresets)?songSettings.standbyPresets:[],active=live?.standby||{};
+ const hasActive=!!(active.hasGraphic||active.hasObs),isBlack=!!(live?.blank&&live?.blankBlack);
+ bar.hidden=!(presets.length||hasActive||isBlack);
+ if(bar.hidden)return;
+ const match=presets.find(p=>p.id&&p.id===active.id);
+ const hasCustom=!match&&hasActive;
+ const val=match?match.id:hasCustom?'__current':'';
+ const sig=JSON.stringify([presets.map(p=>[p.id,p.name]),hasCustom?active.label||'Custom':null]);
+ if(sig!==standbySig){
+  standbySig=sig;
+  const opts=[element('option','','Standby: Black')];opts[0].value='';
+  for(const p of presets){const o=element('option','','Standby: '+p.name);o.value=p.id;opts.push(o);}
+  if(hasCustom){const o=element('option','','Standby: '+(active.label||'Custom'));o.value='__current';opts.push(o);}
+  sel.replaceChildren(...opts);
+ }
+ if(sel.value!==val)sel.value=val;
+ black.hidden=!(hasActive||isBlack);
+ black.classList.toggle('on',isBlack);
+ black.setAttribute('aria-pressed',String(isBlack));
 }
 
 // ---- Timer: shown from the last timer state; the ticking itself needs no network ----
@@ -185,7 +216,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.tim
 // applies the command at most once and answers a retry with the first result. ----
 // Next, Previous, Hide and a tap on a slide never wait for a verse or song still loading: Hide has to work at once.
 async function command(body){
- const urgent=['next','previous','goto','blank','word','clearWords'].includes(body.action);
+ const urgent=['next','previous','goto','blank','blackout','standby','word','clearWords'].includes(body.action);
  if(busy&&!urgent)return false;
  if(!urgent){busy=true;updateButtons();}
  body.id=commandId();
@@ -210,6 +241,13 @@ async function command(body){
 $('previous').addEventListener('click',()=>live&&command({action:'previous',base:live.updated}));
 $('next').addEventListener('click',()=>live&&command({action:'next',base:live.updated}));
 $('blank').addEventListener('click',()=>live&&command({action:'blank',blank:!live.blank}));
+$('blackout').addEventListener('click',()=>live&&command({action:'blackout',black:!(live.blank&&live.blankBlack)}));
+$('standbyPick').addEventListener('change',async ev=>{
+ if(!live||ev.target.value==='__current')return;
+ const presetId=ev.target.value;
+ ev.target.blur();
+ if(!await command({action:'standby',presetId}))paintStandby();
+});
 $('back').addEventListener('click',()=>live&&command({action:'back',base:live.updated}));
 
 // ---- Send to live: everything that is picked first waits here ----
@@ -642,11 +680,12 @@ function connectEvents(){
  events?.close();
  events=new EventSource('/remote/api/events');heard=Date.now();
  let fresh=true;
- events.onopen=()=>{setConnection(true);fresh=true;heard=Date.now();};
+ events.onopen=()=>{setConnection(true);fresh=true;heard=Date.now();settingsSoon();};
  events.onmessage=ev=>{heard=Date.now();try{applyLive(JSON.parse(ev.data),fresh);fresh=false;}catch{}};
  events.addEventListener('ping',()=>{heard=Date.now();});
  // Shows or drafts saved in the studio: reload the Shows list if it is open. Switching to Shows always loads it.
  events.addEventListener('shows',()=>{heard=Date.now();if(tab==='shows')showsSoon();});
+ events.addEventListener('settings',()=>{heard=Date.now();settingsSoon();});
  events.onerror=()=>{
   setConnection(false);
   // The browser retries a dropped stream by itself. A refused stream (signed out) is checked here instead.
@@ -655,8 +694,9 @@ function connectEvents(){
 }
 // The studio can save many times in a row while someone types, so the list reloads once they pause. loadShows keeps
 // the show and item chosen here while they still exist.
-let showsTimer;
+let showsTimer,settingsTimer;
 function showsSoon(){clearTimeout(showsTimer);showsTimer=setTimeout(()=>{if(tab==='shows')loadShows();},800);}
+function settingsSoon(){clearTimeout(settingsTimer);settingsTimer=setTimeout(()=>loadSettings(),300);}
 async function checkSession(){
  try{
   const r=await request('/remote/api/live');

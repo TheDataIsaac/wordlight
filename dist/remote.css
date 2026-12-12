@@ -71,6 +71,14 @@ textarea{padding:10px 12px;resize:vertical}
 .live-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
 .badge{background:var(--live);color:var(--live-text);font-weight:700;font-size:12px;letter-spacing:.1em;padding:3px 8px;border-radius:6px}
 .badge.hidden-screen{background:var(--idle)}
+.badge.standby-screen{background:var(--pick);color:#082f49}
+:root[data-theme="light"] .badge.standby-screen{background:#0369a1;color:#fff}
+.standby-chip{font-size:12px;font-weight:600;color:var(--pick)}
+:root[data-theme="light"] .standby-chip{color:#0369a1}
+.standby-bar{display:flex;gap:8px;align-items:center;margin-top:8px}
+.standby-bar select{flex:1;min-width:0;min-height:44px;font-size:14px}
+.standby-bar button{flex:none;min-height:44px;padding:0 14px;font-size:14px}
+.standby-bar button.on{background:#111827;border-color:var(--live);color:#fff;box-shadow:none}
 .theme-chip{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:1px 7px}
 #livePosition{margin-left:auto;font-variant-numeric:tabular-nums}
 .live-text{white-space:pre-line;font-size:16px;max-height:5.6em;overflow:hidden;margin:4px 0}

@@ -30,8 +30,8 @@ function readFrames(buffer){
 }
 
 // Scenes as OBS lists them in GetSceneList: index 0 is the bottom scene in the OBS window.
-async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']}={}){
- const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes};
+async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture'],notReadyCount=0,eventDelayMs=0,skipSameSceneEvent=false}={}){
+ const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes,notReadyLeft:notReadyCount,eventDelayMs,skipSameSceneEvent};
  const server=http.createServer((req,res)=>{res.writeHead(404);res.end();});
  server.on('upgrade',(req,socket)=>{
   obs.connections++;obs.sockets.add(socket);socket.on('close',()=>obs.sockets.delete(socket));socket.on('error',()=>{});
@@ -55,12 +55,17 @@ async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']
      obs.identify=d;send({op:2,d:{negotiatedRpcVersion:1}});
     }else if(op===6){
      obs.requests.push({type:d.requestType,data:d.requestData});
-     const reply=(result,responseData,comment)=>send({op:7,d:{requestType:d.requestType,requestId:d.requestId,requestStatus:{result,code:result?100:600,...(comment?{comment}:{})},...(responseData?{responseData}:{})}});
+     const reply=(result,responseData,comment,code)=>send({op:7,d:{requestType:d.requestType,requestId:d.requestId,requestStatus:{result,code:code??(result?100:600),...(comment?{comment}:{})},...(responseData?{responseData}:{})}});
+     if(obs.notReadyLeft>0){obs.notReadyLeft--;reply(false,null,'OBS is not ready to perform the request.',207);continue;}
      if(d.requestType==='GetSceneList')reply(true,{currentProgramSceneName:obs.current,currentPreviewSceneName:null,scenes:obs.scenes.map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))});
      else if(d.requestType==='SetCurrentProgramScene'){
       if(!obs.scenes.includes(d.requestData?.sceneName)){reply(false,null,'No source was found by the name of `'+d.requestData?.sceneName+'`.');continue;}
-      obs.current=d.requestData.sceneName;reply(true);
-      send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:obs.current}}});
+      const targetScene=d.requestData.sceneName,changedScene=obs.current!==targetScene;
+      obs.current=targetScene;reply(true);
+      if(changedScene||!obs.skipSameSceneEvent){
+       const emit=()=>{if(!socket.destroyed)send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:targetScene}}});};
+       if(obs.eventDelayMs>0)setTimeout(emit,obs.eventDelayMs).unref?.();else emit();
+      }
      }else reply(false,null,'Unknown request.');
     }
    }
@@ -295,7 +300,7 @@ test('Standby OBS scene overrides blank rule unless blacked out, and autoPaused 
  link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
  await until(()=>obs.current==='Camera 1'&&obs.switches().at(-1)==='Camera 1');
 
- // R9: dropping OBS and reconnecting on another scene clears stale return state.
+ // R9 + N3: dropping OBS clears return state on reconnect if OBS moved to another scene, and uses the new scene cleanly.
  await link.switchScene('Scripture');
  link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
  await until(()=>obs.current==='Section · Praise');
@@ -307,4 +312,193 @@ test('Standby OBS scene overrides blank rule unless blacked out, and autoPaused 
  await until(()=>obs.current==='Section · Praise');
  link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
  await until(()=>obs.current==='Camera 1');
+
+ // Claude R1 / Neon N8: leaving standby for blackout or image-only standby with no blank rule restores returnScene instead of stranding on Praise.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ await until(()=>obs.current==='Camera 1');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby:{...standby,obsScene:''}}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Claude R2: with a blank rule and empty slide rules, Camera -> Praise -> Blank -> Praise -> Reveal and Camera -> Praise -> Blank -> Reveal both restore Camera 1.
+ await link.configure({rules:{scripture:'',song:'',text:'',blank:'Blank'}});
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ await until(()=>obs.current==='Blank');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+ // Direct blackout -> reveal also restores Camera 1.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ await until(()=>obs.current==='Blank');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Neon N1: rapid standby-to-standby switch preserves returnScene even if first event arrives after second request starts.
+ await link.configure({rules:{scripture:'',song:'',text:'',blank:''}});
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Section · Word');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Neon N2: a failed manual switch while an auto switch is in flight never wedges switchingTo.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await assert.rejects(link.switchScene('Nonexistent'),err=>err.status===502);
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Claude R8: a brief OBS socket drop while OBS stays on standby still restores returnScene after reconnect.
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ obs.drop();
+ await until(()=>!link.status().connected);
+ await until(()=>link.status().connected&&link.status().currentScene==='Section · Praise',6000);
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Claude R9 + R13: a manual switch followed immediately by an automatic hide does not wipe restore and returns to the manual scene.
+ const manualP=link.switchScene('Scripture');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await manualP;
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Scripture');
+ await link.switchScene('Camera 1');
+
+ // Claude R10 + Neon N13 (0 ms): Blank -> immediate Praise -> Reveal restores Camera 1, and Scripture -> immediate Praise -> Reveal restores Scripture.
+ await link.configure({rules:{scripture:'Scripture',song:'',text:'',blank:'Blank'}});
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+ link.liveChanged(live({type:'passage'}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Scripture');
+ await link.switchScene('Camera 1');
+
+ // Claude R10: settled Blank -> Praise -> Reveal restores Camera 1, and manual Praise -> Word -> Reveal returns to Praise.
+ await link.configure({rules:{scripture:'',song:'',text:'',blank:'Blank'}});
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ await until(()=>obs.current==='Blank');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby}));
+ await until(()=>obs.current==='Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+ await link.configure({rules:{scripture:'',song:'',text:'',blank:''}});
+ await link.switchScene('Section · Praise');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Section · Word');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby:{...standby,obsScene:'Section · Word'}}));
+ await until(()=>obs.current==='Section · Praise');
+});
+
+test('OBS NotReady (207) on startup retries scene sync, and delayed CurrentProgramSceneChanged events keep standby restore',async t=>{
+ // Claude R12 + Neon N12: OBS answers 207 NotReady to the first GetSceneList while loading scenes, then becomes ready.
+ const standby={id:'sb-1',label:'Praise & Worship',assetId:'0123456789abcdef',obsScene:'Section · Praise'};
+ const obs=await fakeObs({scenes:['Blank','Songs','Scripture','Section · Praise','Section · Word','Camera 1'],notReadyCount:1,eventDelayMs:20}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules:{scripture:'',song:'Songs',text:'',blank:'Blank'}});
+ await until(()=>link.status().connected&&link.status().scenes.length===6&&link.status().lastError==='',4000);
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}}));
+ await until(()=>obs.current==='Songs');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:true,standby}));
+ await until(()=>obs.current==='Blank');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,blankBlack:false,standby}));
+ await until(()=>obs.current==='Section · Praise');
+
+ // Neon N13/N15 + Claude R15 (op:7 before op:5 by 20ms): no sleep after switchScene, A->B->A standby, and non-hidden->standby all keep returnScene intact.
+ await link.configure({rules:{scripture:'Scripture',song:'',text:'',blank:''}});
+ await link.switchScene('Camera 1');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby:{...standby,obsScene:'Section · Word'}}));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await new Promise(r=>setTimeout(r,80));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Camera 1');
+
+ // Manual switch resolves on op:7, immediate hide before op:5 arrives still returns to Scripture.
+ await link.switchScene('Scripture');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await new Promise(r=>setTimeout(r,80));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Scripture');
+
+ // Non-hidden liveChanged(Scripture), 5ms later (after op:7, before op:5) hide to Praise -> reveal returns to Scripture.
+ await link.switchScene('Camera 1');
+ await new Promise(r=>setTimeout(r,40));
+ link.liveChanged(live({type:'passage'}));
+ await new Promise(r=>setTimeout(r,5));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await new Promise(r=>setTimeout(r,80));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Scripture');
+
+ // Concurrent manual switch + immediate hide (without awaiting first) also returns to Scripture.
+ await link.switchScene('Camera 1');
+ const m=link.switchScene('Scripture');
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await m;
+ await new Promise(r=>setTimeout(r,80));
+ link.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs.current==='Scripture');
+
+ // Neon N17: intermediate outbound op:5 never rolls currentScene backward while a newer settled switch is pending.
+ const obs3=await fakeObs({scenes:['Blank','Songs','Scripture','Section · Praise','Camera 1'],eventDelayMs:40}),dir3=await tempDir();
+ const link3=createObsWs({dataDir:dir3});
+ t.after(async()=>{link3.close();await obs3.close();await rm(dir3,{recursive:true,force:true});});
+ await link3.configure({enabled:true,url:obs3.url,rules:{scripture:'Scripture',song:'',text:'',blank:''}});
+ await until(()=>link3.status().connected&&link3.status().currentScene==='Camera 1');
+ link3.liveChanged(live({type:'passage'}));
+ await new Promise(r=>setTimeout(r,15));
+ link3.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:true,standby}));
+ await new Promise(r=>setTimeout(r,30)); // op:5('Scripture') has arrived, op:5('Section · Praise') still pending
+ link3.liveChanged(live({type:'text',song:{entryId:'s1'}},{blank:false,standby}));
+ await until(()=>obs3.current==='Scripture');
+ // Non-standby A -> B -> A across the intermediate op:5 gap also switches back to A cleanly.
+ await new Promise(r=>setTimeout(r,60));
+ await link3.configure({rules:{scripture:'Scripture',song:'Songs',text:'',blank:''}});
+ link3.liveChanged(live({type:'text',song:{entryId:'s1'}}));
+ await new Promise(r=>setTimeout(r,15));
+ link3.liveChanged(live({type:'passage'}));
+ await new Promise(r=>setTimeout(r,30));
+ link3.liveChanged(live({type:'text',song:{entryId:'s1'}}));
+ await until(()=>obs3.current==='Songs');
+
+ // Claude R19: a doubled request for the same scene (where OBS emits no duplicate op:5) still updates currentScene cleanly.
+ const obs4=await fakeObs({scenes:['Scripture','Camera 1'],eventDelayMs:40,skipSameSceneEvent:true}),dir4=await tempDir();
+ const link4=createObsWs({dataDir:dir4});
+ t.after(async()=>{link4.close();await obs4.close();await rm(dir4,{recursive:true,force:true});});
+ await link4.configure({enabled:true,url:obs4.url,rules:{scripture:'Scripture',song:'',text:'',blank:''}});
+ await until(()=>link4.status().connected&&link4.status().currentScene==='Camera 1');
+ setTimeout(()=>obs4.pick('Scripture'),30);
+ await new Promise(r=>setTimeout(r,10));
+ await link4.switchScene('Camera 1');
+ await new Promise(r=>setTimeout(r,10));
+ await link4.switchScene('Camera 1');
+ await until(()=>link4.status().currentScene==='Camera 1',1000);
+ link4.liveChanged(live({type:'passage'}));
+ await until(()=>obs4.current==='Scripture');
+
+ // Claude R16 + Neon N16: recovering from initial NotReady via manual switchScene clears lastError and loads scenes.
+ const obs2=await fakeObs({scenes:['Blank','Songs','Camera 1'],notReadyCount:1}),dir2=await tempDir();
+ const link2=createObsWs({dataDir:dir2});
+ t.after(async()=>{link2.close();await obs2.close();await rm(dir2,{recursive:true,force:true});});
+ await link2.configure({enabled:true,url:obs2.url,rules:{scripture:'',song:'Songs',text:'',blank:''}});
+ await until(()=>link2.status().connected&&/not ready/i.test(link2.status().lastError));
+ await link2.switchScene('Songs');
+ await until(()=>link2.status().scenes.length===3&&link2.status().lastError==='');
 });

@@ -839,3 +839,48 @@ test('Clear all lights off every lit word in one tap, and is refused on a stale 
  const screen=snapshot(cleanDraft({schema:1,passage:'Sample words here',reference:'Sample 1:1',title:'Sample'}));
  assert.deepEqual(clearWords(toggleWord(toggleWord(screen,'words'),'here')).style.highlightWords,[]);
 });
+
+test('Phone remote selects saved standby presets, toggles blackout safely, and receives settings SSE events',async()=>{
+ const cookie=await login(),studio={Origin:'http://127.0.0.1:'+port};
+ const phone=await stream(remotePort,'/remote/api/events',{Cookie:cookie});
+ assert.ok(await until(()=>phone.messages.length>=1));
+ const preset={id:'sb-praise',name:'Praise & Worship',assetId:'0123456789abcdef',obsScene:'Section · Praise'};
+ try{
+  assert.equal((await request(port,'POST','/api/settings',{body:{standbyPresets:[preset]},headers:studio})).status,200);
+  assert.ok(await until(()=>phone.named.some(e=>e.event==='settings')),'studio standby change notifies phones');
+
+  // Phones cannot overwrite standbyPresets via /remote/api/settings, and GET/POST strip assetId/obsScene (Claude R6).
+  const phoneCfg=await remote('GET','/remote/api/settings',{cookie});
+  assert.deepEqual(phoneCfg.body.standbyPresets,[{id:'sb-praise',name:'Praise & Worship'}]);
+  const postCfg=await remote('POST','/remote/api/settings',{cookie,body:{standbyPresets:[]}});
+  assert.deepEqual(postCfg.body.standbyPresets,[{id:'sb-praise',name:'Praise & Worship'}]);
+  assert.equal((await request(port,'GET','/api/settings')).body.standbyPresets.length,1);
+
+  // Non-string presetId is 400 (Neon N7); unknown preset is 404; saved preset updates live.standby.
+  assert.equal((await command(cookie,{action:'standby',presetId:123})).status,400);
+  assert.equal((await command(cookie,{action:'standby',presetId:'does-not-exist'})).status,404);
+  const picked=await command(cookie,{action:'standby',presetId:'sb-praise'});
+  assert.equal(picked.status,200);
+  assert.deepEqual(picked.body.live.standby,{id:'sb-praise',label:'Praise & Worship',hasGraphic:true,hasObs:true});
+  assert.equal((await state()).live.standby.obsScene,'Section · Praise');
+
+  // Blackout on -> blankBlack true; blackout off -> returns safely to standby (blank true, blankBlack false).
+  assert.equal((await command(cookie,{action:'blackout',black:'yes'})).status,400);
+  const blk=await command(cookie,{action:'blackout',black:true});
+  assert.equal(blk.status,200);assert.equal(blk.body.live.blank,true);assert.equal(blk.body.live.blankBlack,true);
+  const unblk=await command(cookie,{action:'blackout',black:false});
+  assert.equal(unblk.status,200);assert.equal(unblk.body.live.blank,true);assert.equal(unblk.body.live.blankBlack,false);
+
+  // Clearing standby back to black then un-blackout reveals the slide.
+  const clr=await command(cookie,{action:'standby',presetId:''});
+  assert.equal(clr.status,200);assert.equal(clr.body.live.standby.hasGraphic,false);
+  await command(cookie,{action:'blackout',black:true});
+  const rev=await command(cookie,{action:'blackout',black:false});
+  assert.equal(rev.status,200);assert.equal(rev.body.live.blank,false);assert.equal(rev.body.live.blankBlack,false);
+ }finally{
+  phone.close();
+  await request(port,'POST','/api/settings',{body:{standbyPresets:[]},headers:studio});
+  await command(cookie,{action:'standby',presetId:''});
+  await command(cookie,{action:'blank',blank:false});
+ }
+});

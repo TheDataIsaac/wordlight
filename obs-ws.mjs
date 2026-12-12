@@ -129,8 +129,21 @@ const sceneNames=data=>(Array.isArray(data?.scenes)?data.scenes:[]).slice(0,MAX_
 export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatusChange=()=>{}}){
  const file=path.join(dataDir,CONFIG_FILE);
  let config=cleanObsConfig(null),loaded=null,writes=Promise.resolve();
- let session=null,connected=false,connecting=false,currentScene='',scenes=[],lastError='',switchingTo='';
- let reconnectTimer=null,attempt=0,stopped=false,autoPaused=false,returnScene='',standbySwitchedTo='',switchSeq=0;
+ let session=null,connected=false,connecting=false,synced=false,currentScene='',scenes=[],lastError='',switchingTo='';
+ let reconnectTimer=null,syncTimer=null,attempt=0,syncAttempts=0,stopped=false,autoPaused=false,returnScene='',hiddenAutoScene='',blankReturnScene='',autoSeq=0,reqId=0;
+ const outbound=[],manualInFlight=[];
+ function clearHiddenState(){returnScene='';hiddenAutoScene='';blankReturnScene='';}
+ function pruneOutbound(){
+  const cutoff=Date.now()-2000;
+  while(outbound.length&&outbound[0].settledAt&&outbound[0].settledAt<cutoff)outbound.shift();
+ }
+ function trackOutbound(scene){
+  pruneOutbound();
+  const entry={id:++reqId,scene,settledAt:0};
+  outbound.push(entry);if(outbound.length>32)outbound.shift();
+  return entry;
+ }
+ function dropOutbound(id){const i=outbound.findIndex(e=>e.id===id);if(i!==-1)outbound.splice(i,1);}
 
  function status(){return {enabled:config.enabled,autoPaused,url:config.url,hasPassword:!!config.password,connected,connecting,currentScene,scenes:[...scenes],rules:{...config.rules},lastError};}
  function changed(){try{onStatusChange(status());}catch{}}
@@ -149,21 +162,49 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   return writes;
  }
 
- async function refreshScenes(){
+ async function refreshScenes({initial=false}={}){
   const link=session;
   try{
    const data=await link.request('GetSceneList');
    if(link!==session)return;
-   scenes=sceneNames(data);currentScene=str(data.currentProgramSceneName,200);
-   if(standbySwitchedTo&&currentScene!==standbySwitchedTo&&currentScene!==switchingTo){returnScene='';standbySwitchedTo='';}
+   clearTimeout(syncTimer);syncTimer=null;syncAttempts=0;
+   const wasSynced=synced;
+   scenes=sceneNames(data);synced=true;
+   if(!wasSynced||lastError.startsWith('Could not read the OBS scene list:'))lastError='';
+   pruneOutbound();
+   if(!switchingTo&&!outbound.length){
+    currentScene=str(data.currentProgramSceneName,200);
+    if(hiddenAutoScene&&currentScene!==hiddenAutoScene)clearHiddenState();
+    else if(blankReturnScene&&currentScene!==config.rules.blank)blankReturnScene='';
+   }
+   if(initial){connected=true;connecting=false;lastError='';attempt=0;}
    changed();
-  }catch(err){if(link===session&&connected){lastError='Could not read the OBS scene list: '+err.message;changed();}}
+  }catch(err){
+   if(link!==session)return;
+   if(initial){
+    connected=true;connecting=false;attempt=0;
+    if(!synced&&!syncTimer){
+     const delay=syncAttempts<4?500:2000;syncAttempts++;
+     syncTimer=setTimeout(()=>{syncTimer=null;if(link===session&&!synced)refreshScenes({initial:true});},delay);syncTimer.unref?.();
+    }
+   }
+   if(connected){lastError='Could not read the OBS scene list: '+err.message;changed();}
+  }
  }
  function onEvent(type,data){
   if(type==='CurrentProgramSceneChanged'){
-   currentScene=str(data.sceneName,200);
-   if(standbySwitchedTo&&currentScene!==standbySwitchedTo&&currentScene!==switchingTo){returnScene='';standbySwitchedTo='';}
-   changed();
+   const scene=str(data.sceneName,200);
+   pruneOutbound();
+   const idx=outbound.findIndex(e=>e.scene===scene);
+   if(idx!==-1){
+    outbound.splice(0,idx+1);
+    if(!outbound.some(e=>e.settledAt&&e.scene!==scene)){currentScene=scene;changed();}
+   }else{
+    currentScene=scene;
+    const expected=hiddenAutoScene||(blankReturnScene?config.rules.blank:'');
+    if(expected&&currentScene!==expected&&currentScene!==switchingTo)clearHiddenState();
+    changed();
+   }
   }
   else if(type==='SceneListChanged')refreshScenes();
  }
@@ -180,7 +221,8 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    link=openObs({url:config.url,password:config.password,WebSocketImpl,onEvent:(type,data)=>{if(link===session)onEvent(type,data);},
     onClose:({code,message,closedByUs})=>{
      if(link!==session)return;
-     session=null;connected=false;connecting=false;switchingTo='';
+     clearTimeout(syncTimer);syncTimer=null;syncAttempts=0;
+     session=null;connected=false;connecting=false;synced=false;currentScene='';switchingTo='';outbound.length=0;manualInFlight.length=0;
      if(!closedByUs)lastError=message;
      changed();
      // Trying a wrong password again cannot work; a new password from configure() starts a fresh link.
@@ -190,13 +232,13 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   session=link;
   link.ready.then(()=>{
    if(link!==session)return;
-   connected=true;connecting=false;lastError='';attempt=0;changed();
-   refreshScenes();
+   refreshScenes({initial:true});
   },()=>{});
  }
  function disconnect(){
   clearTimeout(reconnectTimer);reconnectTimer=null;
-  const link=session;session=null;connected=false;connecting=false;switchingTo='';returnScene='';standbySwitchedTo='';
+  clearTimeout(syncTimer);syncTimer=null;syncAttempts=0;
+  const link=session;session=null;connected=false;connecting=false;synced=false;switchingTo='';outbound.length=0;manualInFlight.length=0;clearHiddenState();
   link?.close();
  }
 
@@ -232,38 +274,53 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   },
   // Called on every live change. It never waits and never throws, so the live screen is never held up by OBS.
   liveChanged(live){
-   if(!config.enabled||autoPaused||!connected||!session)return;
+   if(!config.enabled||autoPaused||!connected||!synced||!session)return;
    const isHidden=!live||live.blank||!live.slides?.[live.index];
-   const standbyScene=isHidden&&!live?.blankBlack?str(live?.standby?.obsScene,120):'';
+   const standbyScene=isHidden&&!live?.blankBlack&&typeof live?.standby?.obsScene==='string'?live.standby.obsScene.trim():'';
    let target=sceneForLive(live,config.rules);
-   let nextStandby=standbySwitchedTo,nextReturn=returnScene;
-   if(standbyScene&&target===standbyScene){
-    if(!standbySwitchedTo){
-     const baseScene=switchingTo||currentScene;
-     if(baseScene&&baseScene!==target)nextReturn=baseScene;
+   let nextHidden=hiddenAutoScene,nextReturn=returnScene,nextBlankReturn=blankReturnScene;
+   const onHiddenAuto=!!(hiddenAutoScene&&(currentScene===hiddenAutoScene||switchingTo===hiddenAutoScene));
+   const lastManual=manualInFlight.at(-1)?.scene||'';
+   if(isHidden&&target&&(standbyScene||hiddenAutoScene)){
+    if(!hiddenAutoScene){
+     const baseScene=blankReturnScene||switchingTo||lastManual||currentScene;
+     if(baseScene)nextReturn=baseScene;
     }
-    nextStandby=target;
-   }else if(!isHidden&&!target&&returnScene&&standbySwitchedTo&&(currentScene===standbySwitchedTo||switchingTo===standbySwitchedTo)){
-    // No explicit slide rule is set, and OBS is still on the standby scene we switched to: return to the scene before standby.
-    target=returnScene;nextReturn='';nextStandby='';
-   }else if(target){
-    nextReturn='';nextStandby='';
+    nextBlankReturn='';
+    nextHidden=target;
+   }else if(isHidden&&target){
+    if(!nextBlankReturn){
+     const baseScene=switchingTo||lastManual||currentScene;
+     if(baseScene&&baseScene!==target)nextBlankReturn=baseScene;
+    }
+   }else if(!target&&returnScene&&onHiddenAuto){
+    // Restore the scene before standby either on reveal (when no slide rule matches) or when leaving standby for black with no blank rule.
+    target=returnScene;nextReturn='';nextHidden='';nextBlankReturn='';
+   }else if(!isHidden){
+    nextReturn='';nextHidden='';nextBlankReturn='';
    }
    if(!target||target===(switchingTo||currentScene)){
-    standbySwitchedTo=nextStandby;returnScene=nextReturn;
+    hiddenAutoScene=nextHidden;returnScene=nextReturn;blankReturnScene=nextBlankReturn;
     return;
    }
-   const prevStandby=standbySwitchedTo,prevReturn=returnScene,seq=++switchSeq;
-   standbySwitchedTo=nextStandby;returnScene=nextReturn;
-   const link=session;switchingTo=target;
+   const prevHidden=hiddenAutoScene,prevReturn=returnScene,prevBlankReturn=blankReturnScene,seq=++autoSeq;
+   hiddenAutoScene=nextHidden;returnScene=nextReturn;blankReturnScene=nextBlankReturn;
+   const link=session,entry=trackOutbound(target);switchingTo=target;
    link.request('SetCurrentProgramScene',{sceneName:target}).then(()=>{
-    if(link!==session||seq!==switchSeq)return;
+    if(link!==session)return;
+    entry.settledAt=Date.now();
+    if(seq!==autoSeq)return;
     currentScene=target;changed();
    },err=>{
     if(link!==session)return;
-    if(seq===switchSeq){standbySwitchedTo=prevStandby;returnScene=prevReturn;}
+    dropOutbound(entry.id);
+    if(seq===autoSeq){
+     hiddenAutoScene=prevHidden;returnScene=prevReturn;blankReturnScene=prevBlankReturn;
+    }
     lastError='OBS could not switch to "'+target+'": '+err.message;changed();
-   }).finally(()=>{if(seq===switchSeq&&switchingTo===target)switchingTo='';});
+   }).finally(()=>{
+    if(seq===autoSeq&&switchingTo===target)switchingTo='';
+   });
   },
   setAutoPaused(paused){
    autoPaused=!!paused;
@@ -274,10 +331,35 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    const name=str(sceneName,200);
    if(!name)throw fail(400,'Choose an OBS scene.');
    if(!connected||!session)throw fail(409,'OBS is not connected.');
-   const link=session,seq=++switchSeq;
-   await link.request('SetCurrentProgramScene',{sceneName:name});
-   if(link===session&&seq===switchSeq){currentScene=name;returnScene='';standbySwitchedTo='';switchingTo='';changed();}
-   return {ok:true,currentScene:name};
+   const link=session,seq=autoSeq,before=currentScene;
+   const entry=trackOutbound(name);
+   manualInFlight.push(entry);
+   try{
+    await link.request('SetCurrentProgramScene',{sceneName:name});
+    if(link===session){
+     entry.settledAt=Date.now();
+     if(seq===autoSeq){
+      const wasSynced=synced;
+      autoSeq++;synced=true;clearTimeout(syncTimer);syncTimer=null;syncAttempts=0;
+      if(!wasSynced||lastError.startsWith('Could not read the OBS scene list:'))lastError='';
+      currentScene=name;clearHiddenState();switchingTo='';changed();
+      if(!scenes.length)refreshScenes();
+     }
+    }
+    return {ok:true,currentScene:name};
+   }catch(err){
+    if(link===session){
+     dropOutbound(entry.id);
+     if(before&&before!==name){
+      if(returnScene===name)returnScene=before;
+      if(blankReturnScene===name)blankReturnScene=before;
+     }
+    }
+    throw err;
+   }finally{
+    const i=manualInFlight.findIndex(e=>e.id===entry.id);
+    if(i!==-1)manualInFlight.splice(i,1);
+   }
   },
   // Tries an address and password without saving them, so the operator can check before switching sync on.
   async test(override={}){

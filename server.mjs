@@ -199,8 +199,8 @@ function changeSettings(change){
   await mkdir(dataDir,{recursive:true});await writeAtomic(settingsFile,JSON.stringify(next));
   applySettings(next);
   const message='data: '+JSON.stringify({settings:next})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
-  // The stage display follows one setting (how much of the next slide it shows).
-  broadcastStage();remote.stageChanged();
+  // The stage display follows one setting (how much of the next slide it shows); phones follow standby presets & song settings.
+  broadcastStage();remote.stageChanged();remote.settingsChanged?.();
   return next;
  });
  settingsQueue=run.catch(()=>{});return run;

@@ -16,10 +16,14 @@
 </form>
 <div id="remote" hidden>
  <section class="card live" aria-labelledby="liveLabel">
-  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="livePlace" class="muted"></span><span id="liveTheme" class="theme-chip" title="Look on screen" hidden></span><span id="livePosition" class="muted"></span></div>
+  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="liveStandby" class="standby-chip" hidden></span><span id="livePlace" class="muted"></span><span id="liveTheme" class="theme-chip" title="Look on screen" hidden></span><span id="livePosition" class="muted"></span></div>
   <h2 id="liveTitle"></h2>
   <div id="liveText" class="live-text"></div>
   <p id="liveNext" class="muted small"></p>
+  <div id="standbyBar" class="standby-bar" hidden>
+   <select id="standbyPick" aria-label="Standby screen"></select>
+   <button id="blackout" type="button" aria-label="Solid black screen" hidden>Black</button>
+  </div>
   <button id="back" class="wide back" type="button" hidden></button>
  </section>
  <nav class="tabs" role="tablist" aria-label="Remote sections">

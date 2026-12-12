@@ -587,7 +587,7 @@ async function selectStandby(preset,{hideNow=false}={}){
  if(ok){
   if($('#settingsDialog')?.open)paintStandbySection();
   toast(standby.label?(hideNow?'Showing '+standby.label+' standby screen.':'Standby screen set to '+standby.label+'.'):'Standby screen set to black.');
- }
+ }else paintStandbyControl();
  return ok;
 }
 let lastStandbySelectSig='';
@@ -600,7 +600,7 @@ function paintStandbyControl(){
  const match=presets.find(p=>(p.id&&active.id===p.id)||(p.assetId&&active.assetId===p.assetId&&p.obsScene===active.obsScene));
  const hasCustom=!match&&!!(active.assetId||active.obsScene);
  const val=match?match.id:hasCustom?'__current':'';
- const sig=JSON.stringify([presets.map(p=>[p.id,p.name]),val,hasCustom?active.label:'']);
+ const sig=JSON.stringify([presets.map(p=>[p.id,p.name]),hasCustom?active.label||'Custom':null]);
  if(sig!==lastStandbySelectSig){
   lastStandbySelectSig=sig;
   sel.innerHTML='<option value="">Standby: Black</option>'
@@ -621,7 +621,8 @@ function renderLive(){
  const liveFrame=$('#liveStage');
  const standby=cleanStandby(live.standby),standbyActive=!!(standby.assetId||standby.obsScene);
  const blankNow=live.blank||!live.slides[live.index];
- const standbyShowing=!!(blankNow&&!live.blankBlack&&standby.assetId);
+ const standbyGraphic=!!(blankNow&&!live.blankBlack&&standby.assetId);
+ const standbyShowing=!!(blankNow&&!live.blankBlack&&standbyActive);
  if(liveFrame){
   const slide=live.slides[live.index],words=live.style.highlights||live.style.highlightWords||[];
   liveFrame.classList.toggle('lower-preview',liveView!=='full');
@@ -631,11 +632,11 @@ function renderLive(){
   $('#liveViewFull')?.classList.toggle('active',liveView==='full');$('#liveViewLower')?.classList.toggle('active',liveView==='lower');$('#liveViewGraphics')?.classList.toggle('active',liveView==='graphics');
   $('#liveViewFull')?.setAttribute('aria-pressed',String(liveView==='full'));$('#liveViewLower')?.setAttribute('aria-pressed',String(liveView==='lower'));$('#liveViewGraphics')?.setAttribute('aria-pressed',String(liveView==='graphics'));
   paintLiveSongBar();
-  const caption=$('#liveCaption');if(caption)caption.textContent=standbyShowing?('STANDBY'+(standby.label?' · '+standby.label:'')+(slide?' · '+(live.index+1)+' / '+live.slides.length:'')):(live.blank&&slide?(live.blankBlack?'BLACK · ':'HIDDEN · '):'')+(slide?[live.showTitle,live.sceneName,(live.index+1)+' / '+live.slides.length].filter(Boolean).join(' · '):'Nothing sent yet');
+  const caption=$('#liveCaption');if(caption)caption.textContent=standbyShowing?((standbyGraphic?'STANDBY':'OBS STANDBY')+(standby.label?' · '+standby.label:'')+(slide?' · '+(live.index+1)+' / '+live.slides.length:'')):(live.blank&&slide?(live.blankBlack?'BLACK · ':'HIDDEN · '):'')+(slide?[live.showTitle,live.sceneName,(live.index+1)+' / '+live.slides.length].filter(Boolean).join(' · '):'Nothing sent yet');
   // A hidden screen says so on the live copy, with the way back, so nobody mistakes it for a broken projector.
   liveFrame.classList.toggle('screen-hidden',!!(live.blank&&slide&&!standbyShowing));
   liveFrame.classList.toggle('screen-standby',standbyShowing&&liveView==='full');
-  if(standbyShowing&&liveView==='full')liveFrame.dataset.standbyBadge='STANDBY'+(standby.label?' · '+standby.label:'')+(slide?' · Press B to resume':'');
+  if(standbyShowing&&liveView==='full')liveFrame.dataset.standbyBadge=(standbyGraphic?'STANDBY':'OBS STANDBY')+(standby.label?' · '+standby.label:'')+(slide?' · Press B to resume':'');
   else delete liveFrame.dataset.standbyBadge;
  }
  updatePreviewCaption();
@@ -911,7 +912,7 @@ async function stepVerse(delta){
  if(!ok||!moved||!same())return;
  const slide=deckFor(draft).find(s=>s.id===draft.previewId);
  // Sent from the screen as it stood when the step began: if the phone or another tab changed it, the verse stays in preview.
- const sent=await publish({...currentSnapshot(),blank:live.blank},screenBase);if(sent)toast(sentMessage(slide?.reference||'Verse',sent));
+ const sent=await publish({...currentSnapshot(),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)},screenBase);if(sent)toast(sentMessage(slide?.reference||'Verse',sent));
 }
 // The second version chosen in Settings: the same verses, shown under each verse slide. A slow or failed second version
 // never holds up the verse: after 2 s, or on any error, the verse goes ahead alone and the operator is told why.
