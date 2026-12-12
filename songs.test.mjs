@@ -107,7 +107,7 @@ before(async()=>{
  server=spawn(process.execPath,['server.mjs'],{cwd:path.dirname(fileURLToPath(import.meta.url)),env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_DATA_DIR:path.join(dir,'data'),WORDLIGHT_FREESHOW_INDEX:path.join(dir,'shows.json'),WORDLIGHT_FREESHOW_SHOWS:shows,WORDLIGHT_FREESHOW_DATA:dir},stdio:'ignore'});
  for(let i=0;i<50;i++){try{if((await fetch('http://127.0.0.1:'+port+'/api/songs/categories')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
 });
-after(async()=>{server.kill();await new Promise(r=>setTimeout(r,200));await rm(dir,{recursive:true,force:true});});
+after(async()=>{const exited=new Promise(r=>server.once('exit',r));server.kill();await Promise.race([exited,new Promise(r=>setTimeout(r,1500))]);await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
 test('Companion song API: categories, paged search, lazy open, and safe refusals',async()=>{
  const get=async(p,headers)=>{const r=await fetch('http://127.0.0.1:'+port+p,{headers});return {status:r.status,body:await r.json()};};
  const cats=await get('/api/songs/categories');assert.equal(cats.body.library,4);assert.deepEqual(cats.body.categories.find(c=>c.name==='Hymns'),{name:'Hymns',count:3});
