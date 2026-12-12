@@ -29,7 +29,7 @@ async function clickOn(selector){
  for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:box.x,y:box.y,button:'left',clickCount:1});
 }
 const liveState=async()=>{const r=await run("fetch('/api/state').then(r=>r.json()).then(s=>({index:s.live.index,blank:s.live.blank,count:s.live.slides.length,text:s.live.slides[s.live.index]?.text||''}))");return r;};
-async function open(){await cdp('Page.navigate',{url:site});await until("document.querySelector('[data-action=settings-open]')!==null",'the studio to reach the companion');}
+async function open(){await run('window.__wlOldPage=1').catch(()=>{});await cdp('Page.navigate',{url:site});await until("!window.__wlOldPage&&document.querySelector('[data-action=settings-open]')!==null",'the studio to reach the companion');}
 // A release check (WORDLIGHT_RELEASE_CHECK=1, npm run release-check) refuses to skip: these are the only tests of the studio.
 if(!browserPath&&process.env.WORDLIGHT_RELEASE_CHECK)throw new Error('The release check needs Chrome or Edge for the studio tests. Install one or set CHROME_PATH.');
 const skip=browserPath?false:'No Chrome or Edge on this computer';
@@ -151,7 +151,7 @@ test('The phone: every item in a list, a word lit with a tap, and one tap to an 
  await open();
 });
 test('The projector page is counted, so a second click never opens a second window, and it hides the cursor and buttons',{skip},async()=>{
- await cdp('Page.navigate',{url:site+'?view=output&projector=1'});await until("document.body.classList.contains('projector')",'the projector page');
+ await cdp('Page.navigate',{url:site+'?view=output&projector=1'});await until("document.body?.classList.contains('projector')",'the projector page');
  await until("fetch('/api/bridge/code').then(r=>r.json()).then(d=>d.viewers.projector===1)",'the projector to be counted');
  const answer=await run("fetch('/api/projector/open',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json())");
  assert.equal(answer.already,true);
@@ -233,7 +233,7 @@ test('The timer can show on the TV but not in OBS, and the other way round',{ski
  await until("/TV only/.test(document.querySelector('#timerStatus')?.textContent||'')",'the status naming the TV only');
  // Waits for the page to show the verse (so it has the live screen), then for the overlay when one is expected.
  const overlayOn=async(url,expected)=>{
-  await cdp('Page.navigate',{url:site+url});await until("document.body.classList.contains('output-body')&&document.querySelector('.stage-canvas:not(.blank)')!==null",url);
+  await cdp('Page.navigate',{url:site+url});await until("document.body?.classList.contains('output-body')&&document.querySelector('.stage-canvas:not(.blank)')!==null",url);
   if(expected)await until("document.querySelector('.timer-overlay')!==null",'the overlay on '+url).catch(()=>{});else await wait(600);
   return run("document.querySelector('.timer-overlay')!==null");
  };
@@ -717,8 +717,9 @@ test('Transparent OBS full-screen output keeps the canvas and blank screen see-t
  await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,blank:true,updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");
  await until("document.querySelector('#outputStage .stage-canvas.blank')!==null",'blank transparent canvas');
  assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgba(0, 0, 0, 0)','blank transparent output stays see-through');
+ await run('window.__wlOldPage=1').catch(()=>{});
  await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
- await until("document.querySelector('#outputStage .stage-canvas')!==null",'regular opaque OBS stage');
+ await until("!window.__wlOldPage&&document.querySelector('#outputStage .stage-canvas')!==null",'regular opaque OBS stage');
  assert.equal(await run("document.querySelector('#outputStage .stage-canvas').classList.contains('transparent-canvas')"),false);
  assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgb(0, 0, 0)','regular OBS blank stays solid black');
  await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,blank:false,updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");

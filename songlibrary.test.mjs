@@ -26,7 +26,7 @@ before(async()=>{
  await start(18785,{WORDLIGHT_DATA_DIR:path.join(dir,'data'),WORDLIGHT_FREESHOW_INDEX:path.join(dir,'shows.json'),WORDLIGHT_FREESHOW_SHOWS:shows,WORDLIGHT_FREESHOW_DATA:dir});
  await start(18786,{WORDLIGHT_DATA_DIR:path.join(dir,'data-alone'),WORDLIGHT_FREESHOW_INDEX:path.join(dir,'missing.json'),WORDLIGHT_FREESHOW_SHOWS:path.join(dir,'missing'),WORDLIGHT_FREESHOW_DATA:path.join(dir,'missing')});
 });
-after(async()=>{for(const s of servers)s.kill();await new Promise(r=>setTimeout(r,200));await rm(dir,{recursive:true,force:true});});
+after(async()=>{await Promise.all(servers.map(s=>new Promise(r=>{if(s.exitCode!==null||s.signalCode!==null)return r();s.once('exit',r);s.kill();})));await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});});
 test('Saving: a new song gets a wl- id, an update needs the modified time last seen, and a stale save is refused',async()=>{
  const created=await withFs('/api/songs/library',{method:'POST',body:{song:song('Grace Alone')}});
  assert.equal(created.status,201);assert.match(created.body.id,/^wl-/);assert.equal(created.body.song.source.app,'wordlight');assert.equal(created.body.song.source.modified,created.body.modified);
