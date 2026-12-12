@@ -78,7 +78,7 @@ let graphicsAssets=[],graphicsUpload='logo',graphicsDraft=null,previewBackground
 // Previous/Next verse clicks waiting to be applied, and whether a step is running.
 let verseSteps=0,verseStepping=false,verseIntent=0;
 let savedSongView='cards';try{const v=localStorage.getItem('wordlight-song-view');if(['cards','compact','split'].includes(v))savedSongView=v;}catch{}
-const songState={source:'all',native:0,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false};
+const songState={source:'all',native:0,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,abort:null,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false};
 const songPreviewCache=new Map();
 function cacheSong(id,song){songPreviewCache.delete(id);songPreviewCache.set(id,song);if(songPreviewCache.size>40)songPreviewCache.delete(songPreviewCache.keys().next().value);}
 // Non-destructive scratch preview when browsing songs from a Scripture or Presentation item (creates zero stray items).
@@ -2256,7 +2256,7 @@ function handlePickerAction(action,t,ev){
 
 // Songs: search the song library by any lyric line and FreeShow by title, through the local companion, and copy a song into the show.
 let removedSong=null;
-async function songApi(path){const r=await localFetch(path,{cache:'no-store',signal:AbortSignal.timeout(8000)});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'The song library could not be read.');return data;}
+async function songApi(path,signal){const combined=signal?AbortSignal.any([AbortSignal.timeout(8000),signal]):AbortSignal.timeout(8000);const r=await localFetch(path,{cache:'no-store',signal:combined});const data=await r.json().catch(err=>{if(signal?.aborted)throw err;return {};});if(!r.ok)throw new Error(data.error||'The song library could not be read.');return data;}
 function songCreditLine(song){return [song.meta.author||song.meta.artist,song.meta.copyright,song.meta.ccli?'CCLI '+song.meta.ccli:''].filter(Boolean).join(' · ');}
 function songsInShow(){
  const entries=draft.songs||[];
@@ -2273,16 +2273,21 @@ function renderSongs(){
  if(!companionReady()){panel.innerHTML='<h3 class="section-title">Songs</h3><p class="hint">Connect OBS to search the song library on this computer. Songs already in this item still play here.</p>'+button('Connect OBS','help','screen')+'<div id="songsInItem">'+songsInShow()+'</div>';bindSongEntries();return;}
  if($('#songQuery')&&$('#songResults')){
   const vb=$('#songViewBar');if(vb)vb.innerHTML=songViewControlsMarkup(songState.view);
+  const clr=$('#songClear');if(clr)clr.hidden=!songState.query;
   paintSongResults();paintSongSplit();paintSongDetail();paintSongsInShow();
   return;
  }
  panel.innerHTML='<div class="panel-head"><h3 class="section-title">Songs</h3><div id="songViewBar">'+songViewControlsMarkup(songState.view)+'</div></div>'+
-  '<div class="lookup-row">'+input('songQuery',songState.query,'placeholder="Search title or any lyric line…" maxlength="100" autocomplete="off" aria-label="Search songs by any line"')+'</div>'+
+  '<div class="lookup-row song-search-wrap">'+input('songQuery',songState.query,'placeholder="Search title, lyrics, or type what you hear…" maxlength="100" autocomplete="off" aria-label="Search songs by title, lyrics or what you hear"')+'<button type="button" id="songClear" class="song-clear" aria-label="Clear search" title="Clear search (Esc)"'+(songState.query?'':' hidden')+'>×</button></div>'+
   '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow']].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
-  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Click a song or section to preview in place. Double-click or Shift+Enter sends straight to screen. Ctrl+Enter or + Item adds as a separate item.')+'</div>'+
+  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div>'+
   '<div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
- $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),120);});
+ const syncSongClear=()=>{const btn=$('#songClear');if(btn)btn.hidden=!songState.query;};
+ const clearSongQuery=()=>{songState.query='';songState.highlight=0;clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
+ $('#songClear').addEventListener('click',clearSongQuery);
+ $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),85);});
  $('#songQuery').addEventListener('keydown',ev=>{
+  if(ev.key==='Escape'&&songState.query){ev.preventDefault();ev.stopPropagation();clearSongQuery();return;}
   if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
    if(!songState.items.length)return;
    ev.preventDefault();
@@ -2308,12 +2313,15 @@ function bindSongEntries(){
 }
 async function searchSongLibrary(append){
  const request=++songState.request,offset=append?songState.items.length:0;
+ if(songState.abort)songState.abort.abort();
+ const ctrl=new AbortController();songState.abort=ctrl;
  try{
-  const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source='+songState.source+'&category='+encodeURIComponent(songState.category)+'&offset='+offset+'&limit=50');songState.native=d.native;if('freeshow' in d){songState.freeshow=d.freeshow;songState.freeshowError=d.freeshowError;}
-  if(request!==songState.request)return;
+  const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source='+songState.source+'&category='+encodeURIComponent(songState.category)+'&offset='+offset+'&limit=50',ctrl.signal);
+  if(request!==songState.request)return false;
+  songState.native=d.native;if('freeshow' in d){songState.freeshow=d.freeshow;songState.freeshowError=d.freeshowError;}
   songState.items=append?[...songState.items,...d.items]:d.items;songState.total=d.total;songState.library=d.library;songState.error='';
   if(!append)songState.highlight=0;
- }catch(err){if(request===songState.request){songState.error=err.message;songState.items=[];}}
+ }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.items=[];}}
  paintSongResults();paintSongSplit();
  return request===songState.request;
 }
@@ -2338,7 +2346,7 @@ function paintSongSplit(){
  const el=$('#songSplit');if(!el)return;
  if(songState.view!=='split'){el.innerHTML='';return;}
  const activeSong=songScratch?{...songScratch.song,arrangementId:songScratch.arrangementId}:songState.selected;
- el.innerHTML=songSplitPreviewMarkup({song:activeSong,hit:songState.hit,loading:songState.splitLoading,creditLine:activeSong?songCreditLine(activeSong):''});
+ el.innerHTML=songSplitPreviewMarkup({song:activeSong,hit:songState.hit,loading:songState.splitLoading,creditLine:activeSong?songCreditLine(activeSong):'',query:songState.query});
 }
 function songHit(t){return songState.items[Number(t.dataset.songIndex)];}
 function markSongUsed(id){if(/^wl-/.test(id))localFetch('/api/songs/library/used',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});}

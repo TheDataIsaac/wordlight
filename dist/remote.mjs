@@ -4,6 +4,7 @@
 // the controls at the bottom do. Everywhere else one tap previews (picks) and a double tap sends at once: verses, song
 // parts and song results, show items and slides, and saved texts.
 import {timerSigned,timerState,formatTimer} from './remote/timer.mjs';
+import {highlightRanges} from './remote/phonetic.mjs';
 const $=id=>document.getElementById(id);
 let live=null,clockOffset=0,events=null,busy=false,shows=[],picked=null,messageTimer,retryTimer,books=[],versions=[],versionsLoaded=false,tab='bible',deckShown='';
 const browse={showId:'',sceneId:'',offset:0,total:0};
@@ -360,29 +361,47 @@ $('pickToggle').addEventListener('click',()=>{const open=$('picker').hidden;$('p
 
 // ---- Songs ----
 let songRequest=0,songTimer;
+function appendHighlighted(parent,text,query){
+ const raw=String(text||'');
+ if(!query||!raw){parent.append(raw);return;}
+ const ranges=highlightRanges(raw,query);
+ if(!ranges.length){parent.append(raw);return;}
+ let pos=0;
+ for(const [start,end] of ranges){
+  if(start>pos)parent.append(raw.slice(pos,start));
+  parent.append(element('mark','match-hl',raw.slice(start,end)));
+  pos=end;
+ }
+ if(pos<raw.length)parent.append(raw.slice(pos));
+}
 async function searchSongs(){
  clearTimeout(songOpenTimer);const mine=++songRequest;
- let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent($('songSearch').value.trim()));}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
+ const q=$('songSearch').value.trim();
+ let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent(q));}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
  if(mine!==songRequest)return;
  if(r.status!==200){say(r.data.error||'The song library could not be read.');return;}
  $('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
- const rows=r.data.songs.map(s=>{const li=element('li');li.append(songCard(s));return li;});
+ const rows=r.data.songs.map(s=>{const li=element('li');li.append(songCard(s,q));return li;});
  $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted','No songs found.')]));
 }
 // A song result: its title (and Check first for songs still to be checked), the singer, then the lyric line that
 // matched, or the opening line and chorus when browsing, and the order of its sections.
 let songOpenTimer;
-function songCard(s){
+function songCard(s,query=''){
  const b=element('button','song-card');b.type='button';b.setAttribute('aria-pressed','false');
- const title=element('span','title',s.name);if(s.status==='reserve')title.append(element('span','check-first','Check first'));
+ const title=element('span','title');
+ appendHighlighted(title,s.name,query);
+ if(s.status==='reserve')title.append(element('span','check-first','Check first'));
+ if(s.match==='heard')title.append(element('span','match-kind','Sounds like'));
+ else if(s.match==='close')title.append(element('span','match-kind close','Close match'));
  b.append(title);
  if(s.category)b.append(element('span','meta',s.category));
  if(s.line){
-  const lyric=element('span','lyric');if(s.section)lyric.append(element('span','section',s.section+': '));lyric.append(s.line);b.append(lyric);
-  if(s.nextLine)b.append(element('span','lyric-next',s.nextLine));
+  const lyric=element('span','lyric');if(s.section)lyric.append(element('span','section',s.section+': '));appendHighlighted(lyric,s.line,query);b.append(lyric);
+  if(s.nextLine){const nx=element('span','lyric-next');appendHighlighted(nx,s.nextLine,query);b.append(nx);}
  }else if(s.preview?.first){
-  b.append(element('span','lyric',s.preview.first));
-  if(s.preview.chorus)b.append(element('span','lyric-next','Chorus: '+s.preview.chorus));
+  const p1=element('span','lyric');appendHighlighted(p1,s.preview.first,query);b.append(p1);
+  if(s.preview.chorus){const ch=element('span','lyric-next','Chorus: ');appendHighlighted(ch,s.preview.chorus,query);b.append(ch);}
  }
  const order=Array.isArray(s.preview?.order)?s.preview.order:[];
  if(order.length){const pills=element('span','song-pills');pills.append(...order.map(name=>element('span','',name)));b.append(pills);}
@@ -436,7 +455,7 @@ function paintRecentSongs(){
  const list=$('songSearch').value.trim()?[]:recentSongs();
  $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>{clearTimeout(songOpenTimer);openSong(s);})));
 }
-$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,150);});
+$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,100);});
 $('songBack').addEventListener('click',()=>{clearPicked();clearTimeout(songOpenTimer);$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();});
 
 // ---- Slides on screen: a tap goes straight to that slide ----

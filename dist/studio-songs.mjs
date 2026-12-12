@@ -1,11 +1,34 @@
 // Studio Songs tab view helpers: Cards (with lyric previews + chorus + clickable section pills),
 // Compact list, and Split preview (live full-lyrics inspector with click-to-preview & double-click-to-send).
 import {songSlides} from './songs.mjs';
+import {highlightRanges} from './phonetic.mjs';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
+// XSS-safe highlight helper: every slice (matched or unmatched) is escaped before being wrapped in <mark>.
+export function highlightText(text,query){
+ const raw=String(text??'');
+ if(!query||!raw)return esc(raw);
+ const ranges=highlightRanges(raw,query);
+ if(!ranges.length)return esc(raw);
+ let out='',pos=0;
+ for(const [start,end] of ranges){
+  if(start>pos)out+=esc(raw.slice(pos,start));
+  out+='<mark class="match-hl">'+esc(raw.slice(start,end))+'</mark>';
+  pos=end;
+ }
+ if(pos<raw.length)out+=esc(raw.slice(pos));
+ return out;
+}
+
 export function songBadge(s){
  return s.source!=='wordlight'?'':s.status==='reserve'?'<b class="song-badge warn">Check first</b> ':s.status==='draft'?'<b class="song-badge warn">Draft</b> ':'<b class="song-badge">Library</b> ';
+}
+
+export function matchBadge(s){
+ if(s.match==='heard')return '<span class="match-kind" title="Matched by sound or close spelling">Sounds like</span> ';
+ if(s.match==='close')return '<span class="match-kind close" title="Approximate lyric match — check words before sending">Close match</span> ';
+ return '';
 }
 
 export function songViewControlsMarkup(view){
@@ -23,18 +46,20 @@ function sectionPills(s,index){
  ).join('')+'</div>';
 }
 
-function cardSnippet(s){
+function cardSnippet(s,query){
  if(s.line){
+  const kind=matchBadge(s);
   const sec=s.section?'<span class="match-sec">'+esc(s.section)+':</span> ':'';
-  const next=s.nextLine?'<span class="match-next">'+esc(s.nextLine)+'</span>':'';
-  return '<div class="song-card-snippet matched">'+sec+'<span class="match-line">'+esc(s.line)+'</span>'+next+'</div>';
+  const next=s.nextLine?'<span class="match-next">'+highlightText(s.nextLine,query)+'</span>':'';
+  return '<div class="song-card-snippet matched"><span class="match-row">'+kind+sec+'<span class="match-line">'+highlightText(s.line,query)+'</span></span>'+next+'</div>';
  }
  const p=s.preview;
  if(!p)return '';
  const lines=[];
- if(p.first)lines.push('<span class="snippet-line">'+esc(p.first)+'</span>');
- if(p.second)lines.push('<span class="snippet-line">'+esc(p.second)+'</span>');
- if(p.chorus)lines.push('<span class="snippet-chorus"><b>Chorus:</b> '+esc(p.chorus)+'</span>');
+ if(s.match)lines.push('<span class="match-row">'+matchBadge(s)+'</span>');
+ if(p.first)lines.push('<span class="snippet-line">'+highlightText(p.first,query)+'</span>');
+ if(p.second)lines.push('<span class="snippet-line">'+highlightText(p.second,query)+'</span>');
+ if(p.chorus)lines.push('<span class="snippet-chorus"><b>Chorus:</b> '+highlightText(p.chorus,query)+'</span>');
  return lines.length?'<div class="song-card-snippet">'+lines.join('')+'</div>':'';
 }
 
@@ -46,23 +71,24 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
  if(!state.items.length&&state.query.trim()&&state.freeshow!==undefined){
   return '<p class="small-note">Not in the library.</p>'+button('Put these words on screen','song-capture-query','arrow','primary');
  }
+ const q=state.query||'';
  const rows=state.items.map((s,i)=>{
   const active=selectedId===s.id||(highlightIndex===i&&view==='split');
   if(view==='cards'){
    return '<div class="song-hit song-card'+(active?' active':'')+'">'+
     '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-     '<div class="song-card-top"><span class="song-card-title">'+esc(s.name)+'</span><small class="song-card-meta">'+songBadge(s)+esc(s.artist||s.category)+'</small></div>'+
-     cardSnippet(s)+
+     '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songBadge(s)+esc(s.artist||s.category)+'</small></div>'+
+     cardSnippet(s,q)+
     '</button>'+
     '<div class="song-card-foot">'+sectionPills(s,i)+
      '<div class="song-card-actions"><button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button><button type="button" class="button sm primary" data-action="song-send" data-song-index="'+i+'" title="Send directly to screen">Send</button></div>'+
     '</div>'+
    '</div>';
   }
-  const snippet=s.line?(s.section?s.section+': ':'')+s.line:(s.preview?.first||'');
+  const snippetHtml=s.line?(matchBadge(s)+(s.section?esc(s.section)+': ':'')+highlightText(s.line,q)):(s.preview?.first?(matchBadge(s)+highlightText(s.preview.first,q)):'');
   return '<div class="song-hit song-compact'+(active?' active':'')+'">'+
    '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-    '<span>'+esc(s.name)+'</span><small>'+songBadge(s)+esc(s.artist||s.category)+'</small>'+(snippet?'<em>'+esc(snippet)+'</em>':'')+
+    '<span>'+highlightText(s.name,q)+'</span><small>'+songBadge(s)+esc(s.artist||s.category)+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
    '</button>'+
    '<button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button>'+
    '<button type="button" class="button sm" data-action="song-send" data-song-index="'+i+'" title="Put this part on screen">Send</button>'+
@@ -71,7 +97,7 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
  return rows+(state.items.length<state.total?button('Show more','song-more'):'');
 }
 
-export function songSplitPreviewMarkup({song,hit,loading,creditLine}){
+export function songSplitPreviewMarkup({song,hit,loading,creditLine,query=''}){
  if(loading)return '<div class="song-split-pane"><p class="small-note">Loading full lyrics…</p></div>';
  if(!song)return '<div class="song-split-pane"><p class="small-note">Select a song above to inspect all sections and jump straight to any slide.</p></div>';
  const slides=songSlides(song,'split-preview');
@@ -88,7 +114,7 @@ export function songSplitPreviewMarkup({song,hit,loading,creditLine}){
    const lines=g.pages.map(p=>p.text).join('\n\n');
    return '<button type="button" class="song-split-sec'+(matched?' matched':'')+'" data-action="song-jump-position" data-position="'+g.position+'" title="Click to preview '+esc(g.section)+'. Double-click to send to screen.">'+
     '<span class="song-split-label">'+esc(g.section)+(g.pages.length>1?' · '+g.pages.length+' slides':'')+'</span>'+
-    '<span class="song-split-text">'+esc(lines)+'</span>'+
+    '<span class="song-split-text">'+(query?highlightText(lines,query):esc(lines))+'</span>'+
    '</button>';
   }).join('')+'</div></div>';
 }

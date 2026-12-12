@@ -1,18 +1,23 @@
 // SQLite-backed song library (built-in node:sqlite, zero external dependencies).
-// Replaces thousands of individual JSON files + the 15 MB song-search-cache.json with one WAL-mode database
-// (songs/songs.db) holding FTS5 word and trigram indexes. Existing legacy folders (songs/index.json + wl-*.json)
-// migrate automatically on first open without deleting the old files, so rolling back remains safe.
+// One WAL-mode database (songs/songs.db) holding FTS5 word, trigram, phonetic word and phonetic trigram indexes
+// so operators can find songs by title, any lyric line, or just typing what they hear.
+// Existing legacy folders (songs/index.json + wl-*.json) and older songs.db files migrate automatically on open.
 import {DatabaseSync} from 'node:sqlite';
-import {copyFile,mkdir,readFile,rename,stat,unlink} from 'node:fs/promises';
+import {copyFile,mkdir,readFile,rename,unlink} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {cleanSong,foldWords} from './dist/songs.mjs';
-import {searchEntry,createFuzzyIndex,bestLine,scoreExactSong,scoreFuzzySong,MAX_WORDS,FUZZY_WHEN_FEWER_THAN,STATUS_RANK,LIBRARY} from './song-search.mjs';
+import {
+ searchEntry,buildPhoneticFields,createFuzzyIndex,scoreExactSong,scorePhoneticSong,scoreFuzzySong,scoreQuorumSong,
+ phoneticWord,phoneticWords,expandTokens,FILLER_WORDS,SMALL_WORDS,allowsPrefix,hasWordAt,hasWholePhrase,closeSqueezed,
+ MAX_WORDS,STATUS_RANK,LIBRARY
+} from './song-search.mjs';
 
 export const NATIVE_ID=/^wl-[a-z0-9-]{8,60}$/;
 export const nativeId=id=>typeof id==='string'&&NATIVE_ID.test(id);
-const MIGRATE_BATCH=40,QUERY_CACHE_MAX=24;
+const MIGRATE_BATCH=40,QUERY_CACHE_MAX=24,SCHEMA_VERSION=3;
+const PHONETIC_WHEN_EXACT_BELOW=100,FUZZY_WHEN_FEWER_THAN=5,PHONETIC_NEIGHBOR_BELOW=25,QUORUM_WHEN_FEWER_THAN=5;
 
 const libraryError=message=>Object.assign(new Error(message),{status:500});
 const librarySong=(raw,id,modified)=>cleanSong({...raw,id,source:{app:'wordlight',id,name:raw?.title,modified},category:LIBRARY});
@@ -23,10 +28,13 @@ const firstLineOf=raw=>{
  const s=raw?.sections?.find?.(x=>x.id===a?.order?.[0])||raw?.sections?.[0];
  return String(s?.slides?.[0]||'').split('\n')[0];
 };
-const ftsQuote=word=>'"'+word.replaceAll('"','')+'"*';
+const ftsQuoteExact=word=>'"'+word.replaceAll('"','')+'"';
+const ftsQuotePrefix=word=>'"'+word.replaceAll('"','')+'"*';
+const ftsTerm=(word,index,total)=>allowsPrefix(word,index,total)?ftsQuotePrefix(word):ftsQuoteExact(word);
 const trigramQuote=text=>'"'+text.replaceAll('"','')+'"';
 const packLines=lines=>JSON.stringify(lines.map(l=>[l.text,l.words,l.section,l.position,l.page]));
 const unpackLines=json=>JSON.parse(json).map(([text,words,section,position,page])=>({text,words,section,position,page}));
+const compareScored=(a,b)=>b.score-a.score||a.row.title.localeCompare(b.row.title)||a.row.seq-b.row.seq;
 
 const SCHEMA=`
 CREATE TABLE IF NOT EXISTS songs (
@@ -48,6 +56,10 @@ CREATE TABLE IF NOT EXISTS songs (
  dedupe_key TEXT NOT NULL,
  lines_json TEXT NOT NULL,
  preview TEXT NOT NULL DEFAULT '',
+ phonetic_head TEXT NOT NULL DEFAULT '',
+ phonetic_lyrics TEXT NOT NULL DEFAULT '',
+ phonetic_squeezed TEXT NOT NULL DEFAULT '',
+ phonetic_stamp INTEGER NOT NULL DEFAULT -1,
  song_json TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS removed_songs (
@@ -76,6 +88,29 @@ CREATE TRIGGER IF NOT EXISTS songs_au AFTER UPDATE OF head, all_lyrics, squeezed
  INSERT INTO songs_squeezed_fts(songs_squeezed_fts, rowid, squeezed) VALUES ('delete', old.seq, old.squeezed);
  INSERT INTO songs_fts(rowid, head, all_lyrics) VALUES (new.seq, new.head, new.all_lyrics);
  INSERT INTO songs_squeezed_fts(rowid, squeezed) VALUES (new.seq, new.squeezed);
+END;
+`;
+
+const PHONETIC_TABLES=`
+CREATE VIRTUAL TABLE IF NOT EXISTS songs_phonetic_fts USING fts5(phonetic_head, phonetic_lyrics, content='songs', content_rowid='seq', tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS songs_phonetic_vocab USING fts5vocab(songs_phonetic_fts, row);
+CREATE VIRTUAL TABLE IF NOT EXISTS songs_phonetic_sq_fts USING fts5(phonetic_squeezed, content='songs', content_rowid='seq', tokenize='trigram');
+`;
+
+const PHONETIC_TRIGGERS=`
+CREATE TRIGGER IF NOT EXISTS songs_ph_ai AFTER INSERT ON songs BEGIN
+ INSERT INTO songs_phonetic_fts(rowid, phonetic_head, phonetic_lyrics) VALUES (new.seq, new.phonetic_head, new.phonetic_lyrics);
+ INSERT INTO songs_phonetic_sq_fts(rowid, phonetic_squeezed) VALUES (new.seq, new.phonetic_squeezed);
+END;
+CREATE TRIGGER IF NOT EXISTS songs_ph_ad AFTER DELETE ON songs BEGIN
+ INSERT INTO songs_phonetic_fts(songs_phonetic_fts, rowid, phonetic_head, phonetic_lyrics) VALUES ('delete', old.seq, old.phonetic_head, old.phonetic_lyrics);
+ INSERT INTO songs_phonetic_sq_fts(songs_phonetic_sq_fts, rowid, phonetic_squeezed) VALUES ('delete', old.seq, old.phonetic_squeezed);
+END;
+CREATE TRIGGER IF NOT EXISTS songs_ph_au AFTER UPDATE OF phonetic_head, phonetic_lyrics, phonetic_squeezed ON songs BEGIN
+ INSERT INTO songs_phonetic_fts(songs_phonetic_fts, rowid, phonetic_head, phonetic_lyrics) VALUES ('delete', old.seq, old.phonetic_head, old.phonetic_lyrics);
+ INSERT INTO songs_phonetic_sq_fts(songs_phonetic_sq_fts, rowid, phonetic_squeezed) VALUES ('delete', old.seq, old.phonetic_squeezed);
+ INSERT INTO songs_phonetic_fts(rowid, phonetic_head, phonetic_lyrics) VALUES (new.seq, new.phonetic_head, new.phonetic_lyrics);
+ INSERT INTO songs_phonetic_sq_fts(rowid, phonetic_squeezed) VALUES (new.seq, new.phonetic_squeezed);
 END;
 `;
 
@@ -115,7 +150,10 @@ function rowParams(song,modified,uses=0){
   modified,uses,base_rank:baseRankOf(entry.status,uses),head:entry.head,
   all_lyrics:entry.all,squeezed:entry.squeezed,
   dedupe_key:sameSongKey(entry.name,entry.lines[0]?.text||''),
-  lines_json:packLines(entry.lines),preview:buildPreviewFromLines(entry.lines),song_json:JSON.stringify(song)
+  lines_json:packLines(entry.lines),preview:buildPreviewFromLines(entry.lines),
+  phonetic_head:entry.phHead,phonetic_lyrics:entry.phAll,phonetic_squeezed:entry.phSqueezed,
+  phonetic_stamp:modified,
+  song_json:JSON.stringify(song)
  };
 }
 
@@ -137,6 +175,54 @@ function initDatabase(file){
     db.exec('COMMIT');
    }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
   }
+  const userVersion=db.prepare('PRAGMA user_version').get().user_version;
+  const needFullMigration=userVersion<SCHEMA_VERSION||!cols.includes('phonetic_head')||!cols.includes('phonetic_lyrics')||!cols.includes('phonetic_squeezed')||!cols.includes('phonetic_stamp');
+  if(needFullMigration){
+   // Drop phonetic triggers before backfilling so external-content FTS5 never tries to delete unindexed rows.
+   db.exec('DROP TRIGGER IF EXISTS songs_ph_ai; DROP TRIGGER IF EXISTS songs_ph_ad; DROP TRIGGER IF EXISTS songs_ph_au;');
+   if(!cols.includes('phonetic_head'))db.exec("ALTER TABLE songs ADD COLUMN phonetic_head TEXT NOT NULL DEFAULT ''");
+   if(!cols.includes('phonetic_lyrics'))db.exec("ALTER TABLE songs ADD COLUMN phonetic_lyrics TEXT NOT NULL DEFAULT ''");
+   if(!cols.includes('phonetic_squeezed'))db.exec("ALTER TABLE songs ADD COLUMN phonetic_squeezed TEXT NOT NULL DEFAULT ''");
+   if(!cols.includes('phonetic_stamp'))db.exec('ALTER TABLE songs ADD COLUMN phonetic_stamp INTEGER NOT NULL DEFAULT -1');
+   db.exec(PHONETIC_TABLES);
+   const hasRows=!!db.prepare('SELECT 1 FROM songs LIMIT 1').get();
+   if(hasRows){
+    const rows=db.prepare('SELECT seq,head,lines_json,modified FROM songs').all();
+    const upd=db.prepare('UPDATE songs SET phonetic_head=?, phonetic_lyrics=?, phonetic_squeezed=?, phonetic_stamp=? WHERE seq=?');
+    db.exec('BEGIN IMMEDIATE');
+    try{
+     for(const row of rows){
+      let lines=[];try{lines=unpackLines(row.lines_json);}catch{}
+      const ph=buildPhoneticFields(row.head,lines);
+      upd.run(ph.phHead,ph.phAll,ph.phSqueezed,row.modified,row.seq);
+     }
+     db.exec("INSERT INTO songs_phonetic_fts(songs_phonetic_fts) VALUES('rebuild'); INSERT INTO songs_phonetic_sq_fts(songs_phonetic_sq_fts) VALUES('rebuild');");
+     db.exec(PHONETIC_TRIGGERS);
+     db.exec('PRAGMA user_version='+SCHEMA_VERSION);
+     db.exec('COMMIT');
+    }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
+   }else{
+    db.exec(PHONETIC_TRIGGERS);
+    db.exec('PRAGMA user_version='+SCHEMA_VERSION);
+   }
+  }else{
+   db.exec(PHONETIC_TABLES);
+   db.exec(PHONETIC_TRIGGERS);
+   // Repair rows saved or edited by an earlier Wordlight version after a rollback (phonetic_stamp lags modified).
+   const stale=db.prepare('SELECT seq,head,lines_json,modified FROM songs WHERE phonetic_stamp!=modified').all();
+   if(stale.length){
+    const upd=db.prepare('UPDATE songs SET phonetic_head=?, phonetic_lyrics=?, phonetic_squeezed=?, phonetic_stamp=? WHERE seq=?');
+    db.exec('BEGIN IMMEDIATE');
+    try{
+     for(const row of stale){
+      let lines=[];try{lines=unpackLines(row.lines_json);}catch{}
+      const ph=buildPhoneticFields(row.head,lines);
+      upd.run(ph.phHead,ph.phAll,ph.phSqueezed,row.modified,row.seq);
+     }
+     db.exec('COMMIT');
+    }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
+   }
+  }
   return db;
  }catch(err){try{db.close();}catch{}throw err;}
 }
@@ -156,7 +242,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  const legacyUsageFile=path.join(songDir,'usage.json');
 
  let db=null,stmts=null,opening=null,openFailed=null,queue=Promise.resolve();
- let version=0,fuzzy=null;
+ let version=0,fuzzy=null,phFuzzy=null;
  const queryCache=new Map();
 
  const inQueue=task=>{const run=queue.then(task,task);queue=run.catch(()=>{});return run;};
@@ -172,16 +258,19 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    allDedupe:conn.prepare('SELECT id,dedupe_key FROM songs'),
    allExport:conn.prepare('SELECT title,song_json FROM songs ORDER BY seq ASC'),
    insertSong:conn.prepare(`INSERT INTO songs
-    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,song_json)
-    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$song_json)`),
+    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,phonetic_head,phonetic_lyrics,phonetic_squeezed,phonetic_stamp,song_json)
+    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$phonetic_head,$phonetic_lyrics,$phonetic_squeezed,$phonetic_stamp,$song_json)`),
    updateSong:conn.prepare(`UPDATE songs SET
     title=$title,author=$author,artist=$artist,ccli=$ccli,collection=$collection,category=$category,status=$status,
     modified=$modified,uses=$uses,base_rank=$base_rank,head=$head,all_lyrics=$all_lyrics,squeezed=$squeezed,
-    dedupe_key=$dedupe_key,lines_json=$lines_json,preview=$preview,song_json=$song_json WHERE id=$id`),
+    dedupe_key=$dedupe_key,lines_json=$lines_json,preview=$preview,
+    phonetic_head=$phonetic_head,phonetic_lyrics=$phonetic_lyrics,phonetic_squeezed=$phonetic_squeezed,
+    phonetic_stamp=$phonetic_stamp,song_json=$song_json WHERE id=$id`),
    markUsed:conn.prepare('UPDATE songs SET uses=uses+1, base_rank=CASE WHEN uses+1>=20 THEN 100 ELSE (uses+1)*5 END + (CASE status WHEN \'checked\' THEN 30 WHEN \'book\' THEN 20 WHEN \'draft\' THEN 10 WHEN \'reserve\' THEN 0 ELSE 20 END) WHERE id=?'),
    copyToRemoved:conn.prepare('INSERT OR REPLACE INTO removed_songs (id,title,removed_at,song_json) SELECT id,title,?,song_json FROM songs WHERE id=?'),
    deleteSong:conn.prepare('DELETE FROM songs WHERE id=?'),
    allVocabTerms:conn.prepare('SELECT term FROM songs_vocab WHERE length(term)>=4'),
+   allPhoneticVocabTerms:conn.prepare('SELECT term FROM songs_phonetic_vocab WHERE length(term)>=3'),
    bySeq:conn.prepare('SELECT seq,id,title,artist,status,category,modified,uses,base_rank,head,all_lyrics,squeezed,lines_json FROM songs WHERE seq=?'),
   };
  }
@@ -203,8 +292,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   try{
    mig=initDatabase(tempDb);
    const ins=mig.prepare(`INSERT OR IGNORE INTO songs
-    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,song_json)
-    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$song_json)`);
+    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,phonetic_head,phonetic_lyrics,phonetic_squeezed,phonetic_stamp,song_json)
+    VALUES ($id,$title,$author,$artist,$ccli,$collection,$category,$status,$modified,$uses,$base_rank,$head,$all_lyrics,$squeezed,$dedupe_key,$lines_json,$preview,$phonetic_head,$phonetic_lyrics,$phonetic_squeezed,$phonetic_stamp,$song_json)`);
    mig.exec('BEGIN');
    for(let i=0;i<valid.length;i+=MIGRATE_BATCH){
     const batch=valid.slice(i,i+MIGRATE_BATCH);
@@ -263,11 +352,20 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
 
  function ensureFuzzy(){
   if(fuzzy)return fuzzy;
-  const idx=createFuzzyIndex();
+  const idx=createFuzzyIndex({minLen:4});
   for(const row of stmts.allVocabTerms.iterate())idx.addWord(row.term);
   fuzzy=idx;return fuzzy;
  }
- function addFuzzy(params){if(!fuzzy)return;fuzzy.addText(params.head);fuzzy.addText(params.all_lyrics);}
+ function ensurePhoneticFuzzy(){
+  if(phFuzzy)return phFuzzy;
+  const idx=createFuzzyIndex({minLen:3});
+  for(const row of stmts.allPhoneticVocabTerms.iterate())idx.addWord(row.term);
+  phFuzzy=idx;return phFuzzy;
+ }
+ function addFuzzy(params){
+  if(fuzzy){fuzzy.addText(params.head);fuzzy.addText(params.all_lyrics);}
+  if(phFuzzy){phFuzzy.addText(params.phonetic_head);phFuzzy.addText(params.phonetic_lyrics);}
+ }
 
  function filterWhere({source,category,searchReserve}){
   const clauses=[],args=[];
@@ -277,14 +375,46 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   return {where:clauses.length?' AND '+clauses.join(' AND '):'',args};
  }
 
- function formatHit(row,match,nextLine=''){
-  const preview=parsePreview(row.preview);
+ function formatHit(row,match,nextLine='',previewOverride){
+  const preview=parsePreview(previewOverride!==undefined?previewOverride:row.preview);
   return {
    id:row.id,name:row.title,category:row.category,modified:row.modified,source:'wordlight',
    artist:row.artist,status:row.status,
+   ...(match?.match&&match.match!=='exact'?{match:match.match}:{}),
    ...(preview?{preview}:{}),
    ...(match?.line?{line:match.line.text,section:match.line.section,position:match.line.position,page:match.line.page,...(nextLine?{nextLine}:{})}:{})
   };
+ }
+
+ function loadDetailsMap(seqs,needLines=true){
+  const map=new Map();
+  if(!seqs.length)return map;
+  const cols=needLines?'SELECT seq,preview,lines_json':'SELECT seq,preview';
+  for(let i=0;i<seqs.length;i+=500){
+   const chunk=seqs.slice(i,i+500);
+   const placeholders=chunk.map(()=>'?').join(',');
+   for(const r of db.prepare(cols+' FROM songs WHERE seq IN ('+placeholders+')').all(...chunk)){
+    map.set(r.seq,{preview:r.preview,lines:needLines?unpackLines(r.lines_json):null});
+   }
+  }
+  return map;
+ }
+
+ // Monotonic top-K lazy refinement: because every rough score is a strict upper bound of the refined score,
+ // looping until positions 0..goal-1 contain zero unrefined rows fixes their exact order across all pages.
+ function ensureRefined(scored,targetCount,refineItem){
+  const goal=Math.min(scored.length,targetCount);
+  for(let pass=0;;pass++){
+   scored.sort(compareScored);
+   const need=[];
+   for(let i=0;i<goal;i++)if(scored[i].refine)need.push(scored[i]);
+   if(!need.length)return;
+   const extra=pass===0?40:Math.min(250,60*pass);
+   const prefetchEnd=Math.min(scored.length,goal+extra);
+   for(let i=goal;i<prefetchEnd&&need.length<goal+extra;i++)if(scored[i].refine)need.push(scored[i]);
+   const details=loadDetailsMap(need.map(it=>it.row.seq),true);
+   for(const it of need)refineItem(it,details.get(it.row.seq));
+  }
  }
 
  async function search({query='',source='all',category='',searchReserve=true,offset=0,limit=50}={}){
@@ -305,125 +435,278 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   const cached=queryCache.get(cacheKey);
   if(cached){
    queryCache.delete(cacheKey);queryCache.set(cacheKey,cached);
-   if(cached.full||offset+size<=cached.items.length)return {total:cached.total,items:cached.items.slice(offset,offset+size)};
+   if(cached.hasDeferred){
+    ensureRefined(cached.scored,Math.max(150,offset+size),cached.refineItem);
+    while(cached.scored.length&&cached.scored[cached.scored.length-1].score<0)cached.scored.pop();
+    cached.hasDeferred=cached.scored.some(it=>it.refine);
+   }
+   const slice=cached.scored.slice(offset,offset+size).map(it=>formatHit(it.row,it.match,it.nextLine));
+   return {total:cached.scored.length,items:slice};
   }
 
-  const phrase=' '+words.join(' '),squeezed=words.join('');
+  const joined=words.join(' '),phrase=' '+joined,squeezed=words.join('');
+  const phWords=phoneticWords(joined);
+  const phPhrase=phWords.length?' '+phWords.join(' '):'';
+  const phSq=phWords.join('').replace(/(.)\1+/g,'$1');
   const {where,args}=filterWhere({source,category,searchReserve});
-  const ftsQuery=words.map(ftsQuote).join(' ');
-  const candidateMap=new Map();
 
-  // Fetch compact columns first (skipping lines_json until we know which top rows actually need line matching).
-  const ftsCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.preview'+(squeezed.length>=6?',s.squeezed':'');
+  // ---- Tier 1: Exact FTS5 + exact squeezed trigram ----
+  const exactCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics'+(squeezed.length>=5?',s.squeezed':'');
+  const exactFts=words.map((w,i)=>ftsTerm(w,i,words.length)).join(' ');
+  const candidateMap=new Map();
   const ftsRows=db.prepare(
-   ftsCols+' FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
-  ).all(ftsQuery,...args);
+   exactCols+' FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
+  ).all(exactFts,...args);
   for(const r of ftsRows)candidateMap.set(r.seq,r);
 
-  if(squeezed.length>=6){
+  if(squeezed.length>=5){
    const sqRows=db.prepare(
-    ftsCols+' FROM songs_squeezed_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_squeezed_fts MATCH ?'+where
+    exactCols+' FROM songs_squeezed_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_squeezed_fts MATCH ?'+where
    ).all(trigramQuote(squeezed),...args);
    for(const r of sqRows)if(!candidateMap.has(r.seq))candidateMap.set(r.seq,r);
   }
 
-  const loadLinesMap=seqs=>{
-   const map=new Map();
-   if(!seqs.length)return map;
-   const placeholders=seqs.map(()=>'?').join(',');
-   for(const r of db.prepare('SELECT seq,lines_json FROM songs WHERE seq IN ('+placeholders+')').all(...seqs)){
-    map.set(r.seq,unpackLines(r.lines_json));
-   }
-   return map;
-  };
-
-  // Pre-score on head/all_lyrics strings first; unpack lines_json only for rows we will rank/return.
   const scored=[];
-  const quickPreScore=candidateMap.size>150;
-  if(quickPreScore){
+  const foundSeq=new Set();
+  const quickExact=candidateMap.size>80;
+  if(quickExact){
+   const n=words.length;
    for(const row of candidateMap.values()){
-    const allHas=words.every(w=>row.all_lyrics.includes(' '+w));
-    const headHas=words.every(w=>row.head.includes(' '+w));
-    const sqHas=squeezed.length>=6&&row.squeezed?.includes(squeezed);
+    const allHas=words.every((w,i)=>hasWordAt(row.all_lyrics,w,i,n));
+    const headHas=words.every((w,i)=>hasWordAt(row.head,w,i,n));
+    const sqHas=squeezed.length>=5&&row.squeezed?.includes(squeezed);
     if(!allHas&&!headHas&&!sqHas)continue;
+    // Upper bound >= every score scoreExactSong can assign for this row.
     let rough=0;
-    if(row.head.startsWith(phrase))rough=900;
-    else if(row.all_lyrics.includes(phrase))rough=800;
-    else if(row.head.includes(phrase))rough=750;
-    else if(sqHas)rough=700;
-    else if(allHas)rough=600;
-    else if(headHas)rough=500;
-    scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,needsLines:true});
+    if(foldWords(row.title)===joined)rough=980;
+    else if(row.head.startsWith(phrase))rough=hasWholePhrase(row.head,phrase)?940:910;
+    else if(row.all_lyrics.includes(phrase))rough=890;
+    else if(row.head.includes(phrase))rough=830;
+    else if(sqHas)rough=760;
+    else if(allHas)rough=740;
+    else if(headHas)rough=610;
+    scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,refine:'exact'});
+    foundSeq.add(row.seq);
    }
   }else if(candidateMap.size){
-   const linesMap=loadLinesMap([...candidateMap.keys()]);
+   const details=loadDetailsMap([...candidateMap.keys()],true);
    for(const row of candidateMap.values()){
-    const lines=linesMap.get(row.seq)||[];
-    const match=scoreExactSong(row.head,lines,row.all_lyrics,row.squeezed||'',words,phrase,squeezed);
-    if(match)scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,needsLines:false});
+    const det=details.get(row.seq);
+    const lines=det?.lines||[];
+    if(det)row.preview=det.preview;
+    const match=scoreExactSong(row.head,lines,row.all_lyrics,row.squeezed||'',words,phrase,squeezed,foldWords(row.title));
+    if(match){
+     scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+     foundSeq.add(row.seq);
+    }
    }
   }
+  const exactCount=scored.length;
 
-  // Fuzzy fallback when fewer than FUZZY_WHEN_FEWER_THAN exact hits were found.
-  if(scored.length<FUZZY_WHEN_FEWER_THAN){
-   const idx=ensureFuzzy();
-   const alternatives=words.map(w=>idx.spellings(w));
-   if(alternatives.some((opts,i)=>opts[0]!==words[i])){
-    const foundSeq=new Set(scored.map(s=>s.row.seq));
-    const fuzzyQuery=alternatives.map(opts=>'('+opts.slice(0,12).map(ftsQuote).join(' OR ')+')').join(' AND ');
-    const fuzzyRows=db.prepare(
-     'SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.preview,s.lines_json '
-     +'FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
-    ).all(fuzzyQuery,...args);
-    for(const row of fuzzyRows){
-     if(foundSeq.has(row.seq))continue;
-     const lines=unpackLines(row.lines_json);
-     const match=scoreFuzzySong(row.head,lines,row.all_lyrics,alternatives);
-     if(match)scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,needsLines:false});
+  // ---- Tier 2: Phonetic ("type what you hear") FTS5 + phonetic squeezed + filler-stripped ----
+  const phLiteCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.phonetic_head,s.phonetic_lyrics,s.phonetic_squeezed';
+  const phFullCols=phLiteCols+',s.preview,s.lines_json';
+  const noFillers=words.filter(w=>!FILLER_WORDS.has(w));
+  const nfPh=noFillers.length&&noFillers.length<words.length?phoneticWords(noFillers.join(' ')):null;
+  const nfPhrase=nfPh?.length?' '+nfPh.join(' '):'';
+  const nfSq=nfPh?.length?nfPh.join('').replace(/(.)\1+/g,'$1'):'';
+  const phJoined=phWords.join(' '),nfJoined=nfPh?.length?nfPh.join(' '):'';
+  const roughPhonetic=(row,pw,pp,ps,pj)=>{
+   const n=pw.length;
+   if(!n&&ps.length<5)return 0;
+   const allHas=n>0&&pw.every((w,i)=>hasWordAt(row.phonetic_lyrics,w,i,n));
+   const headHas=n>0&&pw.every((w,i)=>hasWordAt(row.phonetic_head,w,i,n));
+   const sqHas=ps.length>=5&&row.phonetic_squeezed.includes(ps);
+   if(!allHas&&!headHas&&!sqHas)return 0;
+   // Upper bound >= every score scorePhoneticSong can assign for this row.
+   if(pj&&phoneticWords(foldWords(row.title)).join(' ')===pj)return 750;
+   if(n&&row.phonetic_head.startsWith(pp))return hasWholePhrase(row.phonetic_head,pp)?710:685;
+   if(n&&row.phonetic_lyrics.includes(pp))return 670;
+   if(n&&row.phonetic_head.includes(pp))return 615;
+   if(sqHas)return 575;
+   if(allHas)return 560;
+   if(headHas)return 490;
+   return 0;
+  };
+  if(scored.length<PHONETIC_WHEN_EXACT_BELOW&&(phWords.length||phSq.length>=5)){
+   const phMap=new Map();
+   const collectPh=(sql,param)=>{
+    try{
+     for(const r of db.prepare(sql).all(param,...args)){
+      if(!foundSeq.has(r.seq)&&!phMap.has(r.seq))phMap.set(r.seq,r);
+     }
+    }catch{}
+   };
+   if(phWords.length){
+    const phFts=phWords.map((w,i)=>ftsTerm(w,i,phWords.length)).join(' ');
+    collectPh(phLiteCols+' FROM songs_phonetic_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_fts MATCH ?'+where+' ORDER BY bm25(songs_phonetic_fts, 4.0, 1.0) LIMIT 200',phFts);
+   }
+   if(phSq.length>=5){
+    collectPh(phLiteCols+' FROM songs_phonetic_sq_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_sq_fts MATCH ?'+where+' LIMIT 120',trigramQuote(phSq));
+   }
+   if(nfPh?.length){
+    const nfFts=nfPh.map((w,i)=>ftsTerm(w,i,nfPh.length)).join(' ');
+    collectPh(phLiteCols+' FROM songs_phonetic_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_fts MATCH ?'+where+' ORDER BY bm25(songs_phonetic_fts, 4.0, 1.0) LIMIT 120',nfFts);
+   }
+   for(const row of phMap.values()){
+    let rough=roughPhonetic(row,phWords,phPhrase,phSq,phJoined);
+    let mode='ph';
+    if(!rough&&nfPh?.length){rough=roughPhonetic(row,nfPh,nfPhrase,nfSq,nfJoined);mode='nf';}
+    if(rough){
+     scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,refine:mode});
+     foundSeq.add(row.seq);
     }
    }
   }
 
-  if(quickPreScore){
-   scored.sort((a,b)=>b.score-a.score||a.row.title.localeCompare(b.row.title));
-   const refineLimit=Math.min(scored.length,Math.max(150,offset+size));
-   const needSeqs=[];
-   for(let i=0;i<refineLimit;i++)if(scored[i].needsLines)needSeqs.push(scored[i].row.seq);
-   const linesMap=loadLinesMap(needSeqs);
-   for(let i=0;i<refineLimit;i++){
-    const item=scored[i];
-    if(!item.needsLines)continue;
-    const lines=linesMap.get(item.row.seq)||[];
-    const match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed);
-    if(match){item.match=match;item.nextLine=nextContextLine(lines,match.line);item.score=match.score+item.row.base_rank;item.needsLines=false;}
+  // ---- Tier 3: Exact-vocab typos + phonetic-vocab neighbors + cross-boundary squeezed phonetic ----
+  // 3a. Classic keyboard typos on exact vocabulary ("miracel", "olorn", "sinah", "shne on").
+  if(scored.length<FUZZY_WHEN_FEWER_THAN){
+   const idx=ensureFuzzy();
+   const alternatives=words.map(w=>idx.spellings(w));
+   if(alternatives.some((opts,i)=>opts[0]!==words[i])){
+    const fuzzyQuery=alternatives.map((opts,i)=>'('+opts.slice(0,12).map(o=>ftsTerm(o,i,words.length)).join(' OR ')+')').join(' AND ');
+    try{
+     const fuzzyRows=db.prepare(
+      'SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics,s.preview,s.lines_json '
+      +'FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where+' LIMIT 100'
+     ).all(fuzzyQuery,...args);
+     for(const row of fuzzyRows){
+      if(foundSeq.has(row.seq))continue;
+      const lines=unpackLines(row.lines_json);
+      const match=scoreFuzzySong(row.head,lines,row.all_lyrics,alternatives);
+      if(match){
+       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       foundSeq.add(row.seq);
+      }
+     }
+    }catch{}
    }
   }
 
-  scored.sort((a,b)=>b.score-a.score||a.row.title.localeCompare(b.row.title));
-  const sliceItems=scored.slice(offset,offset+size);
-  const missingSeqs=sliceItems.filter(it=>it.needsLines).map(it=>it.row.seq);
-  const extraLines=missingSeqs.length?loadLinesMap(missingSeqs):null;
-  const slice=sliceItems.map(item=>{
-   if(item.needsLines){
-    const lines=extraLines.get(item.row.seq)||[];
-    item.match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed);
-    item.nextLine=nextContextLine(lines,item.match?.line);
-    item.needsLines=false;
+  // 3b. Phonetic edit-distance neighbors ("way meka" -> "way maker", "fada" -> "father", "agbenilagbetan" -> "agbanilagbatan").
+  // Also runs when exactCount === 0 and phonetic hits are few (< 25) so sound-alike decoys ("wee mekwa") cannot hide "Way Maker".
+  if((scored.length<FUZZY_WHEN_FEWER_THAN||(exactCount===0&&scored.length<PHONETIC_NEIGHBOR_BELOW))&&phWords.length){
+   const pIdx=ensurePhoneticFuzzy();
+   const phAlts=phWords.map(w=>w.length>=4?pIdx.neighbors(w,10):[w]);
+   if(phAlts.some(opts=>opts.length>1)){
+    const phFuzzyQ=phAlts.map((opts,i)=>'('+opts.map(o=>ftsTerm(o,i,phWords.length)).join(' OR ')+')').join(' AND ');
+    try{
+     const pfRows=db.prepare(
+      phFullCols+' FROM songs_phonetic_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_fts MATCH ?'+where+' ORDER BY bm25(songs_phonetic_fts, 4.0, 1.0) LIMIT 100'
+     ).all(phFuzzyQ,...args);
+     for(const row of pfRows){
+      if(foundSeq.has(row.seq))continue;
+      const lines=unpackLines(row.lines_json);
+      const phTitle=phoneticWords(foldWords(row.title)).join(' ');
+      const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,phAlts,{phonetic:true,phTitle});
+      if(match){
+       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       foundSeq.add(row.seq);
+      }
+     }
+    }catch{}
    }
-   return formatHit(item.row,item.match,item.nextLine);
-  });
-
-  if(!quickPreScore){
-   queryCache.set(cacheKey,{full:true,total:scored.length,items:scored.map(item=>formatHit(item.row,item.match,item.nextLine))});
-  }else if(offset===0){
-   // Cache only the contiguous prefix of fully refined positions so page 2 never skips or repeats a song.
-   const topRefined=[];
-   for(let i=0;i<scored.length;i++){
-    if(scored[i].needsLines)break;
-    topRefined.push(formatHit(scored[i].row,scored[i].match,scored[i].nextLine));
-   }
-   if(topRefined.length)queryCache.set(cacheKey,{full:false,total:scored.length,items:topRefined});
   }
+
+  // 3c. Cross-boundary squeezed phonetic anchor search ("narakele mo" -> "Nara ekele mo").
+  if(scored.length<FUZZY_WHEN_FEWER_THAN&&phSq.length>=6){
+   const half=Math.floor(phSq.length/2);
+   const a1=phSq.slice(0,Math.max(4,half)),a2=phSq.slice(Math.min(phSq.length-4,half));
+   try{
+    const anchorQ=a1===a2?trigramQuote(a1):trigramQuote(a1)+' OR '+trigramQuote(a2);
+    const aRows=db.prepare(
+     phLiteCols+' FROM songs_phonetic_sq_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_sq_fts MATCH ?'+where+' ORDER BY bm25(songs_phonetic_sq_fts) LIMIT 100'
+    ).all(anchorQ,...args);
+    const matchedRows=[];
+    for(const row of aRows){
+     if(foundSeq.has(row.seq)||!closeSqueezed(row.phonetic_squeezed,phSq))continue;
+     matchedRows.push(row);
+    }
+    if(matchedRows.length){
+     const detMap=loadDetailsMap(matchedRows.map(r=>r.seq),true);
+     for(const row of matchedRows){
+      const det=detMap.get(row.seq);
+      const lines=det?.lines||[];
+      if(det)row.preview=det.preview;
+      const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,[],{phonetic:true,phSq});
+      if(match){
+       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       foundSeq.add(row.seq);
+      }
+     }
+    }
+   }catch{}
+  }
+
+  // ---- Tier 4: Relaxed quorum hearing fallback for 3+ word queries when a word was misheard/added/skipped ----
+  if(scored.length<QUORUM_WHEN_FEWER_THAN&&words.length>=3){
+   const contentPh=[];
+   const seenPh=new Set();
+   for(const raw of expandTokens(words)){
+    if(FILLER_WORDS.has(raw)||SMALL_WORDS.has(raw))continue;
+    const pw=phoneticWord(raw);
+    if(pw.length>=2&&!seenPh.has(pw)){seenPh.add(pw);contentPh.push(pw);}
+   }
+   if(contentPh.length>=2){
+    const orQ=contentPh.map(w=>w.length>=3?ftsQuotePrefix(w):ftsQuoteExact(w)).join(' OR ');
+    try{
+     const qRows=db.prepare(
+      phLiteCols+' FROM songs_phonetic_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_phonetic_fts MATCH ?'+where+' ORDER BY bm25(songs_phonetic_fts) LIMIT 80'
+     ).all(orQ,...args);
+     const passGate=qRows.filter(row=>{
+      if(foundSeq.has(row.seq))return false;
+      const hay=row.phonetic_head+row.phonetic_lyrics;
+      let hits=0;
+      for(const pw of contentPh)if(hay.includes(' '+pw))hits++;
+      return hits>=2;
+     });
+     if(passGate.length){
+      const detMap=loadDetailsMap(passGate.map(r=>r.seq),true);
+      for(const row of passGate){
+       const det=detMap.get(row.seq);
+       const lines=det?.lines||[];
+       if(det)row.preview=det.preview;
+       const match=scoreQuorumSong(row.phonetic_head,lines,row.phonetic_lyrics,words,phWords);
+       if(match){
+        scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+        foundSeq.add(row.seq);
+       }
+      }
+     }
+    }catch{}
+   }
+  }
+
+  // Refine top deferred rows monotonically so page 1, 2, 3... never repeat or skip a song.
+  const refineItem=(item,det)=>{
+   const lines=det?.lines||[];
+   if(det)item.row.preview=det.preview;
+   let match=null;
+   if(item.refine==='exact'){
+    match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed,foldWords(item.row.title));
+   }else if(item.refine==='ph'){
+    match=scorePhoneticSong(item.row.phonetic_head,lines,item.row.phonetic_lyrics,item.row.phonetic_squeezed,phWords,phPhrase,phSq,phoneticWords(foldWords(item.row.title)).join(' '));
+   }else if(item.refine==='nf'&&nfPh?.length){
+    match=scorePhoneticSong(item.row.phonetic_head,lines,item.row.phonetic_lyrics,item.row.phonetic_squeezed,nfPh,nfPhrase,nfSq,phoneticWords(foldWords(item.row.title)).join(' '));
+   }
+   if(match){item.match=match;item.nextLine=nextContextLine(lines,match.line);item.score=match.score+item.row.base_rank;}
+   else item.score=-1;
+   item.refine='';
+  };
+
+  let hasDeferred=scored.some(it=>it.refine);
+  if(hasDeferred){
+   ensureRefined(scored,Math.max(150,offset+size),refineItem);
+   hasDeferred=scored.some(it=>it.refine);
+  }else{
+   scored.sort(compareScored);
+  }
+  // Drop any row whose refinement returned null (defensive guard against malformed lines_json).
+  while(scored.length&&scored[scored.length-1].score<0)scored.pop();
+
+  const slice=scored.slice(offset,offset+size).map(it=>formatHit(it.row,it.match,it.nextLine));
+  queryCache.set(cacheKey,{scored,hasDeferred,refineItem});
   while(queryCache.size>QUERY_CACHE_MAX)queryCache.delete(queryCache.keys().next().value);
   return {total:scored.length,items:slice};
  }
@@ -547,7 +830,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   if(!db)return;
   try{db.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}
   try{db.close();}catch{}
-  db=null;stmts=null;opening=null;
+  db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;
  }
 
  return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,close,dbFile,songDir};

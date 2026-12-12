@@ -496,7 +496,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  const files={'/remote':['remote.html','text/html; charset=utf-8'],'/remote.mjs':['remote.mjs','text/javascript; charset=utf-8'],'/remote.css':['remote.css','text/css; charset=utf-8'],
   // The stage display for a tablet facing the singers or the preacher. It reads only, after the same sign-in.
   '/remote/stage':['stage.html','text/html; charset=utf-8'],'/remote/stage.css':['stage.css','text/css; charset=utf-8'],'/remote/stage-page.mjs':['stage-page.mjs','text/javascript; charset=utf-8'],
-  '/remote/timer.mjs':['timer.mjs','text/javascript; charset=utf-8'],'/remote/fit.mjs':['fit.mjs','text/javascript; charset=utf-8']};
+  '/remote/timer.mjs':['timer.mjs','text/javascript; charset=utf-8'],'/remote/fit.mjs':['fit.mjs','text/javascript; charset=utf-8'],'/remote/phonetic.mjs':['phonetic.mjs','text/javascript; charset=utf-8']};
  let cachedLan=[],cachedLanAt=0;
  function ownLanAddresses(){
   const now=Date.now();
@@ -591,6 +591,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(p==='/remote/api/songs'){
     const found=await findSongs(String(url.searchParams.get('q')||'').slice(0,100),Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)));
     send(res,200,{total:found.total,offset:found.offset,songs:found.items.map(s=>({id:s.id,name:clip(s.name,100),category:clip(s.artist||s.category,60),status:s.status||'',
+     ...(s.match?{match:s.match}:{}),
      ...(s.line?{line:clip(s.line,90),fullLine:clip(s.line,300),position:s.position,...(s.section?{section:clip(s.section,40)}:{}),...(s.nextLine?{nextLine:clip(s.nextLine,90)}:{})}:{}),
      ...(s.preview?{preview:songPreview(s.preview)}:{})}))});return;
    }

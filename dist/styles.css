@@ -254,6 +254,15 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .preview-verse-row .verse-navigation .button{flex:none}
 
 /* ---- Songs Tab: Cards, Compact & Split Preview ---- */
+.song-search-wrap{position:relative}
+.song-search-wrap .input{padding-right:30px}
+.song-clear{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:22px;height:22px;border-radius:50%;border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.song-clear:hover{background:var(--surface-2);color:var(--ink)}
+.song-clear[hidden]{display:none}
+.match-hl{background:var(--preview-soft);color:var(--ink);border-radius:3px;padding:0 2px;font-weight:600}
+.match-row{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.match-kind{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.03em;padding:0 5px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border);color:var(--preview);vertical-align:baseline;margin-right:3px}
+.match-kind.close{color:var(--warn);border-color:var(--warn)}
 .song-meta-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px}
 .song-meta-row .small-note{margin:3px 0}
 .song-results{display:flex;flex-direction:column;gap:5px;max-height:330px;overflow:auto;margin:6px 0;border:1px solid var(--border);border-radius:9px;padding:5px;background:var(--bg)}

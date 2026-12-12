@@ -231,3 +231,207 @@ test('Typos in a title, alias or artist are forgiven too',()=>{
  assert.equal(find('sinah')[0]?.id,'wl-a','the artist');
  assert.equal(find('shne on')[0]?.id,'wl-c','an alias');
 });
+
+test('Type what you hear: multilingual Yoruba, Igbo, Hebrew and English phonetic search',async()=>{
+ const {phoneticWord,highlightRanges}=await import('./dist/phonetic.mjs');
+ const {highlightText}=await import('./dist/studio-songs.mjs');
+ const {createSongStore}=await import('./song-store.mjs');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {mkdtemp,mkdir,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const path=(await import('node:path')).default;
+
+ // Prototype-property and gibberish safety.
+ assert.equal(typeof phoneticWord('constructor'),'string');
+ assert.equal(typeof phoneticWord('toString'),'string');
+ assert.equal(phoneticWord('zzzzz'),'zzzzz');
+
+ const heardSongs=[
+  song('wl-heard-0001','Ẹ ṣe Baba','[Verse 1]\nẸ ṣe Baba, mo dúpẹ́ lọ́wọ́ Rẹ\nÒṣùbà rẹ mà ré o','Verse 1',{status:'checked'}),
+  song('wl-heard-0002','Kábíyèsí','[Verse 1]\nKábíyèsí, Ọba àwọn ọba\nKo si eni bi re','Verse 1',{status:'book'}),
+  song('wl-heard-0003','Olowogbogboro','[Verse 1]\nOlowogbogboro is turning things around\nAlagbada ina','Verse 1',{status:'book'}),
+  song('wl-heard-0004','Ekwueme','[Chorus]\nEkwueme, You are the living God\nChukwu okike, Chineke nna','Chorus',{status:'checked'}),
+  song('wl-heard-0005','Nara Ekele Mo','[Chorus]\nNara ekele mo\nOnye oma, O di mma, Odogwu, Ebube dike','Chorus',{status:'book'}),
+  song('wl-heard-0006','Imela','[Verse 1]\nImela, Imela, Okaka\nHallelujah Hosanna to Yahweh','Verse 1',{status:'checked'}),
+  song('wl-heard-0007','Worthy Is The Lamb','[Verse 1]\nWorthy is the Lamb that was slain\nAlpha and Omega, Mighty God\nEl Shaddai, Jehovah Nissi','Verse 1',{status:'checked'}),
+  song('wl-heard-0008','How Great Thou Art','[Verse 1]\nO Lord my God, when I in awesome wonder\nConsider all the works Thy hands have made','Verse 1',{status:'book'}),
+  song('wl-heard-0009','Amazing Grace','[Verse 1]\nAmazing grace how sweet the sound\nThat saved a wretch like me','Verse 1',{status:'checked'}),
+  song('wl-heard-0010','Way Maker','[Chorus]\nWay maker, miracle worker\nPromise keeper, light in the darkness','Chorus',{status:'checked'}),
+  song('wl-heard-0011','You Are Worthy Lord','[Verse 1]\nYou are worthy Lord\nUnto receive nothing false','Verse 1',{status:'book'}),
+  song('wl-heard-0012','Great Is Thy Faithfulness','[Verse 1]\nGreat is Thy faithfulness O God my Father','Verse 1',{status:'book'}),
+  song('wl-heard-0013','Oluṣọ-Agutan','[Verse 1]\nOluṣọ-agutan tọ wa\nṢàánú fún mi, Ṣẹ́gun fún mi','Verse 1',{status:'book'}),
+ ];
+ const entries=heardSongs.map(s=>searchEntry(s));
+ const heardFind=q=>findInSongbook(entries,q,()=>vocabulary(entries));
+
+ // In-memory findInSongbook checks across all hearing categories.
+ assert.equal(heardFind('eshe baba')[0]?.id,'wl-heard-0001','Yoruba sh -> s/ṣ');
+ assert.equal(heardFind('oshuba re')[0]?.id,'wl-heard-0001','Yoruba oshuba -> osuba');
+ assert.equal(heardFind('olusho agutan')[0]?.id,'wl-heard-0013','Yoruba olusho -> oluso');
+ assert.equal(heardFind('shanu fun mi')[0]?.id,'wl-heard-0013','Yoruba shanu -> sanu');
+ assert.equal(heardFind('shegun fun mi')[0]?.id,'wl-heard-0013','Yoruba shegun -> segun');
+ assert.equal(heardFind('kabiesi o')[0]?.id,'wl-heard-0002','Yoruba kabiesi + filler o');
+ assert.equal(heardFind('obawonoba')[0]?.id,'wl-heard-0002','Yoruba merged spacing');
+ assert.equal(heardFind('kosi eni bi re')[0]?.id,'wl-heard-0002','Yoruba split/merged spacing');
+ assert.equal(heardFind('modupe')[0]?.id,'wl-heard-0001','Yoruba modupe -> mo dupe');
+ assert.equal(heardFind('olowo boboro')[0]?.id,'wl-heard-0003','Yoruba gb -> b + spacing');
+ assert.equal(heardFind('alabada ina')[0]?.id,'wl-heard-0003','Yoruba gb -> b');
+ assert.equal(heardFind('ekueme')[0]?.id,'wl-heard-0004','Igbo kw -> k');
+ assert.equal(heardFind('eku eme')[0]?.id,'wl-heard-0004','Igbo spacing + kw -> k');
+ assert.equal(heardFind('chuku okike')[0]?.id,'wl-heard-0004','Igbo chuku -> chukwu');
+ assert.equal(heardFind('shineke')[0]?.id,'wl-heard-0004','Igbo ch -> sh');
+ assert.equal(heardFind('narakele mo')[0]?.id,'wl-heard-0005','Igbo vowel elision across boundary');
+ assert.equal(heardFind('onyoma')[0]?.id,'wl-heard-0005','Igbo onyoma -> onye oma');
+ assert.equal(heardFind('odima')[0]?.id,'wl-heard-0005','Igbo odima -> o di mma');
+ assert.equal(heardFind('odogu')[0]?.id,'wl-heard-0005','Igbo gw -> g');
+ assert.equal(heardFind('ehbube dike')[0]?.id,'wl-heard-0005','Igbo silent h');
+ assert.equal(heardFind('imeela')[0]?.id,'wl-heard-0006','Held vowel imeela -> imela');
+ assert.equal(heardFind('aleluya hosana')[0]?.id,'wl-heard-0006','Hallelujah Hosanna variants');
+ assert.equal(heardFind('yawe')[0]?.id,'wl-heard-0006','Yahweh variant');
+ assert.equal(heardFind('yaway')[0]?.id,'wl-heard-0006','Yahweh yaway variant');
+ assert.equal(heardFind('wothi is the lam')[0]?.id,'wl-heard-0007','Non-rhotic English Worthy is the Lamb');
+ assert.equal(heardFind('alfa and omega')[0]?.id,'wl-heard-0007','ph -> f');
+ assert.equal(heardFind('mity god')[0]?.id,'wl-heard-0007','Silent gh');
+ assert.equal(heardFind('elshadai')[0]?.id,'wl-heard-0007','El Shaddai spacing + double d');
+ assert.equal(heardFind('jehova nisi')[0]?.id,'wl-heard-0007','Silent h + double s');
+ assert.equal(heardFind('oh lord my god when i in awesome wonder')[0]?.id,'wl-heard-0008','oh -> o');
+ assert.equal(heardFind('sweet the sound that saved a wretch')[0]?.id,'wl-heard-0009','Cross-line contiguous phrase');
+ assert.equal(heardFind('sweet the sound that saved a wretch')[0]?.line,'Amazing grace how sweet the sound','Cross-line points to first line');
+ assert.equal(heardFind('way meka mirakul woka')[0]?.id,'wl-heard-0010','English phonetic Way Maker Miracle Worker');
+ assert.equal(heardFind('u r worthy lord')[0]?.id,'wl-heard-0011','Shorthand u r -> you are');
+ assert.equal(heardFind('great is your faithfulness')[0]?.id,'wl-heard-0012','Archaic thy -> your');
+ assert.equal(heardFind('you are the living god forever')[0]?.id,'wl-heard-0004','Relaxed quorum tolerates one extra/misheard word');
+ assert.deepEqual(heardFind('zzzzz'),[],'Consonant spam finds nothing');
+
+ // SQLite store end-to-end (fresh DB + CRUD sync + integrity check + pre-2.0 migration).
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-heard-'));
+ const store=createSongStore({dataDir:dir});
+ try{
+  const imp=await store.importSongs(heardSongs);
+  assert.equal(imp.body.added,heardSongs.length);
+  for(const [q,wantId] of [
+   ['eshe baba','wl-heard-0001'],['kabiesi o','wl-heard-0002'],['olowo boboro','wl-heard-0003'],['chuku okike','wl-heard-0004'],
+   ['narakele mo','wl-heard-0005'],['aleluya hosana','wl-heard-0006'],['wothi is the lam','wl-heard-0007'],
+   ['oh lord my god when i in awesome wonder','wl-heard-0008'],['sweet the sound that saved a wretch','wl-heard-0009'],
+   ['way meka mirakul woka','wl-heard-0010'],['u r worthy lord','wl-heard-0011'],['olusho agutan','wl-heard-0013']
+  ]){
+   const r=await store.search({query:q});
+   assert.equal(r.items[0]?.id,wantId,'SQLite search for "'+q+'"');
+  }
+  // Exact spelling ranks above sound-alike when both exist, and edits/deletes update phonetic FTS cleanly.
+  const exactCopy=await store.save(editSong(newSong('Eshe Baba'),{meta:{status:'checked'},lyrics:'[Verse 1]\nEshe Baba exact spelling',arrangement:'Verse 1'}));
+  const both=await store.search({query:'eshe baba'});
+  assert.equal(both.items[0]?.id,exactCopy.body.id,'Exact spelling ranks first');
+  assert.equal(both.items[0]?.match,undefined,'Exact hit carries no match badge');
+  assert.ok(both.items.some(x=>x.id==='wl-heard-0001'&&x.match==='heard'),'Sound-alike hit surfaces right alongside exact');
+  await store.remove(exactCopy.body.id);
+  const afterDel=await store.search({query:'eshe baba'});
+  assert.equal(afterDel.items[0]?.id,'wl-heard-0001','Phonetic match stays after deleting exact copy');
+  store.close();
+
+  const checkDb=new DatabaseSync(path.join(dir,'songs','songs.db'),{readOnly:true});
+  try{
+   assert.equal(checkDb.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+   assert.equal(checkDb.prepare('PRAGMA user_version').get().user_version,3);
+  }finally{checkDb.close();}
+
+  // Highlighting & XSS safety (plus no Safari < iOS 16.4 regex lookbehinds in dist/phonetic.mjs).
+  const {readFile}=await import('node:fs/promises');
+  const phoneticSrc=await readFile(new URL('./dist/phonetic.mjs',import.meta.url),'utf8');
+  assert.ok(!/\(\?<[=!]/.test(phoneticSrc),'dist/phonetic.mjs must not use lookbehind regexes (Safari < 16.4)');
+  assert.ok(highlightRanges('Ọlọ́run Ọba','olorun').length===1);
+  assert.ok(highlightRanges('Ẹ ṣe Baba','eshe').length>=1);
+  assert.ok(highlightRanges('Ọba àwọn ọba','obawonoba').length===1);
+  assert.ok(highlightRanges("You're worthy",'you are').length>=1);
+  const xssHtml=highlightText('<script>alert(1)</script> Ẹ ṣe Baba','<script> eshe');
+  assert.ok(!/<script/i.test(xssHtml),'HTML tags inside lyrics/query must be escaped');
+  assert.match(xssHtml,/<mark class="match-hl">Ẹ ṣe<\/mark>/);
+ }finally{store.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
+});
+
+test('Review regressions: phonetic-neighbor decoys, 1-letter final typing, stable paging, and rollback recovery',async()=>{
+ const {createSongStore}=await import('./song-store.mjs');
+ const {DatabaseSync}=await import('node:sqlite');
+ const {mkdtemp,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const path=(await import('node:path')).default;
+
+ // R1: "way meka" still finds Way Maker even with 6 "Wee mekwa" phonetic decoys.
+ const decoys=Array.from({length:6},(_,i)=>song('wl-decoy-000'+i,'Igbo Decoy '+i,'[Verse 1]\nWee mekwa anyi nke oma '+i,'Verse 1',{status:'book'}));
+ const wayMaker=song('wl-waymaker-01','Way Maker','[Chorus]\nWay maker, miracle worker\nPromise keeper','Chorus',{status:'checked'});
+ const typingSongs=[
+  song('wl-type-00001','I Will Praise','[Verse 1]\nI will praise Your name','Verse 1',{status:'checked'}),
+  song('wl-type-00002','Mo Dupe','[Verse 1]\nMo dupe lowo Re Baba','Verse 1',{status:'checked'}),
+ ];
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-reg-'));
+ let store=createSongStore({dataDir:dir});
+ try{
+  await store.importSongs([...decoys,wayMaker,...typingSongs]);
+  const r1=await store.search({query:'way meka',limit:20});
+  assert.ok(r1.items.some(x=>x.id==='wl-waymaker-01'),'SQLite way meka finds Way Maker past 6 Wee mekwa decoys');
+  assert.ok(r1.items.findIndex(x=>x.id==='wl-waymaker-01')<8,'Way Maker ranks near the top');
+  const memEntries=[...decoys,wayMaker].map(s=>searchEntry(s));
+  assert.ok(findInSongbook(memEntries,'way meka',()=>vocabulary(memEntries)).some(x=>x.id==='wl-waymaker-01'),'in-memory way meka finds Way Maker past decoys');
+
+  // R2: 1-letter final word still prefix-matches while typing ("i w", "way m", "mo d").
+  assert.equal((await store.search({query:'i w'})).items[0]?.id,'wl-type-00001');
+  assert.equal((await store.search({query:'way m'})).items[0]?.id,'wl-waymaker-01');
+  assert.equal((await store.search({query:'mo d'})).items[0]?.id,'wl-type-00002');
+
+  // R3: multi-page "Show more" never repeats or skips songs even on a deep plateau (700+ deferred rows).
+  const bulk=Array.from({length:700},(_,i)=>song(
+   'wl-page-'+String(i).padStart(5,'0'),
+   'Lord Song '+String(i).padStart(3,'0'),
+   i%25===0?'[Verse 1]\nLord you are good '+i:'[Verse 1]\nLord of all '+i+'\n\n[Verse 2]\nYou reign forever '+i,
+   i%25===0?'Verse 1':'Verse 1, Verse 2',
+   {status:i%10===0?'checked':'book'}
+  ));
+  await store.importSongs(bulk);
+  const pagedIds=[];
+  let totalPages=0;
+  for(let offset=0;;offset+=50){
+   const page=await store.search({query:'lord you',offset,limit:50});
+   totalPages=page.total;
+   assert.ok(page.items.every(x=>x.line),'every paged lyric hit is fully refined with its matched line');
+   pagedIds.push(...page.items.map(x=>x.id));
+   if(pagedIds.length>=page.total||!page.items.length)break;
+  }
+  assert.equal(pagedIds.length,totalPages,'every matching song is returned across all pages');
+  assert.equal(new Set(pagedIds).size,pagedIds.length,'zero repeated songs across all 14+ pages');
+  // Uncached fresh store opening directly at page 7 returns the exact same slice as cached paging.
+  const freshStore=createSongStore({dataDir:dir});
+  try{
+   const uncachedP7=await freshStore.search({query:'lord you',offset:300,limit:50});
+   assert.deepEqual(uncachedP7.items.map(x=>x.id),pagedIds.slice(300,350),'uncached page 7 matches full paged order');
+  }finally{freshStore.close();}
+
+  // R5: rollback simulation — an older Wordlight writes & edits rows without touching phonetic_* or phonetic_stamp.
+  store.close();
+  const dbPath=path.join(dir,'songs','songs.db');
+  const rawDb=new DatabaseSync(dbPath);
+  try{
+   const rolledNew=song('wl-rollback-new1','Rollback Hallelujah','[Verse 1]\nHallelujah worthy worker','Verse 1',{status:'checked'});
+   const eNew=searchEntry(rolledNew,{modified:5000});
+   rawDb.prepare(`INSERT INTO songs
+    (id,title,author,artist,ccli,collection,category,status,modified,uses,base_rank,head,all_lyrics,squeezed,dedupe_key,lines_json,preview,song_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(eNew.id,eNew.name,'','','','',eNew.category,eNew.status,5000,0,30,eNew.head,eNew.all,eNew.squeezed,'rollback|hal',
+     JSON.stringify(eNew.lines.map(l=>[l.text,l.words,l.section,l.position,l.page])),'',JSON.stringify(rolledNew));
+   // Also simulate older Wordlight editing wl-type-00001 lyrics without updating phonetic_* columns.
+   const editedSong=song('wl-type-00001','Chukwu Okike Edited','[Verse 1]\nChukwu okike reigns forever','Verse 1',{status:'checked'});
+   const eEd=searchEntry(editedSong,{modified:9000});
+   rawDb.prepare(`UPDATE songs SET title=?,modified=?,head=?,all_lyrics=?,squeezed=?,lines_json=?,song_json=? WHERE id=?`)
+    .run(eEd.name,9000,eEd.head,eEd.all,eEd.squeezed,
+     JSON.stringify(eEd.lines.map(l=>[l.text,l.words,l.section,l.position,l.page])),JSON.stringify(editedSong),'wl-type-00001');
+  }finally{rawDb.close();}
+
+  // Reopen with new song-store: stale/missing rows must self-heal on open.
+  store=createSongStore({dataDir:dir});
+  assert.equal((await store.search({query:'aleluya wothi woka'})).items[0]?.id,'wl-rollback-new1','song inserted after rollback is phonetically indexed on reopen');
+  assert.equal((await store.search({query:'chuku okike'})).items[0]?.id,'wl-type-00001','song edited after rollback gets refreshed phonetics');
+  assert.ok(!(await store.search({query:'i will praise'})).items.some(x=>x.id==='wl-type-00001'),'stale pre-edit phonetics are gone');
+  store.close();
+  const verifyDb=new DatabaseSync(dbPath,{readOnly:true});
+  try{assert.equal(verifyDb.prepare('PRAGMA integrity_check').get().integrity_check,'ok');}finally{verifyDb.close();}
+ }finally{store.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
+});

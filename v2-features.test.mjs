@@ -184,7 +184,13 @@ test('Song store populates preview snippets and migrates older SQLite DBs withou
    assert.equal(res.items[0].preview.first,'Opening line one');
    assert.equal(res.items[0].preview.chorus,'Chorus line one');
    assert.deepEqual(res.items[0].preview.order,['Verse 1','Chorus']);
+   // Phonetic FTS migration backfilled older rows too ("korus" finds "Chorus line one").
+   const phRes=await migrated.search({query:'korus line'});
+   assert.equal(phRes.items[0]?.id,'wl-legacy1');
+   assert.equal(phRes.items[0]?.match,'heard');
    migrated.close();
+   const check=new DatabaseSync(dbPath,{readOnly:true});
+   try{assert.equal(check.prepare('PRAGMA integrity_check').get().integrity_check,'ok');}finally{check.close();}
   }finally{await rm(oldDir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
  }finally{await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
 });
@@ -217,7 +223,8 @@ before(async()=>{
  for(let i=0;i<60;i++){try{if((await fetch(site+'api/health')).ok)break;}catch{}await wait(100);}
  const songA=editSong(newSong('Alpha Grace'),{meta:{artist:'Choir A',status:'checked'},lyrics:'[Verse 1]\nAlpha opening line one\nAlpha opening line two\n\n[Chorus]\nAlpha chorus soaring high\n\n[Bridge]\nAlpha bridge forever',arrangement:'Verse 1, Chorus, Bridge'});
  const songB=editSong(newSong('Beta Praise'),{meta:{artist:'Choir B',status:'checked'},lyrics:'[Verse 1]\nBeta opening line one\n\n[Chorus]\nBeta chorus rejoicing',arrangement:'Verse 1, Chorus'});
- for(const song of [songA,songB]){
+ const songC=editSong(newSong('Ẹ ṣe Baba'),{meta:{artist:'Choir C',status:'checked'},lyrics:'[Verse 1]\nẸ ṣe Baba, Kábíyèsí\nWorthy is the Lamb',arrangement:'Verse 1'});
+ for(const song of [songA,songB,songC]){
   await fetch(site+'api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song})});
  }
  bChrome=spawn(browserPath,['--headless=new','--remote-debugging-port='+debugPort,'--user-data-dir='+path.join(bDir,'browser'),'--no-first-run','--disable-gpu','--window-size=1440,900','about:blank'],{stdio:'ignore'});
@@ -281,6 +288,13 @@ test('Studio 2.0: song cards show previews & pills, in-place song swap creates z
  assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsOnPres,'scratch preview leaves rundown untouched');
  await run("document.querySelector('[data-action=song-scratch-close]').click()");
  await until("!document.querySelector('#previewCaption').innerText.includes('not in show')",'scratch preview closed');
+
+ // Type-what-you-hear search in live studio: highlights matched words, shows Sounds like badge, and Escape / Clear resets cleanly.
+ await run("{const q=document.querySelector('#songQuery');q.value='eshe baba';q.dispatchEvent(new Event('input',{bubbles:true}));}");
+ await until("document.querySelector('#songResults').innerText.includes('Ẹ ṣe Baba')&&document.querySelector('#songResults mark.match-hl')!==null&&document.querySelector('#songResults .match-kind')!==null",'phonetic match with highlight and badge');
+ assert.equal(await run("document.querySelector('#songClear').hidden"),false,'clear button visible while query is non-empty');
+ await run("document.querySelector('#songClear').click()");
+ await until("document.querySelector('#songQuery').value===''&&document.querySelectorAll('.song-card').length>=3",'clear button resets song search');
  assert.deepEqual(bErrors,[],'no script errors');
 });
 

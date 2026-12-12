@@ -7,6 +7,7 @@
 // over (media, non-text items, styling) is listed in `skipped`.
 // textPerSong and textPerShow bound the total lyrics, so saves (25 MB) and the bridge (10 MB) stay well within limits.
 // expanded* bound what arrangements expand to (repeats included), which is what the deck and the live screen carry.
+import {phoneticWords,phoneticSqueeze} from './phonetic.mjs';
 export const SONG_LIMITS={songsPerShow:60,sections:200,pagesPerSection:60,arrangements:20,arrangementLength:400,textLength:20000,textPerSong:200000,textPerShow:1500000,
  titleLength:300,metaLength:2000,expandedSlidesPerSong:1000,expandedTextPerSong:300000,expandedSlidesPerShow:3000,expandedTextPerShow:2000000};
 const str=(v,max=500)=>typeof v==='string'?v.slice(0,max):'';
@@ -217,14 +218,33 @@ export function songSlides(song,entryId,display=current,removed=()=>false){
  });
  return slides;
 }
-// Search over the song index (names only). Accent- and case-insensitive; every word must appear.
+// Search over the song index (names only). Accent- and case-insensitive; exact matches first, then phonetic sound-alikes.
 const ASCII_ONLY=/^[\x00-\x7f]*$/;
 export const foldText=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase():v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/['‘’ʼ`]/g,'').toLowerCase();};
 // The same, for matching lyric lines: anything that is not a letter or a number separates words.
 export const foldWords=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim():foldText(v).replace(/[^\p{L}\p{N}]+/gu,' ').trim();};
 export function searchSongs(index,{query='',category='',offset=0,limit=50}={}){
  const words=foldText(query).split(/\s+/).filter(Boolean);
- const hits=index.filter(s=>(!category||s.category===category)&&words.every(w=>s.folded.includes(w)));
+ const pool=category?index.filter(s=>s.category===category):index;
+ if(!words.length){
+  return {total:pool.length,offset,items:pool.slice(offset,offset+Math.min(100,Math.max(1,limit))).map(({folded,...s})=>s)};
+ }
+ const exact=pool.filter(s=>words.every(w=>s.folded.includes(w)));
+ const seen=new Set(exact.map(s=>s.id));
+ const phWords=phoneticWords(foldWords(query)),phSq=phoneticSqueeze(foldWords(query));
+ const heard=[];
+ if(exact.length<20&&(phWords.length||phSq.length>=5)){
+  for(const s of pool){
+   if(seen.has(s.id))continue;
+   const titleFolded=foldWords(s.name||s.folded||'');
+   const phTitle=' '+phoneticWords(titleFolded).join(' ');
+   const phTitleSq=phoneticSqueeze(titleFolded);
+   if((phWords.length&&phWords.every(w=>phTitle.includes(' '+w)))||(phSq.length>=5&&phTitleSq.includes(phSq))){
+    heard.push({...s,match:'heard'});
+   }
+  }
+ }
+ const hits=[...exact,...heard];
  return {total:hits.length,offset,items:hits.slice(offset,offset+Math.min(100,Math.max(1,limit))).map(({folded,...s})=>s)};
 }
 // Editing. Lyrics are plain text: a "[Section label]" line starts a section, a blank line starts a new slide in
