@@ -406,7 +406,7 @@ function matchAltPhrase(text,alternatives){
  return 0;
 }
 
-export function scoreFuzzySong(head,lines,all,alternatives,{phonetic=false,phSq='',phTitle=''}={}){
+export function scoreFuzzySong(head,lines,all,alternatives,{phonetic=false,phSq='',phTitle='',rawTitle='',rawWords=[]}={}){
  const n=alternatives.length;
  const inText=(text,options,idx)=>options.some(w=>hasWordAt(text,w,idx,n));
  const textOf=phonetic?linePhonetic:l=>l.words;
@@ -433,14 +433,17 @@ export function scoreFuzzySong(head,lines,all,alternatives,{phonetic=false,phSq=
    }
   }
   let headScore=0;
+  // A multi-word phonetic-neighbor title match anchored by at least one exact word from the query (e.g. "way meka" -> "You Are My Way Maker")
+  // outranks body-only phonetic collisions ("wee mee ka") without outranking exact titles.
+  const anchored=phonetic&&rawTitle&&rawWords.length>=2&&rawWords.some(w=>w.length>=2&&hasWholeWord(' '+rawTitle,w));
   if(phonetic&&phTitle){
    const titleTokens=phTitle.split(' ').filter(Boolean);
-   if(titleTokens.length===n&&matchAltPhrase(' '+phTitle,alternatives)===2)headScore=640;
+   if(titleTokens.length===n&&matchAltPhrase(' '+phTitle,alternatives)===2)headScore=anchored?705:640;
   }
   if(!headScore&&alternatives.every((opts,i)=>inText(head,opts,i))){
    if(phonetic){
     const ph=matchAltPhrase(head,alternatives);
-    headScore=ph===2?520:ph===1?460:320;
+    headScore=ph===2?(anchored?705:520):ph===1?(anchored?685:460):320;
    }else headScore=310;
   }
   if(bestLineScore||headScore)return {line:bestLineScore?bestLineHit:null,score:Math.max(bestLineScore,headScore),match:tag};
@@ -549,6 +552,7 @@ export function findInSongbook(entries,query,known){
  const exactCount=hits.length;
 
  // 2. Phonetic ("type what you hear") matches + filler-stripped phonetic matches.
+ let phoneticTitleHits=0;
  if(phWords.length||phSq.length>=5){
   const noFillers=words.filter(w=>!FILLER_WORDS.has(w));
   const nfPh=noFillers.length&&noFillers.length<words.length?phoneticWords(noFillers.join(' ')):null;
@@ -558,7 +562,7 @@ export function findInSongbook(entries,query,known){
    if(found.has(entry.id))continue;
    let match=phoneticMatch(entry,phWords,phPhrase,phSq);
    if(!match&&nfPh?.length)match=phoneticMatch(entry,nfPh,nfPhrase,nfSq);
-   if(match){hits.push(result(entry,match));found.add(entry.id);}
+   if(match){if(match.score>=685)phoneticTitleHits++;hits.push(result(entry,match));found.add(entry.id);}
   }
  }
 
@@ -575,14 +579,15 @@ export function findInSongbook(entries,query,known){
   }
  }
  // Phonetic edit-distance + cross-boundary squeezed phonetic fallback.
- if((hits.length<FUZZY_WHEN_FEWER_THAN||(exactCount===0&&hits.length<25))&&(phWords.length||phSq.length>=5)){
+ if((hits.length<FUZZY_WHEN_FEWER_THAN||(exactCount===0&&(hits.length<25||phoneticTitleHits===0)))&&(phWords.length||phSq.length>=5)){
   const phVocab=createFuzzyIndex({minLen:3});
   for(const entry of entries){phVocab.addText(entry.phHead);phVocab.addText(entry.phAll);}
   const phAlts=phWords.map(w=>w.length>=4?phVocab.neighbors(w,10):[w]);
   const hasPhAlts=phAlts.some(opts=>opts.length>1);
   for(const entry of entries){
    if(found.has(entry.id))continue;
-   const match=scoreFuzzySong(entry.phHead,entry.lines,entry.phAll,hasPhAlts?phAlts:[],{phonetic:true,phSq,phTitle:phoneticWords(foldWords(entry.name)).join(' ')});
+   const rawTitle=foldWords(entry.name);
+   const match=scoreFuzzySong(entry.phHead,entry.lines,entry.phAll,hasPhAlts?phAlts:[],{phonetic:true,phSq,phTitle:phoneticWords(rawTitle).join(' '),rawTitle,rawWords:words});
    if(match){hits.push(result(entry,match));found.add(entry.id);}
   }
  }

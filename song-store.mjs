@@ -528,6 +528,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    if(headHas)return 490;
    return 0;
   };
+  let phoneticTitleHits=0;
   if(scored.length<PHONETIC_WHEN_EXACT_BELOW&&(phWords.length||phSq.length>=5)){
    const phMap=new Map();
    const collectPh=(sql,param)=>{
@@ -553,6 +554,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     let mode='ph';
     if(!rough&&nfPh?.length){rough=roughPhonetic(row,nfPh,nfPhrase,nfSq,nfJoined);mode='nf';}
     if(rough){
+     if(rough>=685)phoneticTitleHits++;
      scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,refine:mode});
      foundSeq.add(row.seq);
     }
@@ -585,8 +587,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   }
 
   // 3b. Phonetic edit-distance neighbors ("way meka" -> "way maker", "fada" -> "father", "agbenilagbetan" -> "agbanilagbatan").
-  // Also runs when exactCount === 0 and phonetic hits are few (< 25) so sound-alike decoys ("wee mekwa") cannot hide "Way Maker".
-  if((scored.length<FUZZY_WHEN_FEWER_THAN||(exactCount===0&&scored.length<PHONETIC_NEIGHBOR_BELOW))&&phWords.length){
+  // Also runs when exactCount === 0 and phonetic hits are few (< 25) or have no title matches, so body-only decoys ("wee mee ka") cannot hide "Way Maker".
+  if((scored.length<FUZZY_WHEN_FEWER_THAN||(exactCount===0&&(scored.length<PHONETIC_NEIGHBOR_BELOW||phoneticTitleHits===0)))&&phWords.length){
    const pIdx=ensurePhoneticFuzzy();
    const phAlts=phWords.map(w=>w.length>=4?pIdx.neighbors(w,10):[w]);
    if(phAlts.some(opts=>opts.length>1)){
@@ -598,8 +600,9 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
      for(const row of pfRows){
       if(foundSeq.has(row.seq))continue;
       const lines=unpackLines(row.lines_json);
-      const phTitle=phoneticWords(foldWords(row.title)).join(' ');
-      const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,phAlts,{phonetic:true,phTitle});
+      const rawTitle=foldWords(row.title);
+      const phTitle=phoneticWords(rawTitle).join(' ');
+      const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,phAlts,{phonetic:true,phTitle,rawTitle,rawWords:words});
       if(match){
        scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
        foundSeq.add(row.seq);

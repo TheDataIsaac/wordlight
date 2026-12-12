@@ -3,6 +3,8 @@
 // universal double-click send, and dark/light booth toggle.
 import {test,describe,before,after} from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
@@ -325,9 +327,10 @@ test('Studio 2.0: song cards show previews & pills, in-place song swap creates z
  await run("document.querySelector('[data-action=song-scratch-close]').click()");
  await until("!document.querySelector('#previewCaption').innerText.includes('not in show')",'scratch preview closed');
 
- // Type-what-you-hear search in live studio: highlights matched words, shows Sounds like badge, and Escape / Clear resets cleanly.
+ // Type-what-you-hear search in live studio: highlights matched words, shows Sounds like badge, real status count (not stuck Loading), and Escape / Clear resets cleanly.
  await run("{const q=document.querySelector('#songQuery');q.value='eshe baba';q.dispatchEvent(new Event('input',{bubbles:true}));}");
  await until("document.querySelector('#songResults').innerText.includes('Ẹ ṣe Baba')&&document.querySelector('#songResults mark.match-hl')!==null&&document.querySelector('#songResults .match-kind')!==null",'phonetic match with highlight and badge');
+ assert.match(await run("document.querySelector('#songStatus').textContent"),/found · 3 in library/,'song status shows real counts instead of stuck Loading');
  assert.equal(await run("document.querySelector('#songClear').hidden"),false,'clear button visible while query is non-empty');
  await run("document.querySelector('#songClear').click()");
  await until("document.querySelector('#songQuery').value===''&&document.querySelectorAll('.song-card').length>=3",'clear button resets song search');
@@ -408,6 +411,29 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
   document.querySelector('[data-extras=sb-add]').click();
  }`);
  await until("document.querySelector('#standbySection .standby-row')?.innerText.includes('Praise & Worship')",'saved standby row');
+ // Add a second preset, reorder it up, and edit its name cleanly in Settings.
+ await run(`{
+  const n=document.querySelector('#sbName'),o=document.querySelector('#sbObsScene');
+  n.value='The Word';n.dispatchEvent(new Event('input',{bubbles:true}));
+  o.value='Section · Word';o.dispatchEvent(new Event('input',{bubbles:true}));
+  document.querySelector('[data-extras=sb-add]').click();
+ }`);
+ await until("document.querySelectorAll('#standbySection .standby-row').length===2",'two standby presets');
+ await run("document.querySelectorAll('#standbySection [data-extras=sb-up]')[1].click()");
+ await until("document.querySelector('#standbySection .standby-row strong')?.innerText.includes('The Word')",'reordered second preset to top');
+ // Reorder keeps keyboard focus inside #standbySection on the moved preset's enabled arrow (Claude C4).
+ assert.equal(await run("document.activeElement?.closest('#standbySection')?.id==='standbySection'&&document.activeElement?.dataset?.extras==='sb-down'"),true,'reorder restores keyboard focus to moved row');
+ await run("document.querySelector('#standbySection [data-extras=sb-edit]').click()");
+ await until("document.querySelector('#sbName')?.value==='The Word'&&document.querySelector('[data-extras=sb-add]')?.textContent==='Save'",'loaded preset into edit form');
+ // Closing Settings via X without saving cancels Edit mode cleanly (Neon C5).
+ await run("document.querySelector('[data-action=settings-close]').click()");
+ await until("!document.querySelector('#settingsDialog').open",'settings closed from edit mode');
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("document.querySelector('[data-extras=sb-add]')?.textContent==='Add'&&document.querySelector('#sbName')?.value===''","reopening Settings starts fresh in Add mode");
+ await run("document.querySelector('#standbySection [data-extras=sb-edit]').click()");
+ await until("document.querySelector('#sbName')?.value==='The Word'&&document.querySelector('[data-extras=sb-add]')?.textContent==='Save'",'loaded preset into edit form again');
+ await run("{const n=document.querySelector('#sbName');n.value='Sermon Time';n.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-extras=sb-add]').click();}");
+ await until("document.querySelector('#standbySection .standby-row strong')?.innerText.includes('Sermon Time')",'saved edited standby preset name');
  await run("document.querySelector('[data-action=settings-close]').click()");
  await until("[...document.querySelectorAll('#standbySelect option')].some(o=>o.textContent.includes('Praise & Worship'))",'standby option in toolbar');
  await run("{const s=document.querySelector('#standbySelect');s.value=[...s.options].find(o=>o.textContent.includes('Praise & Worship')).value;s.dispatchEvent(new Event('change',{bubbles:true}));}");
@@ -416,6 +442,122 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await until("document.querySelector('#liveStage .stage-standby')!==null",'standby image shown in live monitor');
  assert.equal(await run("document.querySelector('#liveStage').classList.contains('screen-standby')"),true);
  assert.equal(await run("document.querySelector('#liveStage').classList.contains('screen-hidden')"),false);
+ // While Standby is showing, Settings labels other presets "Show now" (Claude U1) and updates live when revealed (Claude U2).
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("[...document.querySelectorAll('#standbySection .standby-actions .button:first-child')].map(b=>b.textContent).join(',')==='Show now,Showing'",'other preset says Show now while standby is showing');
+ const liveHidden=(await (await fetch(site+'api/state')).json()).live;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...liveHidden,updated:Date.now()+2,blank:false,blankBlack:false}})});
+ await until("[...document.querySelectorAll('#standbySection .standby-actions .button:first-child')].map(b=>b.textContent).join(',')==='Select,Show now'",'revealing screen updates open Settings standby rows live');
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...liveHidden,updated:Date.now()+5,blank:true,blankBlack:false}})});
+ await until("[...document.querySelectorAll('#standbySection .standby-actions .button:first-child')].map(b=>b.textContent).join(',')==='Show now,Showing'",'hiding screen updates open Settings standby rows back to Showing');
+ // Changing live state while typing in a Standby input defers repaint until focus leaves the field (Claude C6).
+ await run("document.querySelector('#sbName').focus()");
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...liveHidden,updated:Date.now()+8,blank:false,blankBlack:false}})});
+ await wait(120);
+ assert.equal(await run("document.activeElement?.id"),'sbName','typing focus preserved while live changed');
+ await run("document.querySelector('#sbName').blur()");
+ await until("[...document.querySelectorAll('#standbySection .standby-actions .button:first-child')].map(b=>b.textContent).join(',')==='Select,Show now'",'blurring standby input refreshes deferred live state');
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...liveHidden,updated:Date.now()+11,blank:true,blankBlack:false}})});
+ await until("[...document.querySelectorAll('#standbySection .standby-actions .button:first-child')].map(b=>b.textContent).join(',')==='Show now,Showing'",'restored hidden standby state');
+ await run("document.querySelector('[data-action=settings-close]').click()");
+ // Enabling OBS sync shows the OBS sync bar and its Settings link opens Settings cleanly (Claude/Neon C1).
+ const obsOn=await fetch(site+'api/obs/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,url:'ws://127.0.0.1:49999',rules:{scripture:'',song:'',text:'',blank:''}})});
+ assert.equal(obsOn.status,200);
+ await until("!document.querySelector('#liveObsBar').hidden&&document.querySelector('#liveObsBar .obs-open-settings')!==null",'OBS sync bar visible with Settings link');
+ await run("document.querySelector('#liveObsBar .obs-open-settings').click()");
+ await until("document.querySelector('#settingsDialog').open===true",'OBS bar Settings button opens Settings dialog');
+ await run("document.querySelector('[data-action=settings-close]').click()");
+ // Connected OBS with 15 scenes + 11-verse live song keeps Live Monitor >= 180px wide at 1280x720 and 1366x768, and scrolls active verse into view (Claude U8-U10).
+ const obsScenes=['Camera 1','Songs','Scripture',...Array.from({length:12},(_,i)=>'Section · '+(i+1))];
+ let obsCurrentScene='Camera 1';
+ const wsFrame=body=>{const b=Buffer.from(body);return Buffer.concat([b.length<126?Buffer.from([0x81,b.length]):Buffer.from([0x81,126,b.length>>8,b.length&255]),b]);};
+ const obsSrv=http.createServer((_,res)=>{res.writeHead(404);res.end();});
+ const obsSockets=new Set();
+ obsSrv.on('upgrade',(req,sock)=>{
+  obsSockets.add(sock);sock.on('close',()=>obsSockets.delete(sock));sock.on('error',()=>{});
+  const acc=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+acc+'\r\nSec-WebSocket-Protocol: obswebsocket.json\r\n\r\n');
+  const send=m=>sock.write(wsFrame(JSON.stringify(m)));
+  send({op:0,d:{obsWebSocketVersion:'5.5.0',rpcVersion:1}});
+  let buf=Buffer.alloc(0);
+  sock.on('data',chunk=>{
+   buf=Buffer.concat([buf,chunk]);
+   while(buf.length>=2){
+    const opcode=buf[0]&15;let len=buf[1]&127,off=2;
+    if(len===126){if(buf.length<4)break;len=buf.readUInt16BE(2);off=4;}
+    if(buf.length<off+4+len)break;
+    const mask=buf.subarray(off,off+4),pay=Buffer.from(buf.subarray(off+4,off+4+len));
+    for(let i=0;i<pay.length;i++)pay[i]^=mask[i%4];
+    buf=buf.subarray(off+4+len);
+    if(opcode!==1)continue;
+    const {op,d}=JSON.parse(pay.toString('utf8'));
+    if(op===1)send({op:2,d:{negotiatedRpcVersion:1}});
+    else if(op===6&&d.requestType==='GetSceneList')send({op:7,d:{requestType:'GetSceneList',requestId:d.requestId,requestStatus:{result:true,code:100},responseData:{currentProgramSceneName:obsCurrentScene,currentPreviewSceneName:null,scenes:obsScenes.map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))}}});
+    else if(op===6&&d.requestType==='SetCurrentProgramScene'){
+     obsCurrentScene=d.requestData?.sceneName||obsCurrentScene;
+     send({op:7,d:{requestType:'SetCurrentProgramScene',requestId:d.requestId,requestStatus:{result:true,code:100}}});
+     send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:obsCurrentScene}}});
+    }
+   }
+  });
+ });
+ await new Promise(r=>obsSrv.listen(0,'127.0.0.1',r));
+ try{
+  const obsUrl='ws://127.0.0.1:'+obsSrv.address().port;
+  await fetch(site+'api/obs/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,url:obsUrl,rules:{scripture:'',song:'',text:'',blank:''}})});
+  await until("document.querySelectorAll('#liveObsBar [data-obs-scene]').length===15",'15 OBS scene buttons rendered in live bar');
+  const longSlides=Array.from({length:11},(_,i)=>({id:'ls-'+i,type:'text',title:"I'm Singing · Verse "+(i+1),text:'Verse '+(i+1)+' words',reference:"I'm Singing · Verse "+(i+1),page:1,song:{entryId:'long-1',title:"I'm Singing",section:'Verse',kind:'verse',number:i+1,position:i}}));
+  const savedLive=(await (await fetch(site+'api/state')).json()).live;
+  await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...savedLive,updated:Date.now()+15,blank:false,blankBlack:false,index:0,slides:longSlides}})});
+  await until("document.querySelectorAll('#liveSongBar [data-action=song-live-jump]').length===11",'11-verse live song bar rendered');
+  for(const [w,h] of [[1280,720],[1366,768]]){
+   await cdp('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:1,mobile:false});
+   await wait(120);
+   const m=await run(`(()=>{const f=document.querySelector('#liveStage').getBoundingClientRect(),m=document.querySelector('.main');return {w:Math.round(f.width),h:Math.round(f.height),scrollH:m.scrollHeight,clientH:m.clientHeight};})()`);
+   assert.ok(m.w>=180,`Live Monitor width ${m.w}px >= 180px at ${w}x${h} with 15 OBS scenes connected`);
+   assert.ok(m.scrollH<=m.clientH+2,`No vertical overflow at ${w}x${h} (${m.scrollH} vs ${m.clientH})`);
+  }
+  // Scroll OBS scenes strip, double-click a scene chip with real mouse events: chip stays still and OBS ends on that exact scene (Claude U15/C8).
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
+  await wait(80);
+  const chipPt=await run(`(()=>{
+   const strip=document.querySelector('#liveObsBar .live-obs-scenes');
+   const btn=[...strip.querySelectorAll('[data-obs-scene]')].find(b=>b.dataset.obsScene==='Section · 6');
+   strip.scrollLeft=Math.max(0,btn.offsetLeft-strip.offsetLeft-60);
+   const r=btn.getBoundingClientRect();
+   return {x:r.x+r.width/2,y:r.y+r.height/2,scrollLeft:strip.scrollLeft};
+  })()`);
+  for(let click=1;click<=2;click++){
+   for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:chipPt.x,y:chipPt.y,button:'left',clickCount:click});
+   if(click===1)await wait(160);
+  }
+  await until("document.querySelector('#liveObsBar [data-obs-scene].active')?.dataset.obsScene==='Section · 6'",'double-clicked OBS scene active');
+  assert.equal(obsCurrentScene,'Section · 6','double-clicking OBS scene chip switches OBS to the exact clicked scene');
+  assert.equal(await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft"),chipPt.scrollLeft,'clicked OBS chip does not jump under cursor');
+  // Toggling Auto: Paused / unchanged status push preserves manual scrollLeft on OBS strip (Claude C9).
+  await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft=200");
+  await fetch(site+'api/obs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:true})});
+  await until("document.querySelector('#liveObsBar .obs-auto-toggle')?.textContent==='Auto: Paused'",'OBS auto paused reflected');
+  assert.equal(await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft"),200,'status update preserves manual OBS strip scrollLeft');
+  await fetch(site+'api/obs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:false})});
+  // Apostrophe song title keeps #liveSongBar scrollLeft intact on Hide/Show (Claude C9), while stepping to Verse 10 scrolls it into view (Claude U10).
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  await wait(80);
+  await run("document.querySelector('#liveSongBar').scrollLeft=160");
+  await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...savedLive,updated:Date.now()+18,blank:true,blankBlack:false,index:0,slides:longSlides}})});
+  await until("document.querySelector('#liveSongBar').classList.contains('standby-muted')",'song bar muted on hide');
+  assert.equal(await run("document.querySelector('#liveSongBar').scrollLeft"),160,'apostrophe song preserves song bar scrollLeft on hide');
+  await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...savedLive,updated:Date.now()+20,blank:false,blankBlack:false,index:9,slides:longSlides}})});
+  await until("(()=>{const b=document.querySelector('#liveSongBar'),a=b?.querySelector('.button.active');if(!b||!a||!a.textContent.includes('Verse 10'))return false;const r=b.getBoundingClientRect(),q=a.getBoundingClientRect();return q.left>=r.left-1&&q.right<=r.right+1;})()",'Verse 10 scrolled into view in #liveSongBar');
+  // Restore original live state and desktop viewport.
+  await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...savedLive,updated:Date.now()+25}})});
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:1,mobile:false});
+  await until("document.querySelector('#liveStage .stage-standby')!==null",'restored standby live state after layout test');
+ }finally{
+  await fetch(site+'api/obs/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:false})});
+  for(const s of obsSockets)s.destroy();
+  await new Promise(r=>obsSrv.close(r));
+ }
 
  // Blackout button switches from standby graphic to solid black.
  await run("document.querySelector('#blackoutToggle').click()");
@@ -445,8 +587,10 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await until("document.querySelector('#password')&&!document.querySelector('#login').hidden",'phone login for standby test');
  await run("document.querySelector('#password').value='standby-pass';document.querySelector('#login').requestSubmit()");
  await until("!document.querySelector('#remote').hidden&&!document.querySelector('#standbyBar').hidden",'phone remote standby bar visible');
+ // Heading-only text slides never fall back to "Nothing on screen yet" on Phone Remote.
+ assert.notEqual(await run("document.querySelector('#liveTitle').textContent"),'Nothing on screen yet','phone shows real slide title instead of Nothing on screen yet');
  await run("document.querySelector('#blank').click()");
- await until("document.querySelector('#liveLabel').textContent==='STANDBY'&&document.querySelector('#liveStandby').textContent==='Praise & Worship'",'phone shows STANDBY badge and section label');
+ await until("document.querySelector('#liveLabel').textContent==='STANDBY'&&document.querySelector('#liveStandby').textContent==='Praise & Worship'&&document.querySelector('.live').classList.contains('standby')",'phone shows STANDBY badge, section label, and cyan tally class');
  // Focused #standbyPick stays synced when settings/standby change remotely (Claude R3 + Neon N6), and OBS-only preset shows STANDBY (Claude R5 + Neon N5).
  await run("document.querySelector('#standbyPick').focus()");
  const curSet=await (await fetch(site+'api/settings')).json();

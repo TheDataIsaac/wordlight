@@ -30,8 +30,8 @@ function readFrames(buffer){
 }
 
 // Scenes as OBS lists them in GetSceneList: index 0 is the bottom scene in the OBS window.
-async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture'],notReadyCount=0,eventDelayMs=0,skipSameSceneEvent=false}={}){
- const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes,notReadyLeft:notReadyCount,eventDelayMs,skipSameSceneEvent};
+async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture'],notReadyCount=0,eventDelayMs=0,skipSameSceneEvent=false,coalescePick=''}={}){
+ const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes,notReadyLeft:notReadyCount,eventDelayMs,skipSameSceneEvent,coalescePick};
  const server=http.createServer((req,res)=>{res.writeHead(404);res.end();});
  server.on('upgrade',(req,socket)=>{
   obs.connections++;obs.sockets.add(socket);socket.on('close',()=>obs.sockets.delete(socket));socket.on('error',()=>{});
@@ -61,6 +61,15 @@ async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']
      else if(d.requestType==='SetCurrentProgramScene'){
       if(!obs.scenes.includes(d.requestData?.sceneName)){reply(false,null,'No source was found by the name of `'+d.requestData?.sceneName+'`.');continue;}
       const targetScene=d.requestData.sceneName,changedScene=obs.current!==targetScene;
+      if(obs.coalescePick&&obs.coalescePick!==targetScene){
+       const picked=obs.coalescePick;obs.coalescePick='';obs.current=picked;
+       socket.write(Buffer.concat([
+        frame(1,JSON.stringify({op:7,d:{requestType:d.requestType,requestId:d.requestId,requestStatus:{result:true,code:100}}})),
+        frame(1,JSON.stringify({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:targetScene}}})),
+        frame(1,JSON.stringify({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:picked}}}))
+       ]));
+       continue;
+      }
       obs.current=targetScene;reply(true);
       if(changedScene||!obs.skipSameSceneEvent){
        const emit=()=>{if(!socket.destroyed)send({op:5,d:{eventType:'CurrentProgramSceneChanged',eventIntent:4,eventData:{sceneName:targetScene}}});};
@@ -501,4 +510,20 @@ test('OBS NotReady (207) on startup retries scene sync, and delayed CurrentProgr
  await until(()=>link2.status().connected&&/not ready/i.test(link2.status().lastError));
  await link2.switchScene('Songs');
  await until(()=>link2.status().scenes.length===3&&link2.status().lastError==='');
+
+ // Claude C5 + Neon C4: chunked [op:7, op:5, external obs.pick()] never rolls currentScene backward after microtask resume.
+ const obs5=await fakeObs({scenes:['Songs','Scripture','Camera 1']}),dir5=await tempDir();
+ const link5=createObsWs({dataDir:dir5});
+ t.after(async()=>{link5.close();await obs5.close();await rm(dir5,{recursive:true,force:true});});
+ await link5.configure({enabled:true,url:obs5.url,rules:{scripture:'Scripture',song:'Songs',text:'',blank:''}});
+ await until(()=>link5.status().connected&&link5.status().currentScene==='Camera 1');
+ obs5.coalescePick='Scripture';
+ const res5=await link5.switchScene('Songs');
+ assert.equal(res5.currentScene,'Scripture');
+ assert.equal(link5.status().currentScene,'Scripture');
+ obs5.coalescePick='Camera 1';
+ link5.liveChanged(live({type:'text',song:{entryId:'s1'}}));
+ await until(()=>obs5.switches().length===2);
+ await new Promise(r=>setTimeout(r,40));
+ assert.equal(link5.status().currentScene,'Camera 1');
 });

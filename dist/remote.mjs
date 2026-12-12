@@ -114,9 +114,10 @@ function applyLive(summary,trust=false){
  $('liveLabel').classList.toggle('standby-screen',standbyShowing);
  $('liveStandby').textContent=standbyShowing&&sb.label?sb.label:'';$('liveStandby').hidden=!(standbyShowing&&sb.label);
  document.querySelector('.live').classList.toggle('blanked',blankNow);
+ document.querySelector('.live').classList.toggle('standby',standbyShowing);
  $('livePlace').textContent=[live.showTitle,live.sceneName].filter(Boolean).join(' · ');
  $('livePosition').textContent=live.count?(live.index+1)+' of '+live.count:'';
- $('liveTitle').textContent=live.current?.title||'Nothing on screen yet';
+ $('liveTitle').textContent=live.count?(live.current?.title||live.sceneName||'Slide '+(live.index+1)):'Nothing on screen yet';
  paintLiveText();
  $('liveTheme').textContent=live.theme||'';$('liveTheme').hidden=!live.theme;
  $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';

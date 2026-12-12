@@ -308,8 +308,9 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    const link=session,entry=trackOutbound(target);switchingTo=target;
    link.request('SetCurrentProgramScene',{sceneName:target}).then(()=>{
     if(link!==session)return;
-    entry.settledAt=Date.now();
-    if(seq!==autoSeq)return;
+    const pending=outbound.includes(entry);
+    if(pending)entry.settledAt=Date.now();
+    if(seq!==autoSeq||!pending)return;
     currentScene=target;changed();
    },err=>{
     if(link!==session)return;
@@ -337,16 +338,18 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    try{
     await link.request('SetCurrentProgramScene',{sceneName:name});
     if(link===session){
-     entry.settledAt=Date.now();
+     const pending=outbound.includes(entry);
+     if(pending)entry.settledAt=Date.now();
      if(seq===autoSeq){
       const wasSynced=synced;
       autoSeq++;synced=true;clearTimeout(syncTimer);syncTimer=null;syncAttempts=0;
       if(!wasSynced||lastError.startsWith('Could not read the OBS scene list:'))lastError='';
-      currentScene=name;clearHiddenState();switchingTo='';changed();
+      if(pending)currentScene=name;
+      clearHiddenState();switchingTo='';changed();
       if(!scenes.length)refreshScenes();
      }
     }
-    return {ok:true,currentScene:name};
+    return {ok:true,currentScene:currentScene||name};
    }catch(err){
     if(link===session){
      dropOutbound(entry.id);

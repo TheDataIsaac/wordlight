@@ -139,7 +139,8 @@ const clip=(v,n)=>{const s=typeof v==='string'?v:'';return s.length>n?s.slice(0,
 // A text slide written in Markdown keeps that choice in its format. The phone gets its words without the markers
 // (**, ##, >), so it never has to read Markdown or show HTML.
 const isMarkdown=slide=>slide?.markdown===true||slide?.format?.markdown===true;
-const plainTitle=slide=>isMarkdown(slide)?stripMarkdown(slide.title,{bullet:'',join:' '}):slide?.title;
+const rawTitle=slide=>slide?.title||slide?.heading||slide?.reference||'';
+const plainTitle=slide=>isMarkdown(slide)?stripMarkdown(rawTitle(slide),{bullet:'',join:' '}):rawTitle(slide);
 const plainText=slide=>isMarkdown(slide)?stripMarkdown(slide.text):slide?.text;
 const brief=(slide,chars)=>slide?{id:String(slide.id||''),title:clip(plainTitle(slide),120),text:clip(plainText(slide),chars)}:null;
 // Headings, bullets and quotes of the live slide as plain text, so the phone can lay them out with text nodes only.

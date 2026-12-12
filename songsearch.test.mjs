@@ -356,9 +356,10 @@ test('Review regressions: phonetic-neighbor decoys, 1-letter final typing, stabl
  const {tmpdir}=await import('node:os');
  const path=(await import('node:path')).default;
 
- // R1: "way meka" still finds Way Maker even with 6 "Wee mekwa" phonetic decoys.
- const decoys=Array.from({length:6},(_,i)=>song('wl-decoy-000'+i,'Igbo Decoy '+i,'[Verse 1]\nWee mekwa anyi nke oma '+i,'Verse 1',{status:'book'}));
+ // R1 + UI/UX: "way meka" still ranks Way Maker titles at the top even past 35 Igbo "Wee mekwa" lyric-body decoys.
+ const decoys=Array.from({length:35},(_,i)=>song('wl-decoy-'+String(i).padStart(4,'0'),'Igbo Decoy '+i,'[Verse 1]\nWee mekwa anyi nke oma '+i,'Verse 1',{status:'book'}));
  const wayMaker=song('wl-waymaker-01','Way Maker','[Chorus]\nWay maker, miracle worker\nPromise keeper','Chorus',{status:'checked'});
+ const wayMakerLong=song('wl-waymaker-02','You Are My Way Maker','[Chorus]\nYou are my way maker and light','Chorus',{status:'book'});
  const typingSongs=[
   song('wl-type-00001','I Will Praise','[Verse 1]\nI will praise Your name','Verse 1',{status:'checked'}),
   song('wl-type-00002','Mo Dupe','[Verse 1]\nMo dupe lowo Re Baba','Verse 1',{status:'checked'}),
@@ -366,12 +367,14 @@ test('Review regressions: phonetic-neighbor decoys, 1-letter final typing, stabl
  const dir=await mkdtemp(path.join(tmpdir(),'wordlight-reg-'));
  let store=createSongStore({dataDir:dir});
  try{
-  await store.importSongs([...decoys,wayMaker,...typingSongs]);
+  await store.importSongs([...decoys,wayMaker,wayMakerLong,...typingSongs]);
   const r1=await store.search({query:'way meka',limit:20});
-  assert.ok(r1.items.some(x=>x.id==='wl-waymaker-01'),'SQLite way meka finds Way Maker past 6 Wee mekwa decoys');
-  assert.ok(r1.items.findIndex(x=>x.id==='wl-waymaker-01')<8,'Way Maker ranks near the top');
-  const memEntries=[...decoys,wayMaker].map(s=>searchEntry(s));
-  assert.ok(findInSongbook(memEntries,'way meka',()=>vocabulary(memEntries)).some(x=>x.id==='wl-waymaker-01'),'in-memory way meka finds Way Maker past decoys');
+  assert.equal(r1.items[0]?.id,'wl-waymaker-01','SQLite way meka ranks Way Maker #1 past 35 Wee mekwa decoys');
+  assert.equal(r1.items[1]?.id,'wl-waymaker-02','SQLite way meka ranks You Are My Way Maker #2 above body decoys');
+  const memEntries=[...decoys,wayMaker,wayMakerLong].map(s=>searchEntry(s));
+  const memHits=findInSongbook(memEntries,'way meka',()=>vocabulary(memEntries));
+  assert.equal(memHits[0]?.id,'wl-waymaker-01','in-memory way meka ranks Way Maker #1 past 35 decoys');
+  assert.equal(memHits[1]?.id,'wl-waymaker-02','in-memory way meka ranks You Are My Way Maker #2');
 
   // R2: 1-letter final word still prefix-matches while typing ("i w", "way m", "mo d").
   assert.equal((await store.search({query:'i w'})).items[0]?.id,'wl-type-00001');

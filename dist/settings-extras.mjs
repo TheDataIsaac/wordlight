@@ -16,6 +16,7 @@ let obsStatus=null;
 const obsForm={url:null,password:'',rules:null,enabled:null};
 const quickForm={label:'',heading:'',body:''};
 const standbyForm={name:'',assetId:'',obsScene:''};
+let editingStandbyId='';
 let obsNote='',obsBusy=false;
 let screensData=null,screensAt=0,screensError='';
 let backupsData=null,backupsAt=0,backupsError='',confirmName='',restoring='';
@@ -46,6 +47,7 @@ export function mountSettingsExtras(h){
  if(!fresh(diagAt))loadDiagnostics();
 }
 export function paintStandbySection(){paintStandby();}
+export function resetStandbyEdit(){editingStandbyId='';standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';}
 export function setStandbyFormAsset(asset){
  if(!asset?.id)return;
  standbyForm.assetId=asset.id;
@@ -78,30 +80,87 @@ function paintProjector(){
 function paintStandby(){
  const box=$('standbySection');if(!box||!hooks)return;
  const list=hooks.settings().standbyPresets||[],assets=hooks.getAssets?.()||[],active=hooks.getLiveStandby?.()||{};
- const full=list.length>=MAX_STANDBY_PRESETS;
+ const showingNow=!!hooks.isStandbyShowing?.();
+ if(editingStandbyId&&!list.some(p=>p.id===editingStandbyId)){editingStandbyId='';standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';}
+ const editing=!!editingStandbyId;
+ const full=!editing&&list.length>=MAX_STANDBY_PRESETS;
  const assetName=id=>assets.find(a=>a.id===id)?.name||(id?'Saved image':'No image');
  const assetOpts='<option value="">No image (OBS scene only)</option>'
   +(standbyForm.assetId&&!assets.some(a=>a.id===standbyForm.assetId)?'<option value="'+e(standbyForm.assetId)+'" selected>Selected image</option>':'')
-  +assets.map(a=>'<option value="'+e(a.id)+'"'+(a.id===standbyForm.assetId?' selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
+  +assets.map(a=>'<option value="'+e(a.id)+'"'+(a.id===standbyForm.assetId?' selected':'')+'>'+e(a.name)+'</option>').join('');
  const isCurrent=p=>!!((p.id&&active.id===p.id)||(p.assetId&&active.assetId===p.assetId&&p.obsScene===active.obsScene));
- box.innerHTML='<h3>Standby screens <span class="settings-optional">holding graphics</span></h3><p class="small-note">Shown on the projector when you hide the screen (B), instead of black. Optionally link an OBS scene (such as a section loop) to switch OBS automatically when Auto is on.</p>'+
-  (list.length?'<ul class="standby-list">'+list.map(p=>{
-   const on=isCurrent(p);
+ box.innerHTML='<h3>Standby screens <span class="settings-optional">holding graphics</span></h3><p class="small-note">Shown on the projector when you hide the screen (B), instead of black. Select sets the section for your next Hide; Show now puts it on screen straight away. Link an OBS scene to switch OBS automatically when Auto is on.</p>'+
+  (list.length?'<ul class="standby-list">'+list.map((p,i)=>{
+   const on=isCurrent(p),onAir=on&&showingNow,isEd=editingStandbyId===p.id;
    const meta=[p.assetId?assetName(p.assetId):'',p.obsScene?'OBS: '+p.obsScene:''].filter(Boolean).join(' · ');
    const thumb=p.assetId?'<img class="standby-thumb" alt="" src="/api/assets/'+e(p.assetId)+'">':'<div class="standby-thumb standby-thumb-empty" aria-hidden="true">OBS</div>';
-   return '<li class="standby-row'+(on?' active':'')+'">'+thumb+'<div class="quick-text-words"><strong>'+e(p.name)+(on?' <span class="standby-active-tag">Selected</span>':'')+'</strong><span>'+e(meta)+'</span></div><button class="button" type="button" data-extras="sb-use" data-sb="'+e(p.id)+'">'+(on?'Show now':'Use')+'</button><button class="button" type="button" data-extras="sb-remove" data-sb="'+e(p.id)+'">Remove</button></li>';
+   const useBtn=onAir?'<button class="button" type="button" disabled>Showing</button>':'<button class="button" type="button" data-extras="sb-use" data-sb="'+e(p.id)+'">'+((on||showingNow)?'Show now':'Select')+'</button>';
+   return '<li class="standby-row'+(on?' active':'')+(isEd?' editing':'')+'">'+
+    '<div class="standby-order"><button class="icon-button standby-move" type="button" data-extras="sb-up" data-sb="'+e(p.id)+'" aria-label="Move '+e(p.name)+' up" title="Move up"'+(i===0?' disabled':'')+'>↑</button><button class="icon-button standby-move" type="button" data-extras="sb-down" data-sb="'+e(p.id)+'" aria-label="Move '+e(p.name)+' down" title="Move down"'+(i===list.length-1?' disabled':'')+'>↓</button></div>'+
+    thumb+'<div class="quick-text-words"><strong>'+e(p.name)+(on?' <span class="standby-active-tag">'+(onAir?'On screen':'Selected')+'</span>':'')+(isEd?' <span class="standby-edit-tag">Editing</span>':'')+'</strong><span>'+e(meta)+'</span></div>'+
+    '<div class="standby-actions">'+useBtn+'<button class="button" type="button" data-extras="sb-edit" data-sb="'+e(p.id)+'">Edit</button><button class="button danger" type="button" data-extras="sb-remove" data-sb="'+e(p.id)+'">Remove</button></div></li>';
   }).join('')+'</ul>':'<p class="small-note">No standby screens yet. Upload section graphics (for example Praise &amp; Worship) to switch to them while searching for the next song.</p>')+
   (full?'<p class="small-note">That is the most ('+MAX_STANDBY_PRESETS+'). Remove one to add another.</p>':
-  '<div class="standby-add"><input class="input" id="sbName" maxlength="60" placeholder="Section name (e.g. Praise & Worship)" aria-label="Section name" value="'+e(standbyForm.name)+'"><div class="standby-asset-row"><select id="sbAsset" aria-label="Standby image">'+assetOpts+'</select><button class="button" type="button" data-extras="sb-upload">Upload</button></div><input class="input" id="sbObsScene" list="obsSceneOptions" maxlength="120" placeholder="OBS scene (optional)" aria-label="OBS scene (optional)" value="'+e(standbyForm.obsScene)+'"><button class="button primary" type="button" data-extras="sb-add">Add</button></div>');
+  '<div class="standby-add'+(editing?' editing':'')+'"><input class="input" id="sbName" maxlength="60" placeholder="Section name" aria-label="Section name" value="'+e(standbyForm.name)+'"><div class="standby-asset-row"><select id="sbAsset" aria-label="Standby image">'+assetOpts+'</select><button class="button" type="button" data-extras="sb-upload">Upload</button></div><input class="input" id="sbObsScene" list="obsSceneOptions" maxlength="120" placeholder="OBS scene (optional)" aria-label="OBS scene (optional)" value="'+e(standbyForm.obsScene)+'"><div class="standby-form-btns"><button class="button primary" type="button" data-extras="sb-add">'+(editing?'Save':'Add')+'</button>'+(editing?'<button class="button" type="button" data-extras="sb-cancel">Cancel</button>':'')+'</div></div>');
  $('sbName')?.addEventListener('input',ev=>{standbyForm.name=ev.target.value;});
  $('sbAsset')?.addEventListener('change',ev=>{standbyForm.assetId=ev.target.value;});
  $('sbObsScene')?.addEventListener('input',ev=>{standbyForm.obsScene=ev.target.value;});
- $('sbObsScene')?.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();addStandbyPreset();}});
+ $('sbObsScene')?.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();saveStandbyPreset();}});
 }
-async function addStandbyPreset(){
+function editStandbyPreset(id){
+ const preset=(hooks.settings().standbyPresets||[]).find(p=>p.id===id);if(!preset)return;
+ editingStandbyId=preset.id;
+ standbyForm.name=preset.name;standbyForm.assetId=preset.assetId||'';standbyForm.obsScene=preset.obsScene||'';
+ paintStandby();
+ $('sbName')?.focus();
+}
+function cancelStandbyEdit(){
+ editingStandbyId='';standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';
+ paintStandby();
+}
+let pendingOrder=null,workingOrder=null,lastMove=null;
+async function moveStandbyPreset(id,delta){
+ const base=pendingOrder||workingOrder||hooks.settings().standbyPresets||[];
+ const i=base.findIndex(p=>p.id===id),to=i+delta;
+ if(i<0||to<0||to>=base.length)return;
+ const list=[...base];
+ [list[i],list[to]]=[list[to],list[i]];
+ pendingOrder=list;lastMove={id,delta};
+ if(workingOrder)return;
+ let ok=false;
+ try{
+  while(pendingOrder){
+   workingOrder=pendingOrder;pendingOrder=null;
+   ok=await hooks.changeSettings({standbyPresets:workingOrder});
+   if(!ok){pendingOrder=null;break;}
+  }
+ }finally{workingOrder=null;}
+ if(!ok||!lastMove)return;
+ const box=$('standbySection');if(!box)return;
+ const primary=lastMove.delta<0?'sb-up':'sb-down',fallback=lastMove.delta<0?'sb-down':'sb-up';
+ const find=action=>[...box.querySelectorAll('[data-extras="'+action+'"]')].find(el=>el.dataset.sb===lastMove.id&&!el.disabled);
+ (find(primary)||find(fallback))?.focus();
+}
+async function saveStandbyPreset(){
  const name=standbyForm.name.trim(),assetId=standbyForm.assetId,obsScene=standbyForm.obsScene.trim(),list=hooks.settings().standbyPresets||[];
  if(!name)return hooks.toast('Give the standby screen a section name.');
  if(!assetId&&!obsScene)return hooks.toast('Choose or upload an image, or enter an OBS scene.');
+ if(editingStandbyId){
+  const idx=list.findIndex(p=>p.id===editingStandbyId);
+  if(idx<0){cancelStandbyEdit();return;}
+  const updated={id:editingStandbyId,name,assetId,obsScene};
+  const nextList=list.map((p,i)=>i===idx?updated:p);
+  const active=hooks.getLiveStandby?.()||{};
+  const wasActive=active.id===editingStandbyId;
+  const ok=await hooks.changeSettings({standbyPresets:nextList});
+  if(ok){
+   editingStandbyId='';standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';
+   if(wasActive)await hooks.selectStandby?.(updated,{hideNow:false,quiet:true});
+   hooks.toast('Saved '+name+'.');
+   paintStandby();
+  }
+  return;
+ }
  if(list.length>=MAX_STANDBY_PRESETS)return hooks.toast('That is the most ('+MAX_STANDBY_PRESETS+'). Remove one to add another.');
  const preset={id:'sb-'+Date.now().toString(36),name,assetId,obsScene};
  const ok=await hooks.changeSettings({standbyPresets:[...list,preset]});
@@ -294,9 +353,13 @@ document.addEventListener('click',ev=>{
  const a=t.dataset.extras;
  if(a==='screens-refresh')loadScreens();
  else if(a==='sb-upload')hooks.uploadStandbyImage?.();
- else if(a==='sb-add')addStandbyPreset();
- else if(a==='sb-use'){const preset=(hooks.settings().standbyPresets||[]).find(p=>p.id===t.dataset.sb);if(preset){const active=hooks.getLiveStandby?.()||{};const same=(preset.id&&active.id===preset.id)||(preset.assetId&&active.assetId===preset.assetId&&preset.obsScene===active.obsScene);hooks.selectStandby?.(preset,{hideNow:same});}}
- else if(a==='sb-remove')hooks.changeSettings({standbyPresets:(hooks.settings().standbyPresets||[]).filter(p=>p.id!==t.dataset.sb)});
+ else if(a==='sb-add')saveStandbyPreset();
+ else if(a==='sb-cancel')cancelStandbyEdit();
+ else if(a==='sb-edit')editStandbyPreset(t.dataset.sb);
+ else if(a==='sb-up')moveStandbyPreset(t.dataset.sb,-1);
+ else if(a==='sb-down')moveStandbyPreset(t.dataset.sb,1);
+ else if(a==='sb-use'){const id=t.dataset.sb,preset=(hooks.settings().standbyPresets||[]).find(p=>p.id===id);if(preset){const active=hooks.getLiveStandby?.()||{};const same=(preset.id&&active.id===preset.id)||(preset.assetId&&active.assetId===preset.assetId&&preset.obsScene===active.obsScene);Promise.resolve(hooks.selectStandby?.(preset,{hideNow:same})).then(()=>{const box=$('standbySection');if(!box)return;const btn=[...box.querySelectorAll('[data-extras="sb-use"]')].find(el=>el.dataset.sb===id&&!el.disabled)||[...box.querySelectorAll('[data-extras="sb-edit"]')].find(el=>el.dataset.sb===id);btn?.focus();});}}
+ else if(a==='sb-remove'){if(editingStandbyId===t.dataset.sb)cancelStandbyEdit();hooks.changeSettings({standbyPresets:(hooks.settings().standbyPresets||[]).filter(p=>p.id!==t.dataset.sb)});}
  else if(a==='qt-add')addQuickText();
  else if(a==='qt-send'){const preset=(hooks.settings().quickTexts||[]).find(q=>q.id===t.dataset.qt);if(preset)hooks.sendQuickText(preset);}
  else if(a==='qt-remove')hooks.changeSettings({quickTexts:(hooks.settings().quickTexts||[]).filter(q=>q.id!==t.dataset.qt)});
@@ -309,4 +372,10 @@ document.addEventListener('click',ev=>{
  else if(a==='backup-confirm')restoreBackup(t.dataset.backup);
  else if(a==='diag-copy')copyReport();
  else if(a==='diag-refresh'){copyNote='';loadDiagnostics();}
+});
+// If live standby state changed while the operator was typing in a Standby field, refresh once focus leaves the form.
+document.addEventListener('focusout',ev=>{
+ if(hooks&&ev.target?.closest?.('#standbySection')&&ev.target.matches?.('input,select,textarea')){
+  requestAnimationFrame(()=>hooks.syncStandbySection?.());
+ }
 });

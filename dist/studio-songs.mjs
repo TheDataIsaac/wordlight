@@ -64,11 +64,11 @@ function cardSnippet(s,query){
 }
 
 export function songResultsMarkup({state,view,selectedId,highlightIndex,button}){
- if(!state.error&&state.freeshow!==undefined&&!state.native&&!state.freeshow&&!state.query){
+ if(!state.error&&state.native!==undefined&&!state.native&&!state.freeshow&&!state.query){
   return '<div class="empty-songs"><p><strong>No songs yet.</strong> Import songs from EasyWorship, ProPresenter, SongSelect, OpenLyrics, ChordPro, plain text or a Wordlight library file, or type a new one.</p>'+button('Import songs','song-import-open','upload','primary')+' '+button('New song','song-new','plus')+'</div>';
  }
  if(state.error)return button('Retry','song-retry');
- if(!state.items.length&&state.query.trim()&&state.freeshow!==undefined){
+ if(!state.items.length&&state.query.trim()&&state.native!==undefined){
   return '<p class="small-note">Not in the library.</p>'+button('Put these words on screen','song-capture-query','arrow','primary');
  }
  const q=state.query||'';
@@ -77,7 +77,7 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
   if(view==='cards'){
    return '<div class="song-hit song-card'+(active?' active':'')+'">'+
     '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-     '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songBadge(s)+esc(s.artist||s.category)+'</small></div>'+
+     '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songBadge(s)+(s.artist||s.category?'<span class="song-card-artist">'+esc(s.artist||s.category)+'</span>':'')+'</small></div>'+
      cardSnippet(s,q)+
     '</button>'+
     '<div class="song-card-foot">'+sectionPills(s,i)+
@@ -88,7 +88,7 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
   const snippetHtml=s.line?(matchBadge(s)+(s.section?esc(s.section)+': ':'')+highlightText(s.line,q)):(s.preview?.first?(matchBadge(s)+highlightText(s.preview.first,q)):'');
   return '<div class="song-hit song-compact'+(active?' active':'')+'">'+
    '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-    '<span>'+highlightText(s.name,q)+'</span><small>'+songBadge(s)+esc(s.artist||s.category)+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
+    '<span>'+highlightText(s.name,q)+'</span><small>'+songBadge(s)+(s.artist||s.category?'<span class="song-card-artist">'+esc(s.artist||s.category)+'</span>':'')+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
    '</button>'+
    '<button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button>'+
    '<button type="button" class="button sm" data-action="song-send" data-song-index="'+i+'" title="Put this part on screen">Send</button>'+

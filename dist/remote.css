@@ -68,6 +68,7 @@ textarea{padding:10px 12px;resize:vertical}
 .live{position:relative;overflow:hidden;padding:14px 14px 10px}
 .live::before{content:'';position:absolute;left:0;right:0;top:0;height:4px;background:var(--live)}
 .live.blanked::before{background:var(--idle)}
+.live.standby::before{background:var(--pick)}
 .live-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
 .badge{background:var(--live);color:var(--live-text);font-weight:700;font-size:12px;letter-spacing:.1em;padding:3px 8px;border-radius:6px}
 .badge.hidden-screen{background:var(--idle)}
@@ -82,7 +83,7 @@ textarea{padding:10px 12px;resize:vertical}
 .theme-chip{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:1px 7px}
 #livePosition{margin-left:auto;font-variant-numeric:tabular-nums}
 .live-text{white-space:pre-line;font-size:16px;max-height:5.6em;overflow:hidden;margin:4px 0}
-.live.blanked .live-text,.live.blanked h2{opacity:.45}
+.live.blanked .live-text,.live.blanked h2{opacity:.65}
 /* Markdown on the live slide: headings, quotes and list items laid out from plain text. */
 .live-text.live-blocks{white-space:normal;max-height:9.5em}
 .live-blocks>div{margin:0 0 3px}
@@ -99,7 +100,8 @@ textarea{padding:10px 12px;resize:vertical}
 .tabs button{min-height:44px;padding:0 2px;font-size:14px;font-weight:600;border-radius:10px;color:var(--muted)}
 .tabs button[aria-selected="true"]{background:var(--pick-soft);border-color:var(--pick);color:var(--text);box-shadow:inset 0 -2px 0 var(--pick)}
 
-.bible-row{display:grid;grid-template-columns:1fr 92px;gap:8px}
+.bible-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(132px,auto);gap:8px}
+.bible-row select{max-width:164px}
 .bible-row input{font-size:18px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips:empty{display:none}
@@ -163,7 +165,8 @@ textarea{padding:10px 12px;resize:vertical}
 .controls{position:fixed;left:0;right:0;bottom:0;z-index:4;display:grid;grid-template-columns:1fr 84px 1fr;gap:8px;padding:8px 14px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--border)}
 .step{min-height:60px;padding:0 6px;font-size:18px;font-weight:700;border-radius:14px}
 .step.hide{font-size:13px;font-weight:600;line-height:1.2}
-.step.hide.restore{background:var(--live-soft);border-color:var(--live);color:var(--text)}
+.step.hide.restore{background:rgba(34,197,94,.16);border-color:var(--ok);color:var(--text)}
+:root[data-theme="light"] .step.hide.restore{background:rgba(22,163,74,.14)}
 #next{background:var(--send);border-color:var(--send);color:var(--send-text)}
 #next:hover{background:var(--send-hover)}
 /* Verses found by their words: two lines of each verse, so the right one can be told apart. */
