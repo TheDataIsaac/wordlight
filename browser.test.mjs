@@ -920,5 +920,9 @@ test('Trying text slides from a song leaves one blank Presentation, a refused se
  assert.equal((await liveState()).blank,false,'choosing it leaves the slide up');
  await run("document.querySelector('#toast .toast-action').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===true&&s.live.standby.label==='Offering')",'the standby screen');
+ const now=(await(await fetch(site+'api/state')).json()).live;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...now,standby:{label:'Offering',obsScene:'Section Offering'},updated:now.updated+1}})});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.standby.id&&document.querySelector('#standbySelect').value==='offering')",'the saved screen, found by its OBS scene alone');
+ assert.ok(!(await run("!!document.querySelector('#standbySelect option[value=__current]')")),'it is not listed twice');
  assert.deepEqual(pageErrors,[],'no script error in the page');
 });

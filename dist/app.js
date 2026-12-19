@@ -651,7 +651,7 @@ function paintStandbyControl(){
  box.hidden=!isLocal;
  if(!isLocal)return;
  const presets=settings().standbyPresets||[],active=cleanStandby(live.standby);
- const match=presets.find(p=>(p.id&&active.id===p.id)||(p.assetId&&active.assetId===p.assetId&&p.obsScene===active.obsScene));
+ const match=presets.find(p=>(p.id&&active.id===p.id)||((p.assetId||p.obsScene)&&(p.assetId||'')===(active.assetId||'')&&(p.obsScene||'')===(active.obsScene||'')));
  const obs=getObsStatus(),groups=obs?.enabled&&obs.connected?groupScenes(obs.scenes||[]):[];
  const hasCustom=!match&&!!(active.assetId||active.obsScene);
  const val=match?match.id:hasCustom?'__current':'';
@@ -3241,8 +3241,9 @@ function renderGraphicsPanel(){
  const assetOpts=value=>'<option value="">None</option>'+(value&&!graphicsAssets.some(a=>a.id===value)?'<option value="'+value+'" selected>Current image</option>':'')+graphicsAssets.map(a=>'<option value="'+a.id+'" '+(a.id===value?'selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
  const num=(id,label,value,[min,max])=>'<label class="graphics-num">'+label+' <input class="input" id="'+id+'" type="number" min="'+min+'" max="'+max+'" value="'+e(value)+'"></label>';
  const toggle=(el,name)=>{const shown=air[el].visible;return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
- const offObs=el=>el==='timer'&&!cleanTimer(live.timer).onObs&&!air.timer.savedId&&!air.timer.onScreen;
- const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(air[el].visible?(offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':' <span class="graphics-on">on: '+[air[el].onScreen&&'projector',air[el].onObs&&'OBS'].filter(Boolean).join(' and ')+'</span>'):'')+'</legend>'+body+'<div class="field-row graphics-places"><span>Show on</span><label><input id="'+graphicsIds[el]+'OnScreen" type="checkbox" '+(g[el].onScreen?'checked':'')+'> Projector</label><label><input id="'+graphicsIds[el]+'OnObs" type="checkbox" '+(g[el].onObs?'checked':'')+'> OBS</label></div></fieldset>';
+ const offObs=el=>el==='timer'&&air.timer.onObs&&!air.timer.savedId&&!cleanTimer(live.timer).onObs;
+ const places=el=>[air[el].onScreen&&'projector',air[el].onObs&&!offObs(el)&&'OBS'].filter(Boolean).join(' and ');
+ const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(air[el].visible&&places(el)?' <span class="graphics-on">on: '+places(el)+'</span>':'')+(air[el].visible&&offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':'')+'</legend>'+body+'<div class="field-row graphics-places"><span>Show on</span><label><input id="'+graphicsIds[el]+'OnScreen" type="checkbox" '+(g[el].onScreen?'checked':'')+'> Projector</label><label><input id="'+graphicsIds[el]+'OnObs" type="checkbox" '+(g[el].onObs?'checked':'')+'> OBS</label></div></fieldset>';
  const margins=(id,item)=>num(id+'Margin','From the side',item.margin,GRAPHICS_LIMITS.margin)+num(id+'MarginY','From the top or bottom',item.marginY,GRAPHICS_LIMITS.marginY);
  const saved=settings().savedGraphics||[],editing=saved.find(s=>s.id===savedEditing);
  const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,label,max)=>'<label class="graphics-text">'+label+' <input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'"></label>';

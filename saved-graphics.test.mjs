@@ -68,6 +68,8 @@ test('words can be plain or boxed, readable on a light box, at their own distanc
  assert.ok(html.includes('&lt;i&gt;Faith'));
  assert.ok(html.indexOf('"name"')<html.indexOf('"logo"'),'the logo stays in front');
  assert.equal(cleanGraphics({card:{margin:120}}).card.marginY,120,'one margin still sets both, as before');
+ const far=position=>graphicsMarkup({card:{visible:true,title:'Faith',position,margin:700}});
+ assert.ok(far('top-left').includes('max-width:1220px')&&!far('top-center').includes('max-width'),'set far in from the side, the words still end at the edge of the screen');
  const tiles=savedGraphicsMarkup([{...saved('title'),name:'<b>'}],{edit:true});
  assert.ok(tiles.includes('&lt;b&gt;')&&tiles.includes('data-saved-text="title"')&&tiles.includes('graphics-saved-remove'));
 });

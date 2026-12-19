@@ -61,8 +61,10 @@ export function placement(position,margin,marginY=margin){
 // Dark words on a light box, white words on a dark one.
 const isLight=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)).reduce((sum,v,i)=>sum+v*[.299,.587,.114][i],0)>150;
 function wordsMarkup(kind,w){
+ // Words set far in from a side still end at the edge of the screen; placed in the middle they have the full width.
+ const room=w.position.endsWith('center')||1920-w.margin>=1500?'':';max-width:'+Math.max(200,1920-w.margin)+'px';
  const look=w.box?';background:'+w.color+'e0'+(isLight(w.color)?';color:#111827':''):'';
- return '<div class="graphics-card'+(w.box?'':' graphics-card-plain')+'" data-graphics-kind="'+kind+'" data-from="'+w.position.split('-')[0]+'" style="'+placement(w.position,w.margin,w.marginY)+';text-align:'+(w.position.endsWith('right')?'right':w.position.endsWith('center')?'center':'left')+';font-size:'+Math.round(56*w.size/100)+'px'+look+'">'+(w.title.trim()?'<div class="graphics-card-title">'+esc(w.title)+'</div>':'')+(w.subtitle.trim()?'<div class="graphics-card-subtitle">'+esc(w.subtitle)+'</div>':'')+'</div>';
+ return '<div class="graphics-card'+(w.box?'':' graphics-card-plain')+'" data-graphics-kind="'+kind+'" data-from="'+w.position.split('-')[0]+'" style="'+placement(w.position,w.margin,w.marginY)+room+';text-align:'+(w.position.endsWith('right')?'right':w.position.endsWith('center')?'center':'left')+';font-size:'+Math.round(56*w.size/100)+'px'+look+'">'+(w.title.trim()?'<div class="graphics-card-title">'+esc(w.title)+'</div>':'')+(w.subtitle.trim()?'<div class="graphics-card-subtitle">'+esc(w.subtitle)+'</div>':'')+'</div>';
 }
 // Markup for the graphics canvas. The timer element is a placeholder whose text and visibility the shared timer loop
 // updates; assetUrl maps an image id to its URL.

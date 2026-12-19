@@ -333,7 +333,7 @@ Hold a tab count of one: if a second studio tab saves first, the other tab loads
 The list beside **Hide screen** says what shows while the slides are hidden: black, or a standby screen set up in **Settings** (a picture, an OBS scene, or both). With OBS connected, every other OBS scene is at the bottom of the list, so one can be used without setting it up first; the projector goes dark for a scene that has no picture. **Keep “…” in this list** then adds it for next time, on the phone too.
 
 ## Graphics output
-`http://127.0.0.1:18765/?view=graphics&obs=1` is a transparent 1920 × 1080 page for an OBS Browser source above cameras and video. The graphics are their own layer, apart from the slides: they need no slide on screen, and the projector shows only those ticked for it. **Graphics** in the studio sets them up:
+`http://127.0.0.1:18765/?view=graphics&obs=1` is a transparent 1920 × 1080 page for an OBS Browser source above cameras and video. An OBS without a browser, such as the church's, shows the same graphics through the `graphics` channel of the Wordlight source. The graphics are their own layer, apart from the slides: they need no slide on screen, and the projector shows only those ticked for it. **Graphics** in the studio sets them up:
 - **Logo**: an image you upload, with its position, size and opacity.
 - **Timer**: the same timer as the slides (start, pause and reset in Timer), with its own position, size and an option to hide at 0:00. Turn the slide timer overlay off if both would be visible in OBS.
 - **Background**: a holding colour or image that covers everything under it. It is off until you press Show.
