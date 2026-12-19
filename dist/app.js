@@ -3,7 +3,7 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,clearItemDraft} from './library.mjs';
+import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,clearItemDraft,showMarks,mergeShow} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
@@ -1778,24 +1778,29 @@ const unsaved=()=>saveRevision!==savedRevision;
 let serverSavedAt=0;
 // Saves sent since the last one the companion confirmed, by id. Any of them may have arrived with only its answer lost.
 const sentSaves=new Map();
-// The last library both sides agreed on, kept across reloads: its time, and when each of its shows last changed. A show
-// that differs from this was changed in this tab. Times alone can't say that: a later edit may lack newer work.
+// The last library both sides agreed on, kept across reloads: its time, when each of its shows last changed, and a mark
+// of each item in them. A show that differs from this was changed in this tab, and the marks say which items. Times
+// alone can't say that: a later edit may lack newer work.
 const ACKED_KEY='wordlight-library-acked',showStamps=lib=>Object.fromEntries(lib.shows.map(s=>[s.id,Number(s.updated)||0]));
 let acked=null;try{acked=JSON.parse(localStorage.getItem(ACKED_KEY));}catch{}
-function confirmSave(savedAt,shows){
- serverSavedAt=Number(savedAt);sentSaves.clear();acked={savedAt:serverSavedAt,shows};
+// A show that cannot be read gets no marks; its edits are then kept as a copy.
+const marksOf=show=>{try{return showMarks(show);}catch{return null;}};
+// A show that has not changed since the last agreed save keeps its marks, so a save marks only the show being edited.
+const libraryMarks=(lib,reuse=false)=>Object.fromEntries(lib.shows.map(s=>[s.id,reuse&&acked?.marks?.[s.id]&&acked.shows[s.id]===Number(s.updated)?acked.marks[s.id]:marksOf(s)]));
+function confirmSave(savedAt,shows,marks){
+ serverSavedAt=Number(savedAt);sentSaves.clear();acked={savedAt:serverSavedAt,shows,marks};
  try{localStorage.setItem(ACKED_KEY,JSON.stringify(acked));}catch{}
 }
 async function flushLocalSave(){
  if(!isLocal||!unsaved()||saveInFlight)return;
- const revision=saveRevision;saveInFlight=true;let retryLater=true;
- const savedAt=library.savedAt,shows=showStamps(library),writeId=crypto.randomUUID();sentSaves.set(writeId,{savedAt,shows});
- try{await apiWrite({library,baseSavedAt:serverSavedAt,writeId});confirmSave(savedAt,shows);savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');}
+ const revision=saveRevision,savedAt=library.savedAt,shows=showStamps(library),marks=libraryMarks(library,true),writeId=crypto.randomUUID();
+ saveInFlight=true;let retryLater=true;sentSaves.set(writeId,{savedAt,shows,marks});
+ try{await apiWrite({library,baseSavedAt:serverSavedAt,writeId});confirmSave(savedAt,shows,marks);savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');}
  catch(err){
   // The companion holds a save from this tab and only the answer was lost. Carry on; a newer edit is sent next.
   const arrived=err.status===409?sentSaves.get(err.detail?.writeId):null;
-  if(arrived){confirmSave(arrived.savedAt,arrived.shows);if(arrived.savedAt===savedAt)savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');return;}
-  // Another tab saved first. This tab takes the newer shows instead of wiping them, and keeps its own edits as copies.
+  if(arrived){confirmSave(arrived.savedAt,arrived.shows,arrived.marks);if(arrived.savedAt===savedAt)savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');return;}
+  // Another studio saved first. This one takes the newer shows instead of wiping them, and puts its own edits into them.
   if(err.status===409){saveInFlight=false;await adoptServerLibrary();return;}
   localReachable=false;retryLater=err.status!==413;setSaveStatus('Not saved to this computer yet · kept in this browser');}
  // A failed save is tried again every 5 s while changes are still unsaved, even if the live stream stays connected,
@@ -1804,9 +1809,9 @@ async function flushLocalSave(){
 }
 // What a show holds, without when it was saved.
 const showContent=show=>JSON.stringify([show.draft,show.scenes,show.activeSceneId]);
-// Shows changed in this tab since the last agreed library. They become copies, so nothing typed is ever thrown away. A
-// show the other side deleted, and this tab never touched, stays deleted. With no agreed library yet, only the words
-// themselves can show a change: times can't, because an edit on an older copy can carry an older time.
+// Shows changed in this tab since the last agreed library. A show the other side deleted, and this tab never touched,
+// stays deleted. With no agreed library yet, only the words themselves can show a change: times can't, because an edit
+// on an older copy can carry an older time.
 function losingShows(mine,theirs){
  return mine.shows.filter(show=>{
   const other=theirs.shows.find(s=>s.id===show.id);
@@ -1816,11 +1821,28 @@ function losingShows(mine,theirs){
  });
 }
 const COPY_NAME=' (copy from this tab)';
+// Takes the companion's newer shows and puts this tab's unsaved edits into them, item by item. Only an edit that cannot
+// go in (both studios changed the same item, or the show is gone) is kept as a copy of the show, so nothing typed is
+// ever thrown away. This tab stays on the item and slide it was on.
 async function adoptServerLibrary(){
  try{
-  const s=await (await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(4000)})).json();
+  // A save from this tab that lands while the answer is on its way makes that answer old, so it is asked for again.
+  let s,before;do{before=serverSavedAt;s=await (await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(4000)})).json();}while(serverSavedAt!==before);
   const copyName=title=>title.endsWith(COPY_NAME)?title:title.slice(0,80)+COPY_NAME;
-  const mine=library,next=cleanLibrary(s.library,s.draft),agreed=showStamps(next),changed=losingShows(mine,next).map(show=>copyShow(show,copyName(show.draft.title)));
+  const mine=library,next=cleanLibrary(s.library,s.draft),agreed=showStamps(next),marks=libraryMarks(next),edited=losingShows(mine,next),changed=[],merges=[];
+  const here=activeShow(mine),openItem=here.activeSceneId,openMark=marksOf(here)?.items[openItem];let merged=false,sameItemOpen=false;
+  for(const show of mine.shows){
+   const at=next.shows.findIndex(x=>x.id===show.id),was=acked?.marks?.[show.id],isEdited=edited.includes(show);
+   if(at<0){if(isEdited)changed.push(show);continue;}
+   const base=isEdited?was:show===here?marksOf(show):null;
+   if(!base){if(isEdited)changed.push(show);merges.push({at,show,result:next.shows[at]});continue;}
+   const result=mergeShow(base,show,next.shows[at]);
+   if(result.conflict)changed.push(show);
+   if(result.changed)merged=true;
+   merges.push({at,show,result:result.show});
+  }
+  for(const [i,show] of changed.entries())changed[i]=copyShow(show,copyName(show.draft.title));
+  if(next.shows.some(x=>x.id===mine.activeShowId))next.activeShowId=mine.activeShowId;
   // The library holds 100 shows. Copies that do not fit are saved as a file at once (Import shows brings them back),
   // so no change is lost and the message never claims more than was kept.
   const room=Math.max(0,MAX_SHOWS-next.shows.length),copies=changed.slice(0,room),overflow=changed.slice(room);
@@ -1831,15 +1853,32 @@ async function adoptServerLibrary(){
    try{downloadJSON(file,'Wordlight changes kept from this tab');}
    catch{setSaveStatus('Not saved: the library is full');toast('The library is full and your changed shows could not be saved as a file, so this tab kept them. Export them (Shows, Export library), remove some shows, then reload.');return;}
   }
-  // Only the companion's own library is agreed. The copies are not on disk until a save says so, so a second conflict
-  // keeps them too.
-  confirmSave(next.savedAt||0,agreed);next.shows.push(...copies);library=next;draft=activeShow(library).draft;savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
-  if(copies.length){library.savedAt=Math.max(Date.now(),Number(library.savedAt||0)+1);saveRevision++;clearTimeout(saveTimer);saveTimer=setTimeout(flushLocalSave,450);}
+  // The same show objects are kept, so an Undo made before the merge still acts on its show. So is the open item's draft
+  // when its content has not changed: the panel stays as it is, and its boxes write to that draft.
+  for(const {at,show,result} of merges){
+   if(show===here&&result.activeSceneId===openItem&&openMark&&marksOf(result)?.items[openItem]===openMark){sameItemOpen=true;result.draft=Object.assign(show.draft,{title:result.draft.title});}
+   next.shows[at]=Object.assign(show,result);
+  }
+  // Only the companion's own library is agreed. This tab's edits and copies are not on disk until a save says so, so a
+  // second conflict keeps them too.
+  confirmSave(next.savedAt||0,agreed,marks);next.shows.push(...copies);library=next;draft=activeShow(library).draft;savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
+  if(copies.length||merged){library.savedAt=Math.max(Date.now(),Number(library.savedAt||0)+1);saveRevision++;clearTimeout(saveTimer);saveTimer=setTimeout(flushLocalSave,450);}
   try{saveLibrary(localStorage,library);}catch{}
-  setSaveStatus(copies.length?'Saving…':'Saved on this computer · loaded newer changes');render();
-  toast(overflow.length?'Another Wordlight tab saved newer changes and the library is full, so '+(overflow.length===1?'one of your changed shows was':overflow.length+' of your changed shows were')+' saved as a file in Downloads (“Wordlight changes kept from this tab”). Use Import shows to bring '+(overflow.length===1?'it':'them')+' back. Keep one tab open.':
-   copies.length?'Another Wordlight tab saved newer changes. Your changes are kept as “'+copies[0].draft.title+'”. Keep one tab open.':'Another Wordlight tab saved newer changes, so this tab has loaded them. Keep one tab open.');
- }catch{setSaveStatus('Reconnecting to local app…');}
+  setSaveStatus(copies.length||merged?'Saving…':'Saved on this computer');
+  // The panel is redrawn only if the item open here changed, so a box being typed in keeps its cursor.
+  render({panel:activeShow(library)!==here||!sameItemOpen});
+  if(overflow.length)toast('Another Wordlight tab saved newer changes and the library is full, so '+(overflow.length===1?'one of your changed shows was':overflow.length+' of your changed shows were')+' saved as a file in Downloads (“Wordlight changes kept from this tab”). Use Import shows to bring '+(overflow.length===1?'it':'them')+' back. Keep one tab open.');
+  else if(copies.length)toast('The other Wordlight studio changed the same item. Its version is here, and yours is kept as “'+copies[0].draft.title+'”.');
+ }catch(err){console.error(err);setSaveStatus('Reconnecting to local app…');}
+}
+// The other studio saved. Follow it now, so the next edit here starts from its work. An item name being typed is left
+// alone until it is finished. Saves that arrive while one is being followed are followed together, once, afterwards.
+let following=false,followAgain=false;
+async function followOtherStudio(saved){
+ if(Number(saved.savedAt)<=serverSavedAt||sentSaves.has(saved.writeId))return;
+ if(following){followAgain=true;return;}
+ following=true;
+ try{do{followAgain=false;while(saveInFlight||document.activeElement?.id==='itemName')await new Promise(r=>setTimeout(r,200));await adoptServerLibrary();}while(followAgain);}finally{following=false;}
 }
 // afterOutage: the companion restarted or the link came back, so a newer browser copy is the one to keep and save.
 async function reconcileWithCompanion(afterOutage=false){
@@ -1850,11 +1889,11 @@ async function reconcileWithCompanion(afterOutage=false){
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(serverLibrary.savedAt||0),arrived=sentSaves.get(s.writeId);
    // A save from this tab arrived and only its answer was lost.
-   if(arrived){confirmSave(arrived.savedAt,arrived.shows);if(arrived.savedAt===library.savedAt)savedRevision=saveRevision;}
+   if(arrived){confirmSave(arrived.savedAt,arrived.shows,arrived.marks);if(arrived.savedAt===library.savedAt)savedRevision=saveRevision;}
    // Same save on both sides: nothing to redraw, so the operator's cursor stays where it is.
    if(server===Number(library.savedAt)&&!unsaved())setSaveStatus('Saved on this computer');
-   // Another writer moved the companion on. Edits waiting here become copies; with none, this tab just follows.
-   else if(server>serverSavedAt){if(unsaved())await adoptServerLibrary();else{library=serverLibrary;draft=activeShow(library).draft;confirmSave(server,showStamps(library));savedRevision=saveRevision;try{saveLibrary(localStorage,library);}catch{}setSaveStatus('Saved on this computer · loaded newer changes');render();}}
+   // Another writer moved the companion on. This tab follows it, with any edits waiting here put into the newer shows.
+   else if(server>serverSavedAt)await adoptServerLibrary();
    // The companion is level or went back, for example after a restart from an older save. This tab's copy is the one to keep.
    else{if(server<serverSavedAt)serverSavedAt=server;if(afterOutage&&server<Number(library.savedAt))saveRevision++;if(unsaved())await flushLocalSave();else setSaveStatus('Saved on this computer');}
   }
@@ -1881,7 +1920,7 @@ async function connectLocal(){
    serverSavedAt=server;libraryError='';
    if(companionBehind||(edited&&!companionMoved)){draft=activeShow(library).draft;try{saveLibrary(localStorage,library);}catch{}saveRevision++;setSaveStatus('Saving…');flushLocalSave();}
    else if(edited)await adoptServerLibrary();
-   else{library=serverLibrary;draft=activeShow(library).draft;confirmSave(server,showStamps(library));try{saveLibrary(localStorage,library);}catch{}setSaveStatus('Saved on this computer');}
+   else{library=serverLibrary;draft=activeShow(library).draft;confirmSave(server,showStamps(library),libraryMarks(library));try{saveLibrary(localStorage,library);}catch{}setSaveStatus('Saved on this computer');}
   }
   if(validLive(s.live)){live=s.live;cacheLive();}
   // A slide that cannot be drawn must not stop the page from following the screens after it.
@@ -1891,7 +1930,7 @@ async function connectLocal(){
   const stream=new EventSource('/api/events?'+(isOutput?'view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&':'')+'delta=1');
   events=stream;lastEventAt=Date.now();
   stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);});
-  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
+  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.librarySaved&&!isOutput)followOtherStudio(data.librarySaved);if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
   stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
   let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
@@ -1912,7 +1951,7 @@ async function followRestoredLibrary(){
  try{
   const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error('not ready');const s=await r.json();
   library=cleanLibrary(s.library,s.draft);draft=activeShow(library).draft;serverSavedAt=Number(library.savedAt)||0;
-  confirmSave(serverSavedAt,showStamps(library));savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
+  confirmSave(serverSavedAt,showStamps(library),libraryMarks(library));savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
   try{saveLibrary(localStorage,library);}catch{}
   setSaveStatus('Saved on this computer');render();toast('Shows restored from backup.');
  }catch{toast('Shows were restored from a backup. Press F5 to see them.');}

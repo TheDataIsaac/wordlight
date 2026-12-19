@@ -598,6 +598,11 @@ function broadcast(liveOp=null){
  }
  remote.liveChanged(state.live);obsWs.liveChanged(state.live);broadcastStage();refreshStageNextVerse(state.live);
 }
+// Other open studios (the second laptop) hear about each save, so they follow it and their next edit starts from it.
+function announceShowsSaved(){
+ const message='data: '+JSON.stringify({librarySaved:{savedAt:Number(state.library.savedAt)||0,writeId:lastWriteId}})+'\n\n';
+ for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
+}
 // OBS scene sync status for open studios (connected, current scene, last error). Never includes the password.
 function broadcastObsStatus(status){const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 // One message to one open stream. A stream that has already ended is skipped, and one with more than limit bytes still
@@ -858,7 +863,7 @@ async function handle(req,res){
     if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);answer={ok:true,updated:nextLive.updated,saveFailed:!await keepScreen()};return;}
     // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
     try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
-    if(update.library||update.draft)remote.showsChanged?.();
+    if(update.library||update.draft){remote.showsChanged?.();announceShowsSaved();}
     if(nextLive!==previous.live)broadcast(liveOpToSend||diffLiveOp(previous.live,nextLive));
    });
    if(answer.stale){json(res,409,{error:'Another tab saved newer changes.',stale:true,savedAt:Number(state.library?.savedAt||0),writeId:lastWriteId});return;}

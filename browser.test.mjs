@@ -92,8 +92,8 @@ test('A second tab does not lose shows: the first tab follows it instead of repl
  await run("document.querySelector('#sessionTitle').value='Edited in the old tab';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}))");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.id==='second-tab-show'))&&(document.querySelector('#toast').textContent.includes('Another Wordlight tab')||true)",'the show to stay');
  await wait(1200);
- assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)"),shows+2,'the other tab\u2019s show was kept, and this tab\u2019s edit stays as a copy');
- assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Edited in the old tab (copy from this tab)'))"),true);
+ assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)"),shows+1,'the other tab\u2019s show was kept, with no copy made');
+ assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.filter(x=>x.draft.title==='Edited in the old tab').length)"),1,'this tab\u2019s edit is in the show itself');
 });
 test('A new song is saved to the song library as well as the show',{skip},async()=>{
  await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
@@ -265,17 +265,18 @@ test('A save whose answer was lost, followed by another edit, keeps that edit',{
  await run(restoreFetch);
  assert.equal(await run("document.querySelector('#sessionTitle').value"),'Second must survive');
 });
-test('After an outage, a tab with older shows keeps its edits as a copy and does not overwrite newer work',{skip},async()=>{
+test('After an outage, a tab with older shows puts its edits into the newer work without overwriting it',{skip},async()=>{
  await open();await editTitle('Before the outage');await until(savedTitle('Before the outage'),'a clean start');await wait(600);
  await cdp('Network.enable');await cdp('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:-1,uploadThroughput:-1});await wait(300);
  await editTitle('Typed during the outage');await wait(800);
  const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library),gone=next.shows.find(x=>x.id!==next.activeShowId);next.shows=next.shows.filter(x=>x!==gone);next.shows.push({...structuredClone(next.shows[0]),id:'other-writer-show'});next.savedAt=Date.now()+60000;
  assert.equal((await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})})).status,200);
  await cdp('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
- await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Typed during the outage (copy from this tab)'))",'the typed edit to be kept as a copy');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Typed during the outage'))",'the typed edit to reach the newer shows');
  const after=await (await fetch(site+'api/state')).json();
  assert.ok(after.library.shows.some(x=>x.id==='other-writer-show'),'the other writer\u2019s show is still there');
- assert.ok(!after.library.shows.some(x=>x.draft.title===gone.draft.title+' (copy from this tab)'),'a show deleted elsewhere and untouched here stays deleted');
+ assert.ok(!after.library.shows.some(x=>x.draft.title==='Typed during the outage (copy from this tab)'),'and no copy was needed');
+ assert.ok(!after.library.shows.some(x=>x.id===gone.id||x.draft.title===gone.draft.title+' (copy from this tab)'),'a show deleted elsewhere and untouched here stays deleted');
 });
 test('A verse step that finishes late never replaces a newer screen, and stays in preview',{skip},async()=>{
  await open();await run("document.querySelector('[data-tab=passage]')?.click()");await until("document.querySelector('#referenceLookup')!==null",'the Bible panel');
@@ -334,12 +335,15 @@ test('A studio that opens during a save failure is told straight away',{skip},as
  assert.match(first,/"saveProblem":true/);
  await rm(blocker,{recursive:true,force:true});
 });
+// This tab follows another studio's save within moments, so an old browser copy is kept aside first and put back later.
+const keepOldCopy="window.oldCopy=['wordlight-library','wordlight-library-acked'].map(k=>[k,localStorage.getItem(k)])";
 test('A reload never lets an old browser copy replace newer work, and its edit is kept as a copy',{skip},async()=>{
- await open();await editTitle('Agreed title');await until(savedTitle('Agreed title'),'a clean start');await wait(600);
- const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library);next.shows.find(x=>x.id===next.activeShowId).draft.brand='NEWER WORK';next.savedAt=Date.now()+200000;
+ await open();await editTitle('Agreed title');await until(savedTitle('Agreed title'),'a clean start');await wait(600);await run(keepOldCopy);
+ const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library);Object.assign(next.shows.find(x=>x.id===next.activeShowId).draft,{brand:'NEWER WORK',title:'Newer title'});next.savedAt=Date.now()+200000;
  assert.equal((await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})})).status,200);
  // The browser's stored copy gets a later edit made on the old library, then the page reloads.
- await run("(()=>{const l=JSON.parse(localStorage.getItem('wordlight-library'));const a=l.shows.find(x=>x.id===l.activeShowId);a.draft.title='Old copy edit';a.updated=Date.now()+300000;l.savedAt=Date.now()+300000;localStorage.setItem('wordlight-library',JSON.stringify(l));})()");
+ await until("document.querySelector('#sessionTitle').value==='Newer title'",'this tab to follow the newer work');await wait(400);
+ await run("(()=>{for(const [k,v] of window.oldCopy)localStorage.setItem(k,v);const l=JSON.parse(localStorage.getItem('wordlight-library'));const a=l.shows.find(x=>x.id===l.activeShowId);a.draft.title='Old copy edit';a.updated=Date.now()+300000;l.savedAt=Date.now()+300000;localStorage.setItem('wordlight-library',JSON.stringify(l));})()");
  await open();
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Old copy edit (copy from this tab)'))",'the old edit to be kept as a copy');
  const after=await (await fetch(site+'api/state')).json();
@@ -353,19 +357,19 @@ test('A save from another tab with the very same time is not mistaken for this t
  await run(restoreFetch);
 });
 test('With no agreed library yet, an edit on an older copy is still kept',{skip},async()=>{
- await open();await editTitle('Agreed before the update');await until(savedTitle('Agreed before the update'),'a clean start');await wait(600);
+ await open();await editTitle('Agreed before the update');await until(savedTitle('Agreed before the update'),'a clean start');await wait(600);await run(keepOldCopy);
  const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library);next.shows.find(x=>x.id===next.activeShowId).draft.brand='COMPANION BRAND';next.savedAt=Date.now()+400000;next.shows.find(x=>x.id===next.activeShowId).updated=next.savedAt;
  assert.equal((await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})})).status,200);
- await run("(()=>{localStorage.removeItem('wordlight-library-acked');const l=JSON.parse(localStorage.getItem('wordlight-library'));l.shows.find(x=>x.id===l.activeShowId).draft.title='Edit from before the update';l.savedAt=Date.now()+1000;localStorage.setItem('wordlight-library',JSON.stringify(l));})()");
+ await wait(1000);
+ await run("(()=>{for(const [k,v] of window.oldCopy)localStorage.setItem(k,v);localStorage.removeItem('wordlight-library-acked');const l=JSON.parse(localStorage.getItem('wordlight-library'));l.shows.find(x=>x.id===l.activeShowId).draft.title='Edit from before the update';l.savedAt=Date.now()+1000;localStorage.setItem('wordlight-library',JSON.stringify(l));})()");
  await open();
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Edit from before the update (copy from this tab)'))",'the edit to be kept as a copy');
 });
 test('A second conflict before the first copy is saved keeps that copy, under one name',{skip},async()=>{
  await open();await editTitle('Clean before conflicts');await until(savedTitle('Clean before conflicts'),'a clean start');await wait(600);
- const other=async(brand,ahead)=>{const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library);next.shows.find(x=>x.id===next.activeShowId).draft.brand=brand;next.savedAt=Date.now()+ahead;return fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})});};
- assert.equal((await other('REMOTE ONE',500000)).status,200);
- await run("window.realFetch=window.fetch;let done=false;window.fetch=async(u,o)=>{if(!done&&u==='/api/state'&&o?.body?.includes('Only here (copy from this tab)')){done=true;const s=await window.realFetch('/api/state').then(r=>r.json());const next=structuredClone(s.library);next.shows.find(x=>x.id===next.activeShowId).draft.brand='REMOTE TWO';next.savedAt=Date.now()+600000;await window.realFetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})});}return window.realFetch(u,o);}");
- await editTitle('Only here');
+ const other=async(brand,ahead)=>{const s=await (await fetch(site+'api/state')).json(),next=structuredClone(s.library);Object.assign(next.shows.find(x=>x.id===next.activeShowId).draft,{brand,title:brand});next.savedAt=Date.now()+ahead;return fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})});};
+ await run("window.realFetch=window.fetch;let done=false;window.fetch=async(u,o)=>{if(!done&&u==='/api/state'&&o?.body?.includes('Only here (copy from this tab)')){done=true;const s=await window.realFetch('/api/state').then(r=>r.json());const next=structuredClone(s.library);Object.assign(next.shows.find(x=>x.id===next.activeShowId).draft,{brand:'REMOTE TWO',title:'REMOTE TWO'});next.savedAt=Date.now()+600000;await window.realFetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt})});}return window.realFetch(u,o);}");
+ await editTitle('Only here');assert.equal((await other('REMOTE ONE',500000)).status,200);
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Only here (copy from this tab)'))",'the copy to reach the disk');await run(restoreFetch);
  const after=await (await fetch(site+'api/state')).json();
  assert.equal(after.library.shows.find(x=>x.id===after.library.activeShowId).draft.brand,'REMOTE TWO');
@@ -556,9 +560,8 @@ test('When the library is full, changes from a stale tab are saved as a file ins
  await open();
  await run("window.__downloads=[];HTMLAnchorElement.prototype.click=function(){window.__downloads.push(this.download);}");
  const original=await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)");
- // Another tab fills the library to 100 shows.
- await run("fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);while(next.shows.length<100)next.shows.push({...structuredClone(next.shows[0]),id:'full-'+next.shows.length});next.savedAt=Date.now()+1000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
- await run("document.querySelector('#sessionTitle').value='Edited when full';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}))");
+ // This tab has an edit waiting when another tab changes the same title and fills the library to 100 shows.
+ await run("document.querySelector('#sessionTitle').value='Edited when full';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}));fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);while(next.shows.length<100)next.shows.push({...structuredClone(next.shows[0]),id:'full-'+next.shows.length});next.shows.find(x=>x.id===next.activeShowId).draft.title='Changed in the other tab';next.savedAt=Date.now()+1000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
  await until("window.__downloads.length>0",'the kept changes downloaded');
  assert.match(await run("window.__downloads[0]"),/Wordlight-changes-kept-from-this-tab/);
  assert.match(await run("document.querySelector('#toast').textContent"),/library is full/);
@@ -697,8 +700,7 @@ test('A full library with a stale tab whose show has an unreadable picture still
  const original=await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)");
  // Images cannot be read from now on, and another tab fills the library.
  await run("window.realFetch=window.fetch;window.fetch=(url,options)=>String(url).includes('/api/assets/')?Promise.reject(new Error('offline')):window.realFetch(url,options)");
- await run("fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);while(next.shows.length<100)next.shows.push({...structuredClone(next.shows[0]),id:'full-'+next.shows.length});next.savedAt=Date.now()+1000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
- await run("document.querySelector('#sessionTitle').value='Edited with a picture';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}))");
+ await run("document.querySelector('#sessionTitle').value='Edited with a picture';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}));fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);while(next.shows.length<100)next.shows.push({...structuredClone(next.shows[0]),id:'full-'+next.shows.length});next.shows.find(x=>x.id===next.activeShowId).draft.title='Changed in the other tab';next.savedAt=Date.now()+1000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
  await until("window.__downloads.length>0",'the changes saved as a file anyway');
  assert.match(await run("document.querySelector('#toast').textContent"),/library is full/);
  await run('window.fetch=window.realFetch');

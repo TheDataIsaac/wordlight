@@ -69,6 +69,47 @@ export function copyShow(show,title=show.draft.title){
  const draft=cleanDraft(copy(show.draft));draft.title=String(title).slice(0,100)||'Untitled show';
  return {id:crypto.randomUUID(),draft,updated:Date.now(),...clean};
 }
+// Two studios can be open at once, on two computers. These let one take the other's saved changes item by item, instead
+// of keeping a whole second copy of the service each time both were touched.
+function mark(text){
+ let a=0xdeadbeef,b=0x41c6ce57;
+ for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677);}
+ a=Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909);b=Math.imul(b^(b>>>16),2246822507)^Math.imul(a^(a>>>13),3266489909);
+ return (b>>>0).toString(36)+'-'+(a>>>0).toString(36);
+}
+// A short mark for the show's title and for each item, which changes only when the words, look or name change. Which
+// slide is selected is left out: looking at a slide is not an edit.
+export function showMarks(show){
+ const items={};
+ for(const s of show.scenes){const {title,previewId,selectedNoteId,...content}=cleanDraft(sceneDraft(show,s.id));items[s.id]=mark(JSON.stringify([s.name,content]));}
+ return {title:cleanDraft(show.draft).title,order:show.scenes.map(s=>s.id),items};
+}
+// was: the marks of this show at the last save both sides agreed on. Returns the show with both sides' changes, keeping
+// the item and slide selected in mine. conflict: both sides changed the same item (or title) in different ways; theirs is
+// used there, and the caller keeps mine as a copy. changed: the result holds something theirs does not.
+export function mergeShow(was,mine,theirs){
+ const m=showMarks(mine),t=showMarks(theirs),keep=new Map();let conflict=false;
+ for(const id of new Set([...t.order,...m.order])){
+  const mineEdited=m.items[id]!==was.items[id],theirsEdited=t.items[id]!==was.items[id];
+  if(mineEdited&&theirsEdited&&m.items[id]&&t.items[id]&&m.items[id]!==t.items[id])conflict=true;
+  // An item one side removed stays only if the other side edited it.
+  const from=mineEdited&&(!theirsEdited||!t.items[id])?mine:theirs;
+  if(from.scenes.some(s=>s.id===id))keep.set(id,from);
+ }
+ const same=(a,b)=>a.join()===b.join(),byMe=same(t.order,was.order),first=byMe?m.order:t.order,second=byMe?t.order:m.order;
+ const order=first.filter(id=>keep.has(id));
+ // Items only the other list has go after the item they followed there.
+ second.forEach((id,i)=>{if(!keep.has(id)||order.includes(id))return;const before=second.slice(0,i).reverse().find(x=>order.includes(x));order.splice(before?order.indexOf(before)+1:0,0,id);});
+ if(!order.length||order.length>MAX_SCENES)return {show:theirs,conflict:true,changed:false};
+ let title=t.title;
+ if(m.title!==was.title){if(t.title===was.title)title=m.title;else if(t.title!==m.title)conflict=true;}
+ const activeSceneId=[mine.activeSceneId,theirs.activeSceneId,order[0]].find(id=>order.includes(id));
+ const draft=copy(sceneDraft(keep.get(activeSceneId),activeSceneId));draft.title=title;
+ if(activeSceneId===mine.activeSceneId){draft.previewId=mine.draft.previewId;draft.selectedNoteId=mine.draft.selectedNoteId;}
+ const scenes=order.map(id=>{const from=keep.get(id),name=from.scenes.find(s=>s.id===id).name;return id===activeSceneId?{id,name}:{id,name,draft:copy(sceneDraft(from,id))};});
+ const changed=title!==t.title||!same(order,t.order)||order.some(id=>keep.get(id)===mine&&m.items[id]!==t.items[id]);
+ return {show:{id:theirs.id,draft,updated:changed?Math.max(Number(mine.updated)||0,(Number(theirs.updated)||0)+1):theirs.updated,scenes,activeSceneId},conflict,changed};
+}
 export function cleanLibrary(raw,legacy=DEFAULT){
  if(!raw){const show=createShow(legacy.title,legacy);return {format:'wordlight-library',version:1,activeShowId:show.id,shows:[show]};}
  if(raw.format!=='wordlight-library'||raw.version!==1||!Array.isArray(raw.shows)||!raw.shows.length)throw new Error('This is not a Wordlight show library.');
