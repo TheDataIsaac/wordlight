@@ -39,7 +39,7 @@ function loadCachedLive(){
  return {...snapshot(DEFAULT),slides:[],index:0,blank:true};
 }
 let live=loadCachedLive();
-let isLocal=false,events=null,connectTry=0,lastEventAt=0,eventWatchdog=null;
+let isLocal=false,events=null,connectTry=0,lastEventAt=0,eventWatchdog=null,streamHooksBound=false,lastSyncedLive=0;
 let buildSeen='',reloadTimer=null,reloadTries=0;
 let observer=null;const observed=new WeakSet(),drawnStages=new WeakMap();
 const channel='BroadcastChannel' in window?new BroadcastChannel('wordlight-screen-v1'):null;
@@ -65,8 +65,9 @@ function startFade(frame,cover){
  if(!cover)return;
  frame.append(cover);
  if(isLower||isTransparent)frame.firstElementChild.classList.add('fade-in');
- const done=()=>cover.remove();
- cover.addEventListener('animationend',done,{once:true});setTimeout(done,800);
+ let fallback=null;
+ const done=()=>{clearTimeout(fallback);cover.remove();};
+ cover.addEventListener('animationend',done,{once:true});fallback=setTimeout(done,800);
 }
 
 function ensureObserved(frame){
@@ -106,9 +107,13 @@ function drawLowerThird(frame,slide,style,blank,words,ltSettings){
 
 // Graphics come and go one by one: only what changed moves, so the logo never blinks when a title comes up.
 const graphicsDrawn=new Map();
+let lastGraphicsHtml='';
 function drawGraphics(frame){
- const next=document.createElement('div');next.innerHTML=graphicsMarkup(graphicsFor(live.graphics,'obs'));
+ const markup=graphicsMarkup(graphicsFor(live.graphics,'obs'));
  const canvas=frame.querySelector('.graphics-canvas');
+ if(canvas&&markup===lastGraphicsHtml)return;
+ lastGraphicsHtml=markup;
+ const next=document.createElement('div');next.innerHTML=markup;
  if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);return;}
  const onStage=kind=>canvas.querySelector('[data-graphics-kind="'+kind+'"]:not(.graphics-leaving)');
  for(const [i,kind] of GRAPHICS_KINDS.entries()){
@@ -137,7 +142,17 @@ function applyTimerAppearance(element,timer,scale=1){
  }
 }
 const timerOnView=timer=>isObsOutput?timer.onObs:timer.onScreen;
-let timerTickHandle=null;
+let timerTickHandle=null,cachedTimerSrc=null,cachedTimerApp=null,cachedTimerAppKey='',cachedGfxSrc=null,cachedGfxTimerSize=64;
+function timerLookCache(rawTimer,timer){
+ if(rawTimer!==cachedTimerSrc||!cachedTimerApp){
+  cachedTimerSrc=rawTimer;cachedTimerApp=cleanTimerAppearance(timer);cachedTimerAppKey=JSON.stringify(cachedTimerApp);
+ }
+ return {appearance:cachedTimerApp,key:cachedTimerAppKey};
+}
+function gfxTimerSize(rawGfx){
+ if(rawGfx!==cachedGfxSrc){cachedGfxSrc=rawGfx;cachedGfxTimerSize=cleanGraphics(rawGfx).timer.size;}
+ return cachedGfxTimerSize;
+}
 function scheduleTimerTick(timer){
  clearTimeout(timerTickHandle);timerTickHandle=null;
  if(!timer.running)return;
@@ -154,7 +169,8 @@ function paintTimers(){
  const timer=cleanTimer(live.timer);
  const hasDom=!!document.querySelector('.timer-overlay,[data-graphics-timer]');
  if(!timer.visible&&!hasDom)return;
- const now=Date.now(),value=timerValue(timer,now),state=timerState(timer,now),formatted=formatTimer(timerSigned(timer,now));
+ const now=Date.now(),signed=timerSigned(timer,now),value=Math.max(0,signed),state=timerState(timer,now),formatted=formatTimer(signed);
+ const {appearance,key:appKey}=timerLookCache(live.timer,timer);
  const paintState=el=>{for(const name of ['warning','expired','over'])el.classList.toggle(name,state===name&&name!=='warning');};
  const stage=$('#outputStage');
  const canvas=stage?.firstElementChild;
@@ -165,7 +181,7 @@ function paintTimers(){
   else{
    if(!overlay){overlay=document.createElement('div');overlay.className='timer-overlay';canvas.append(overlay);}
    const position=canvas.classList.contains('lower-canvas')?timer.position.replace('bottom','top'):timer.position;
-   const look=JSON.stringify(cleanTimerAppearance(timer))+position;
+   const look=appKey+position;
    if(overlay.dataset.look!==look){applyTimerAppearance(overlay,timer);overlay.dataset.position=position;overlay.dataset.look=look;}
    paintState(overlay);
    if(overlay.textContent!==formatted)overlay.textContent=formatted;
@@ -175,7 +191,7 @@ function paintTimers(){
  if(gTimer){
   const gSettings=live.graphics,shown=graphicsTimerShown(gSettings,timer,value,isGraphics?'obs':'screen');
   if(gTimer.hidden!==!shown)gTimer.hidden=!shown;
-  const appearance=cleanTimerAppearance(timer),scale=cleanGraphics(gSettings).timer.size/appearance.fontSize,look=JSON.stringify(appearance)+scale;
+  const scale=gfxTimerSize(gSettings)/appearance.fontSize,look=appKey+scale;
   if(gTimer.dataset.look!==look){applyTimerAppearance(gTimer,timer,scale);gTimer.dataset.look=look;}
   paintState(gTimer);
   if(gTimer.textContent!==formatted)gTimer.textContent=formatted;
@@ -198,15 +214,16 @@ async function fetchLiveNow(){
   const r=await fetch('/api/state?only=live',{cache:'no-store',signal:AbortSignal.timeout(4000)});
   if(!r.ok)return;
   const s=await r.json();
-  if(validLive(s.live)&&Number(s.live.updated||0)>=Number(live.updated||0)){live=s.live;renderOutput();}
+  if(validLive(s.live)&&Number(s.live.updated||0)>=Number(live.updated||0)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
  }catch{}
 }
 
 function receiveLive(next){
  if(validLive(next)&&Number(next.updated||0)>Number(live.updated||0)){live=next;renderOutput();}
 }
-if(channel)channel.onmessage=ev=>{if(ev.data?.type==='live')receiveLive(ev.data.live);};
-window.addEventListener('storage',ev=>{if(ev.key==='wordlight-live'&&ev.newValue){try{receiveLive(JSON.parse(ev.newValue));}catch{}}});
+const sseActive=()=>isLocal&&events&&events.readyState===EventSource.OPEN;
+if(channel)channel.onmessage=ev=>{if(!sseActive()&&ev.data?.type==='live')receiveLive(ev.data.live);};
+window.addEventListener('storage',ev=>{if(!sseActive()&&ev.key==='wordlight-live'&&ev.newValue){try{receiveLive(JSON.parse(ev.newValue));}catch{}}});
 
 async function sendOp(op){
  const base=Number(live.updated||0);
@@ -220,7 +237,7 @@ async function sendOp(op){
    if(!r.ok)return;
    const ans=await r.json().catch(()=>({}));
    if(ans.superseded){fetchLiveNow();return;}
-   if(Number(ans.updated||updated)>=Number(live.updated||0)){live={...applied,updated:ans.updated||updated};renderOutput();}
+   if(Number(ans.updated||updated)>=Number(live.updated||0)){live={...applied,updated:ans.updated||updated};lastSyncedLive=Number(live.updated||0);renderOutput();}
   }catch{}
  }else{
   live=applied;try{localStorage.setItem('wordlight-live',JSON.stringify(live));}catch{}
@@ -276,7 +293,7 @@ async function connectLocal(){
   if(!r.ok)throw new Error('not ready');
   const s=await r.json();if(s.app!=='wordlight')return;
   connectTry=0;isLocal=true;
-  if(validLive(s.live)){live=s.live;renderOutput();}
+  if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
   if(events)events.close();
   const stream=new EventSource('/api/events?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&delta=1');
   events=stream;lastEventAt=Date.now();
@@ -291,21 +308,31 @@ async function connectLocal(){
     if(data.liveOp){
      if(Number(data.liveOp.base)===Number(live.updated||0)){
       const applied=applyLiveOp(live,data.liveOp);
-      if(applied&&validLive(applied)){live=applied;renderOutput();return;}
+      if(applied&&validLive(applied)){
+       live=applied;lastSyncedLive=Number(applied.updated||0);
+       // The graphics output ignores pure slide-index/blank/highlight/lower-third steps when graphics and timer did not change.
+       if(isGraphics&&data.liveOp.graphics===undefined&&data.liveOp.timer===undefined)return;
+       renderOutput();return;
+      }
      }
      if(Number(data.liveOp.updated||0)>Number(live.updated||0))fetchLiveNow();
      return;
     }
-    if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;renderOutput();}
+    if(validLive(data.live)){
+     const u=Number(data.live.updated||0);
+     if(u===lastSyncedLive&&u===Number(live.updated||0))return;
+     if(u>=Number(live.updated||0)){live=data.live;lastSyncedLive=u;renderOutput();}
+    }
    }catch{}
   };
   stream.onerror=()=>{if(events!==stream)return;if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   let opened=false;
   stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();if(opened)fetchLiveNow();opened=true;};
-  if(!eventWatchdog){
-   eventWatchdog=setInterval(reviveLocalStream,10000);
+  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,10000);
+  if(!streamHooksBound){
+   streamHooksBound=true;
    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});
-   window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);if(events){events.close();events=null;}});
+   window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});
    window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});
   }
  }catch{
