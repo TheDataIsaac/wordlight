@@ -201,7 +201,7 @@ async function renameRetry(from,to){
 }
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,onStageConnect=null,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  let server=null,error='',configProblem='',generation=0;
@@ -504,7 +504,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   const info=await stat(filePath),stamp=info.mtimeMs+':'+info.size;
   if(cached&&cached.stamp===stamp){cached.checkedAt=now;return cached;}
   const raw=await readFile(filePath);
-  const entry={stamp,checkedAt:now,etag:'"'+stamp+'"',raw,gz:gzipSync(raw,{level:6}),br:brotliCompressSync(raw,{params:{[zc.BROTLI_PARAM_QUALITY]:5}})};
+  const entry={stamp,checkedAt:now,etag:'"'+stamp+'"',raw,gz:null,br:null};
   fileCache.set(name,entry);return entry;
  }
  async function serveFile(req,res,name,type,method){
@@ -514,7 +514,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    const common={'Content-Type':type,...baseHeaders,'Cache-Control':'no-cache','ETag':entry.etag,'Vary':'Accept-Encoding','Content-Security-Policy':csp};
    if(req.headers['if-none-match']===entry.etag){res.writeHead(304,common);res.end();return;}
    const enc=String(req.headers['accept-encoding']||'');
-   const [body,encoding]=enc.includes('br')?[entry.br,'br']:enc.includes('gzip')?[entry.gz,'gzip']:[entry.raw,''];
+   const [body,encoding]=enc.includes('br')?[entry.br||=brotliCompressSync(entry.raw,{params:{[zc.BROTLI_PARAM_QUALITY]:5}}),'br']:enc.includes('gzip')?[entry.gz||=gzipSync(entry.raw,{level:6}),'gzip']:[entry.raw,''];
    res.writeHead(200,{...common,'Content-Length':body.length,...(encoding?{'Content-Encoding':encoding}:{})});res.end(method==='HEAD'?undefined:body);
   }catch{send(res,404,{error:'Not found'});}
  }
@@ -646,6 +646,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    req.socket.setKeepAlive?.(true,15000);
    res.write('retry: 3000\n\ndata: '+JSON.stringify(stage())+'\n\n');
    const stream={res,key:session.key,generation};stageStreams.add(stream);
+   onStageConnect?.();
    const heartbeat=stream.heartbeat=setInterval(()=>{if(!streamValid(stream)){stageStreams.delete(stream);res.end();return;}res.write('event: ping\ndata: 1\n\n');},25000);
    req.on('close',()=>{clearInterval(heartbeat);stageStreams.delete(stream);});return;
   }

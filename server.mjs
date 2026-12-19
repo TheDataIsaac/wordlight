@@ -577,7 +577,7 @@ async function handleLocalAdmin(req,res,url){
    state={...state,library:nextLibrary,draft:activeShow(nextLibrary).draft};lastWriteId='';
    try{await persist();}catch{state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('The backup could not be saved as your shows. Nothing changed.'),{status:500});}
    const message='data: '+JSON.stringify({libraryRestored:true,savedAt:nextLibrary.savedAt})+'\n\n';
-   for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
+   for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
    remote.showsChanged?.();
    return {ok:true,name:restored.name,showCount:restored.showCount,activeTitle:restored.activeTitle,savedAt:nextLibrary.savedAt};
   });
@@ -604,7 +604,7 @@ function announceShowsSaved(){
  for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
 }
 // OBS scene sync status for open studios (connected, current scene, last error). Never includes the password.
-function broadcastObsStatus(status){const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
+function broadcastObsStatus(status){if(!studioClients.size)return;const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 // One message to one open stream. A stream that has already ended is skipped, and one with more than limit bytes still
 // unread is closed so its page reconnects and gets the latest state.
 function sendEvent(client,message,limit){
@@ -612,9 +612,22 @@ function sendEvent(client,message,limit){
  if(client.writableLength>limit){client.destroy();return;}
  client.write(message);
 }
-// The heartbeat is a named event rather than a comment, so a page can see that a quiet stream is still alive and
-// reconnect when the pings stop.
-const heartbeat=(res,limit)=>setInterval(()=>sendEvent(res,'event: ping\ndata: 1\n\n',limit),15000);
+// One shared heartbeat timer for all open SSE streams (a named event so pages can tell a quiet stream from a dead one).
+let heartbeatTimer=null;
+function syncHeartbeat(){
+ const active=clients.size+stageClients.size+listenClients.size;
+ if(active&&!heartbeatTimer){
+  heartbeatTimer=setInterval(()=>{
+   const ping='event: ping\ndata: 1\n\n';
+   for(const c of clients)sendEvent(c,ping,STUDIO_UNREAD_BYTES);
+   for(const c of stageClients)sendEvent(c,ping,1e6);
+   for(const c of listenClients)sendEvent(c,ping,1e6);
+  },15000);
+  heartbeatTimer.unref?.();
+ }else if(!active&&heartbeatTimer){
+  clearInterval(heartbeatTimer);heartbeatTimer=null;
+ }
+}
 // Stage display: the live screen plus the operator's message, for screens facing the singers or the preacher. The message
 // is kept in memory only: it is for this moment of the service, not for saving.
 let stageMessage=null;const stageClients=new Set();
@@ -623,6 +636,7 @@ let stageMessage=null;const stageClients=new Set();
 let stageNextVerse={updated:0,value:null};
 const stageNow=()=>stageState(state.live,stageMessage,{nextLines:settings().stageNextLines,nextVerse:stageNextVerse.updated===Number(state.live?.updated||0)?stageNextVerse.value:null});
 function broadcastStage(){
+ if(!stageClients.size)return;
  const message='data: '+JSON.stringify(stageNow())+'\n\n';
  for(const client of stageClients)sendEvent(client,message,1e6);
 }
@@ -655,6 +669,7 @@ async function nextVerseFor(version,point,secondVersion){
 // on this computer are read, so the stage never waits on the internet. It never holds up the live screen.
 async function refreshStageNextVerse(live){
  try{
+  if(!stageClients.size&&!remote.stageScreens())return;
   if(!live||!Array.isArray(live.slides)||live.index!==live.slides.length-1)return;
   const slide=live.slides[live.index];if(!slide?.versePoint)return;
   const version=slideVersion(live,slide);if(!version||!await bibleLibrary.installed(version))return;
@@ -683,13 +698,17 @@ async function readStaticAsset(filename){
  const etag='"'+createHash('sha256').update(raw).digest('hex').slice(0,16)+'"';
  const compressible=COMPRESSIBLE.has(ext)&&raw.length>=512;
  cached={
-  mtimeMs:info.mtimeMs,size:info.size,checked:now,etag,
-  type:types[ext]||'application/octet-stream',raw,
-  br:compressible?brotliCompressSync(raw,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:5}}):null,
-  gzip:compressible?gzipSync(raw,{level:6}):null
+  mtimeMs:info.mtimeMs,size:info.size,checked:now,etag,compressible,
+  type:types[ext]||'application/octet-stream',raw,br:null,gzip:null
  };
  staticCache.set(filename,cached);
  return cached;
+}
+function encodedAsset(asset,enc){
+ if(!asset.compressible||!enc)return asset.raw;
+ if(enc==='br')return asset.br||=brotliCompressSync(asset.raw,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:5}});
+ if(enc==='gzip')return asset.gzip||=gzipSync(asset.raw,{level:6});
+ return asset.raw;
 }
 async function handle(req,res){
  const hosts=new Set(['127.0.0.1:'+port,'localhost:'+port]);if(!hosts.has(req.headers.host)){json(res,403,{error:'Use the local Wordlight address.'});return;}
@@ -738,16 +757,17 @@ async function handle(req,res){
   viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   // "retry" makes a page that lost the stream try again after half a second, not the browser's usual three.
-  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,obs:obsWs.status(),...(view==='studio'?{viewers:{...viewers}}:{}),...(saveProblem?{saveProblem:true}:{})})+'\n\n');
+  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,...(view==='studio'?{obs:obsWs.status(),viewers:{...viewers},...(saveProblem?{saveProblem:true}:{})}:{})})+'\n\n');
   clients.add(res);if(wantsDelta)deltaClients.add(res);if(view==='studio')studioClients.add(res);
   scheduleViewersPush();
-  const ping=heartbeat(res,STUDIO_UNREAD_BYTES);
-  req.on('close',()=>{clearInterval(ping);clients.delete(res);deltaClients.delete(res);studioClients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;if(isWindow)viewers.window--;scheduleViewersPush();});return;
+  syncHeartbeat();
+  req.on('close',()=>{clients.delete(res);deltaClients.delete(res);studioClients.delete(res);viewers[view]--;if(isProjector)viewers.projector--;if(isWindow)viewers.window--;scheduleViewersPush();syncHeartbeat();});return;
  }
  if(req.method==='GET'&&url.pathname==='/stage/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   res.write('retry: 1000\ndata: '+JSON.stringify(stageNow())+'\n\n');stageClients.add(res);
-  const ping=heartbeat(res,1e6);req.on('close',()=>{clearInterval(ping);stageClients.delete(res);});return;
+  syncHeartbeat();refreshStageNextVerse(state.live);
+  req.on('close',()=>{stageClients.delete(res);syncHeartbeat();});return;
  }
  // The stage message: read it and the number of stage screens, or set it (an empty text clears it). {hidden:true} takes
  // it off the stage screens but keeps it, and {hidden:false} shows it again. Local studio only.
@@ -780,7 +800,7 @@ async function handle(req,res){
  if(url.pathname==='/api/listen/events'&&req.method==='GET'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   res.write('retry: 2000\ndata: '+JSON.stringify(listener.state())+'\n\n');listenClients.add(res);
-  const ping=heartbeat(res,1e6);req.on('close',()=>{clearInterval(ping);listenClients.delete(res);});return;
+  syncHeartbeat();req.on('close',()=>{listenClients.delete(res);syncHeartbeat();});return;
  }
  if(url.pathname.startsWith('/api/listen/')&&req.method==='POST'){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
@@ -880,7 +900,7 @@ async function handle(req,res){
   const baseHeaders={'Content-Type':asset.type,'Cache-Control':'no-cache','ETag':asset.etag,'Vary':'Accept-Encoding','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
   if(req.headers['if-none-match']===asset.etag){res.writeHead(304,baseHeaders);res.end();return;}
   const enc=pickEncoding(req);
-  const body=enc==='br'&&asset.br?asset.br:enc==='gzip'&&asset.gzip?asset.gzip:asset.raw;
+  const body=encodedAsset(asset,enc);
   const headers={...baseHeaders,'Content-Length':body.length,...(body!==asset.raw?{'Content-Encoding':enc}:{})};
   res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:body);
  }catch{json(res,404,{error:'File not found'});}
@@ -894,7 +914,7 @@ function commitLive(change){return inStateQueue(async()=>{const prev=state.live,
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;
-function announceSave(problem){if(problem===saveProblem)return;saveProblem=problem;const message='data: '+JSON.stringify({saveProblem:problem})+'\n\n';for(const client of clients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
+function announceSave(problem){if(problem===saveProblem)return;saveProblem=problem;if(!studioClients.size)return;const message='data: '+JSON.stringify({saveProblem:problem})+'\n\n';for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 let saving=null,saveAgain=false;
 function saveNewest(){
  if(saving){saveAgain=true;return saving;}
@@ -913,7 +933,7 @@ const updater=createUpdater({root,dataDir,version:APP_VERSION,build:APP_BUILD,po
 const bibleLookup=createBibleLookup({bibles:bibleLibrary,apiBible,search:bibleSearch});
 // The phone can set the stage message too. remote-server.mjs tells its own stage screens and phones after set().
 const stageControl={get:()=>stageMessage,set(body){applyStageMessage(body);broadcastStage();return {message:stageMessage,screens:stageClients.size+remote.stageScreens()};}};
-const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,findSongs,readSong,settings:{get:settings,change:changeSettings}});
+const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,onStageConnect:()=>refreshStageNextVerse(state.live),findSongs,readSong,settings:{get:settings,change:changeSettings}});
 // OBS scene sync over OBS WebSocket: off until turned on in Settings. It never holds up or stops the companion.
 const obsWs=createObsWs({dataDir,onStatusChange:broadcastObsStatus});
 // Any unexpected failure answers this request with an error instead of stopping the companion.
