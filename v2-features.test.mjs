@@ -743,6 +743,18 @@ test('Saved graphics: set one up, switch several on and off quickly, type a titl
  await run("document.querySelector('#timerDialog .saved-switch').click()");
  await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===1",'white screen off');
  assert.equal((await live()).graphics.background.visible,false);assert.equal((await live()).graphics.card.visible,true);
+ // With a real mouse the words are saved as the button goes down, which must not lose the press.
+ const pressSwitch=async()=>{
+  const at=await run("(()=>{const b=document.querySelectorAll('#timerDialog .saved-switch')[1];b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()");
+  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',...at,button:'left',clickCount:1});await wait(250);
+  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',...at,button:'left',clickCount:1});
+ };
+ const typeTitle=async text=>{await run("(()=>{const i=document.querySelectorAll('#timerDialog .saved-graphic')[1].querySelector('[data-saved-text=title]');i.focus();i.select();})()");await cdp('Input.insertText',{text});};
+ await typeTitle('Third title');await pressSwitch();
+ await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===0",'typing and then pressing takes it off');
+ await typeTitle('Fourth title');await pressSwitch();
+ await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===1",'typing and then pressing puts it on');
+ assert.equal((await live()).graphics.card.title,'Fourth title');
  assert.deepEqual(bErrors,[],'no script errors');
 });
 });

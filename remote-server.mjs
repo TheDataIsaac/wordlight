@@ -158,7 +158,7 @@ function liveBlocks(slide){
 }
 function graphicsSummary(raw,timer){
  let g;try{g=cleanGraphics(raw);}catch{g=cleanGraphics();}
- return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
+ return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true,offObs:g.timer.visible&&timer.onObs===false&&!g.timer.savedId},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
   // The saved graphics that are on, by id.
   on:GRAPHICS_KINDS.filter(kind=>g[kind].visible&&g[kind].savedId&&savedIsOn({id:g[kind].savedId,kind},{graphics:g,timer})).map(kind=>g[kind].savedId)};
 }
@@ -451,7 +451,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    const element=body.element;
    if(!['logo','timer','background','card'].includes(element)||typeof body.visible!=='boolean')return {status:400,body:{error:'Unknown graphics action.'}};
    const air=cleanGraphics(live.graphics),words=element==='card'&&body.visible?{title:String(body.title??''),subtitle:String(body.subtitle??'')}:{};
-   let graphics;try{graphics=cleanGraphics({...air,[element]:{...air[element],...words,visible:body.visible}});}catch(err){return {status:400,body:{error:err.message}};}
+   let graphics;try{graphics=cleanGraphics({...air,[element]:{...air[element],...words,visible:body.visible,savedId:''}});}catch(err){return {status:400,body:{error:err.message}};}
    if(body.visible&&!graphics[element].visible)return {status:400,body:{error:element==='card'?'Type a title or subtitle first.':'Choose the image in the local studio first.'}};
    next={...live,graphics};
   }else if(body.action==='graphics-saved'){

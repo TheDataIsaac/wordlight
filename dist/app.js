@@ -7,7 +7,7 @@ import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,create
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_KINDS,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
-import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,switchSaved,savedGraphicsMarkup,paintSavedStates} from './saved-graphics.mjs';
+import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,paintSavedStates} from './saved-graphics.mjs';
 import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {SECTIONS,pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
@@ -1716,7 +1716,7 @@ function paintTimers(){
  const readout=$('#timerReadout');if(readout){applyTimerAppearance(readout,timerFormAppearance(),0.6);if(readout.textContent!==formatted)readout.textContent=formatted;paintState(readout);readout.parentElement.classList.toggle('not-shown',!timer.visible||!!live.blank);}
  const condition=state==='over'?'Over time':state==='expired'?'Finished':timer.mode==='until'?'Counting to '+timer.untilTime:timer.running?'Running':timer.mode!=='stopwatch'&&timer.valueMs===timer.durationMs||timer.mode==='stopwatch'&&!timer.valueMs?'Ready':'Paused';
  const gState=$('#gTimerState');if(gState&&gState.textContent!==condition+' · '+formatted)gState.textContent=condition+' · '+formatted;
- const status=$('#timerStatus');if(status)status.textContent=condition+' · '+(!timer.visible?'Overlay hidden'+(cleanGraphics(live.graphics).timer.visible&&timer.onObs?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));
+ const status=$('#timerStatus');if(status)status.textContent=condition+' · '+(!timer.visible?'Overlay hidden'+(graphicsTimerShown(live.graphics,timer,timerValue(timer))?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));
  paintSavedGraphicStates();
  scheduleTimerTick(timer);
 }
@@ -1772,7 +1772,7 @@ async function handleTimerAction(action){
  if(!await publishChange({...live,timer}))return;
  if(action==='timer-apply'){showTimer();return;}
  const toggle=$('#timerDialog [data-action=timer-show],#timerDialog [data-action=timer-hide]');
- if(action==='timer-hide'&&cleanGraphics(live.graphics).timer.visible&&timer.onObs)toast('The overlay is hidden. The Graphics timer is still showing in OBS: Graphics > Hide timer takes it off.',{sticky:true});
+ if(action==='timer-hide'&&graphicsTimerShown(live.graphics,timer,timerValue(timer)))toast('The overlay is hidden. The Graphics timer is still showing in OBS: Graphics > Hide timer takes it off.',{sticky:true});
  if(toggle){const shown=cleanTimer(live.timer).visible;toggle.dataset.action=shown?'timer-hide':'timer-show';toggle.textContent=shown?'Hide overlay':'Show overlay';}
  paintTimers();if($('#graphicsDialog')?.open)renderGraphicsPanel();
 }
@@ -3159,7 +3159,7 @@ function renderGraphicsPanel(){
  const assetOpts=value=>'<option value="">None</option>'+(value&&!graphicsAssets.some(a=>a.id===value)?'<option value="'+value+'" selected>Current image</option>':'')+graphicsAssets.map(a=>'<option value="'+a.id+'" '+(a.id===value?'selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
  const num=(id,label,value,[min,max])=>'<label class="graphics-num">'+label+' <input class="input" id="'+id+'" type="number" min="'+min+'" max="'+max+'" value="'+e(value)+'"></label>';
  const toggle=(el,name)=>{const shown=air[el].visible;return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
- const offObs=el=>el==='timer'&&!cleanTimer(live.timer).onObs;
+ const offObs=el=>el==='timer'&&!cleanTimer(live.timer).onObs&&!air.timer.savedId;
  const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(air[el].visible?(offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':' <span class="graphics-on">on air</span>'):'')+'</legend>'+body+'</fieldset>';
  const saved=settings().savedGraphics||[],editing=saved.find(s=>s.id===savedEditing);
  const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,label,max)=>'<label class="graphics-text">'+label+' <input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'"></label>';
@@ -3176,8 +3176,8 @@ function renderGraphicsPanel(){
  for(const el of $('#graphicsSetup').querySelectorAll('input,select'))el.addEventListener('input',previewGraphics);
  paintSavedGraphics();previewGraphics();
 }
-// The saved graphics in whichever window shows them (Graphics or Timer). Drawn again only when the list itself changed,
-// so words being typed are never interrupted; on or off is painted with every live change.
+// The saved graphics in whichever window shows them (Graphics or Timer). Drawn again only when the list itself changed.
+// Typed words are saved as a button is pressed, so they must not redraw it: the press would be lost.
 function paintSavedGraphics(){
  const items=settings().savedGraphics||[];
  for(const root of document.querySelectorAll('[data-saved-graphics]')){
@@ -3209,7 +3209,7 @@ function switchSavedGraphic(item,on){
 document.addEventListener('change',async ev=>{
  if(!ev.target.matches?.('[data-saved-text]'))return;
  const el=ev.target.closest('[data-saved-id]'),item=savedWithWords(el.dataset.savedId,el);if(!item)return;
- if(savedIsOn(item,live)){const hasWords=item.look.title.trim()||item.look.subtitle.trim();await switchSavedGraphic(item,!!hasWords);}
+ if(savedIsOn(item,live))await switchSavedGraphic(item,hasWords(item));
  await changeSettings({savedGraphics:(settings().savedGraphics||[]).map(g=>g.id===item.id?item:g)});
 });
 // Stores an image in the companion's image store and returns it. Normalized in the browser first: logos up to 512 px
@@ -3280,7 +3280,7 @@ async function handleGraphicsAction(action,t){
    const item=cleanSavedGraphics([{id:editing?.id||'g-'+Date.now().toString(36),name,kind,look:graphicsForm()[kind]}])[0];
    if(!item)throw new Error('Choose an image first.');
    if(!await changeSettings({savedGraphics:editing?saved.map(g=>g.id===item.id?item:g):[...saved,item]}))throw new Error('It was not saved. Try again.');
-   if(editing&&savedIsOn(item,live))await switchSavedGraphic(item,true);
+   if(editing&&savedIsOn(item,live))await switchSavedGraphic(item,hasWords(item));
    savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=false;renderGraphicsPanel();toast('“'+name+'” saved.');return;
   }
   if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...live,timer:changeTimer(cleanTimer(live.timer),action.slice(15))}))renderGraphicsPanel();return;}

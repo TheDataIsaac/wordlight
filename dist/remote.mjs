@@ -660,18 +660,20 @@ for(const b of document.querySelectorAll('[data-graphics]'))b.addEventListener('
 // The studio's saved graphics: one tap on, one tap off. The words of a title are typed on the laptop.
 function paintSavedGraphics(){
  const items=Array.isArray(songSettings?.savedGraphics)?songSettings.savedGraphics:[],on=live?.graphics.on||[];
- $('savedGraphics').hidden=!items.length;
- $('savedGraphics').replaceChildren(...items.map(item=>{
-  const shown=on.includes(item.id),b=gridButton(item.name,()=>command({action:'graphics-saved',graphic:item.id,visible:!shown}));
-  b.classList.toggle('on',shown);b.setAttribute('aria-pressed',String(shown));b.disabled=busy||!live;return b;
- }));
+ const box=$('savedGraphics'),names=JSON.stringify(items);box.hidden=!items.length;
+ // New buttons only when the list changed, so a change on the screen mid-tap does not lose the tap.
+ if(box.dataset.names!==names){
+  box.dataset.names=names;
+  box.replaceChildren(...items.map(item=>gridButton(item.name,()=>command({action:'graphics-saved',graphic:item.id,visible:!live?.graphics.on.includes(item.id)}))));
+ }
+ items.forEach((item,i)=>{const b=box.children[i],shown=on.includes(item.id);b.classList.toggle('on',shown);b.setAttribute('aria-pressed',String(shown));b.disabled=busy||!live;});
 }
 function paintGraphics(){
  if(!live)return;
  paintSavedGraphics();
  for(const b of document.querySelectorAll('[data-graphics]')){
   // A graphics timer switched on while the laptop's Timer keeps the timer out of OBS is not on air: say why instead.
-  const shown=live.graphics[b.dataset.graphics].visible,blocked=shown&&b.dataset.graphics==='timer'&&live.timer?.onObs===false;
+  const shown=live.graphics[b.dataset.graphics].visible,blocked=b.dataset.graphics==='timer'&&!!live.graphics.timer.offObs;
   b.classList.toggle('on',shown&&!blocked);b.classList.toggle('blocked',blocked);
   if(b.dataset.graphics==='timer'){
    b.textContent=blocked?'Timer: off OBS':'Timer';

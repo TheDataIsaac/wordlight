@@ -475,6 +475,14 @@ test('Songs, text, the timer and graphics all work from the phone',async()=>{
  assert.equal((await command(cookie,{action:'graphics-saved',graphic:'title',visible:true})).status,400,'no words typed yet');
  assert.equal((await command(cookie,{action:'graphics-saved',graphic:'gone',visible:true})).status,404);
  assert.deepEqual((await command(cookie,{action:'graphics-saved',graphic:'white',visible:false})).body.live.graphics.on,['count']);
+ // A saved countdown shows even with the timer kept off OBS; the plain Timer button afterwards does not.
+ const origin={Origin:'http://127.0.0.1:'+port},before=(await state()).live;
+ assert.equal((await request(port,'POST','/api/state',{headers:origin,body:{live:{...before,updated:before.updated+1,timer:{...before.timer,onObs:false}}}})).status,200);
+ assert.equal((await command(cookie,{action:'graphics',element:'logo',visible:false})).body.live.graphics.timer.offObs,false);
+ await command(cookie,{action:'graphics',element:'timer',visible:false});
+ const plain=(await command(cookie,{action:'graphics',element:'timer',visible:true})).body.live.graphics;
+ assert.deepEqual(plain.on,[]);assert.equal(plain.timer.offObs,true);
+ await command(cookie,{action:'graphics',element:'timer',visible:false});
  assert.equal((await request(port,'POST','/api/settings',{headers:{Origin:'http://127.0.0.1:'+port},body:{savedGraphics:[]}})).status,200);
 });
 

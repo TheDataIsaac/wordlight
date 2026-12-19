@@ -937,7 +937,7 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
  .live-row:has(>.live-obs-bar:not([hidden])){--obs-side:clamp(124px,32cqw,170px);--live-height:calc((100cqw - var(--obs-side) - 8px) * 9 / 16)}
  .main .stage-column>.live-row:has(>.live-obs-bar:not([hidden])){display:flex;gap:8px;align-items:flex-start;flex:0 1 max(var(--live-height),190px);min-height:0}
  .main .live-row:has(>.live-obs-bar:not([hidden]))>.stage-frame{flex:none;align-self:flex-start;margin:0;height:min(100%,var(--live-height))}
- .live-row>.live-obs-bar{flex:1 1 0;margin-top:0;max-height:100%;overflow:hidden}
+ .live-row>.live-obs-bar{flex:1 1 0;margin-top:0;max-height:100%;overflow:hidden auto}
  .live-row .obs-bar-head{flex-wrap:wrap;gap:3px}
  .live-row .obs-now{flex:1 0 100%}
  .live-row .obs-bar-head>.button{flex:1 1 auto;padding:3px 5px}

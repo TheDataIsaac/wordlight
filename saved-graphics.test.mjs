@@ -36,6 +36,7 @@ test('one press switches a graphic on; another of its kind takes its place and t
  assert.deepEqual(['logo','speaker','prayer','white'].map(id=>savedIsOn(saved(id),live,now)),[true,true,false,true]);
  live=press(live,'logo',false);
  assert.equal(savedIsOn(saved('logo'),live,now),false);assert.equal(savedIsOn(saved('speaker'),live,now),true);
+ assert.equal(savedIsOn(saved('white'),press(live,'prayer',false),now),true,'a late press for a picture already replaced leaves the new one alone');
  assert.throws(()=>press(live,'title'),/Type the words for “Sermon Title” first/);
 });
 
@@ -52,7 +53,12 @@ test('a saved countdown starts from its own minutes, moves without restarting, a
  assert.equal(savedIsOn(saved('corner'),live,done),false);
  assert.equal(timerValue(press(live,'corner',true,done).timer,done),21*60000,'pressing again starts afresh');
  const paused={...live,timer:changeTimer(live.timer,'pause',now+120000)};
- assert.equal(timerValue(press(paused,'corner',true,now+120000).timer,now+120000),21*60000);
+ for(const id of ['corner','centre']){
+  const edited=press(paused,id,true,now+120000).timer;
+  assert.equal(edited.valueMs,18*60000,'paused on the stream: edited or moved, it neither restarts');assert.equal(edited.running,false,'nor runs');
+ }
+ const off=press(paused,'corner',false,now+120000);
+ assert.equal(timerValue(press(off,'corner',true,now+120000).timer,now+120000),21*60000,'taken off while paused, the next press starts afresh');
 });
 
 test('words can be plain or boxed, readable on a light box, at their own distance from the edge',()=>{
