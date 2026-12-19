@@ -2,7 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {cleanSettings} from './dist/songs.mjs';
-import {cleanGraphics,graphicsMarkup,graphicsTimerShown} from './dist/graphics.mjs';
+import {cleanGraphics,dropPlace,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics} from './dist/graphics.mjs';
 import {cleanSavedGraphics,savedIsOn,switchSaved,savedGraphicsMarkup,MAX_SAVED_GRAPHICS} from './dist/saved-graphics.mjs';
 import {changeTimer,cleanTimer,timerValue} from './dist/timer.mjs';
 
@@ -70,4 +70,23 @@ test('words can be plain or boxed, readable on a light box, at their own distanc
  assert.equal(cleanGraphics({card:{margin:120}}).card.marginY,120,'one margin still sets both, as before');
  const tiles=savedGraphicsMarkup([{...saved('title'),name:'<b>'}],{edit:true});
  assert.ok(tiles.includes('&lt;b&gt;')&&tiles.includes('data-saved-text="title"')&&tiles.includes('graphics-saved-remove'));
+});
+
+test('each graphic is shown in OBS, on the projector or both, and never in neither',()=>{
+ const places=item=>{const {onScreen,onObs}=cleanGraphics({logo:item}).logo;return [onScreen,onObs];};
+ assert.deepEqual([{},{onScreen:true},{onScreen:true,onObs:false},{onObs:false}].map(places),[[false,true],[true,true],[true,false],[false,true]]);
+ const graphics={card:{visible:true,title:'Room',onScreen:true,onObs:false},name:{visible:true,title:'Stream'},timer:{visible:true,onScreen:true,onObs:false}};
+ assert.deepEqual(['card','name'].map(k=>graphicsFor(graphics,'screen')[k].visible),[true,false]);
+ assert.deepEqual(['card','name'].map(k=>graphicsFor(graphics,'obs')[k].visible),[false,true]);
+ assert.deepEqual(['obs','screen',undefined].map(place=>graphicsTimerShown(graphics,{onObs:true},1000,place)),[false,true,true]);
+ const onScreen=live=>screenGraphics({graphics,slides:[{}],...live}).includes('Room');
+ assert.deepEqual([{},{blank:true},{blank:true,standby:{assetId:image}},{blank:true,blankBlack:true,standby:{assetId:image}},{slides:[]}].map(onScreen),[true,false,true,false,true],'a black screen stays black; a slide, a standby picture or an empty screen keeps them');
+});
+
+test('something dropped is measured from the nearest edges and snaps to the middle',()=>{
+ assert.deepEqual(dropPlace(30,50,200,100),{position:'top-left',margin:30,marginY:50});
+ assert.deepEqual(dropPlace(1700,900,200,100),{position:'bottom-right',margin:20,marginY:80});
+ assert.deepEqual(dropPlace(870,60,200,100),{position:'top-center',marginY:60});
+ assert.deepEqual(dropPlace(850,500,200,100),{position:'center'});
+ assert.equal(cleanGraphics({logo:{position:'top-left',margin:700,marginY:400}}).logo.margin,700,'far from any edge is allowed');
 });

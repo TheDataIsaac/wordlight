@@ -550,6 +550,23 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
   await run("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
   assert.equal(await run("document.querySelector('#obsScenePanel').hidden"),true,'Escape closes the panel');
   await fetch(site+'api/obs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:false})});
+  // Standby can be any scene in OBS: picked once from the list, used on Hide screen, and kept for next time.
+  const pickStandby=value=>run(`{const s=document.querySelector('#standbySelect');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  const presetsBefore=(await (await fetch(site+'api/settings')).json()).standbyPresets;
+  await until("document.querySelectorAll('#standbySelect option[value^=\"scene:\"]').length===15",'every OBS scene can be standby');
+  assert.deepEqual(await run("[...document.querySelectorAll('#standbySelect optgroup')].map(g=>g.label)"),['OBS: Scenes','OBS: Section']);
+  await pickStandby('scene:Section · 9');
+  await until("document.querySelector('#standbySelect').selectedOptions[0].textContent==='Standby: Section · 9'",'the scene is the standby');
+  assert.equal(obsCurrentScene,'Camera 1','OBS stays put while a slide is on screen');
+  await run("document.querySelector('#screenToggle').click()");
+  for(let i=0;i<40&&obsCurrentScene!=='Section · 9';i++)await wait(50);
+  assert.equal(obsCurrentScene,'Section · 9','hiding the screen takes OBS to that scene');
+  await pickStandby('__keep');
+  await until("(()=>{const s=document.querySelector('#standbySelect');return s.selectedOptions[0].textContent==='Standby: Section · 9'&&s.value.startsWith('sb-');})()",'kept in the list and still chosen');
+  const kept=(await (await fetch(site+'api/settings')).json()).standbyPresets;
+  assert.deepEqual(kept.map(p=>[p.name,p.obsScene]),[...presetsBefore.map(p=>[p.name,p.obsScene]),['Section · 9','Section · 9']]);
+  assert.equal(await run("document.querySelector('#standbySelect option[value=__keep]')"),null,'nothing left to keep');
+  await fetch(site+'api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({standbyPresets:presetsBefore})});
   // Apostrophe song title keeps #liveSongBar scrollLeft intact on Hide/Show (Claude C9), while stepping to Verse 10 scrolls it into view (Claude U10).
   await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
   await wait(80);
@@ -755,6 +772,61 @@ test('Saved graphics: set one up, switch several on and off quickly, type a titl
  await typeTitle('Fourth title');await pressSwitch();
  await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===1",'typing and then pressing puts it on');
  assert.equal((await live()).graphics.card.title,'Fourth title');
+ assert.deepEqual(bErrors,[],'no script errors');
+});
+
+test('Each graphic shows where its ticks say, and can be dragged into place in the preview',async()=>{
+ const live=async()=>(await (await fetch(site+'api/state')).json()).live;
+ const slide={id:'s1',type:'text',title:'Welcome',text:'Welcome',reference:'Welcome',page:1};
+ const start=await live();
+ const image=(await (await fetch(site+'api/assets',{method:'POST',headers:{'Content-Type':'image/png','X-Wordlight-Name':'logo.png'},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')})).json()).asset;
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...start,updated:Number(start.updated)+1,slides:[slide],index:0,blank:false,blankBlack:false}})});
+ await run("document.querySelector('#timerDialog').close();document.querySelector('[data-action=graphics-open]').click()");
+ const tile="[...document.querySelectorAll('#graphicsDialog .saved-graphic')].find(t=>t.querySelector('strong').textContent==='Sermon title')";
+ const tick=(field,on)=>run("{const b="+tile+".querySelector('[data-saved-set="+field+"]');if(b.checked!=="+on+")b.click();}");
+ await until(tile+"?.classList.contains('on')",'the title is on');
+ assert.deepEqual(await run("(()=>{const t="+tile+";return ['onScreen','onObs'].map(f=>t.querySelector('[data-saved-set='+f+']').checked);})()"),[false,true],'OBS only to begin with');
+ await tick('onObs',false);
+ await until("document.querySelector('#toast').innerText.includes('It has to show somewhere')",'one place always stays ticked');
+ assert.equal(await run(tile+".querySelector('[data-saved-set=onObs]').checked"),true);
+ await tick('onScreen',true);
+ for(let i=0;i<40&&!(await live()).graphics.card.onScreen;i++)await wait(50);
+ await tick('onObs',false);
+ for(let i=0;i<40&&(await live()).graphics.card.onObs;i++)await wait(50);
+ await run("{const s="+tile+".querySelector('[data-saved-set=position]');s.value='top-center';s.dispatchEvent(new Event('change',{bubbles:true}));}");
+ for(let i=0;i<40&&(await live()).graphics.card.position!=='top-center';i++)await wait(50);
+ const card=(await live()).graphics.card;
+ assert.deepEqual([card.onScreen,card.onObs,card.position,card.visible],[true,false,'top-center',true]);
+ // Drag the logo with a real mouse: the position and both distances follow, measured from the nearest corner.
+ await run("{document.querySelector('#graphicsSetup').open=true;const set=(id,v)=>{document.querySelector(id).value=v;};const a=document.querySelector('#gLogoAsset');if(![...a.options].some(o=>o.value==='"+image.id+"'))a.add(new Option('logo','"+image.id+"'));set('#gLogoAsset','"+image.id+"');set('#gLogoPosition','top-left');set('#gLogoSize','200');set('#gLogoMargin','40');set('#gLogoMarginY','40');document.querySelector('#gLogoAsset').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#gLogoAsset').dispatchEvent(new Event('change',{bubbles:true}));}");
+ await until("document.querySelector('#graphicsPreview .graphics-logo')?.getBoundingClientRect().height>5",'the logo in the preview');
+ const at=await run("(()=>{const f=document.querySelector('#graphicsPreview');f.scrollIntoView({block:'center'});const c=f.firstElementChild.getBoundingClientRect(),l=f.querySelector('.graphics-logo').getBoundingClientRect();return {x:l.x+l.width/2,y:l.y+l.height/2,s:c.width/1920};})()");
+ const mouse=(type,dx,dy)=>cdp('Input.dispatchMouseEvent',{type,x:at.x+dx*at.s,y:at.y+dy*at.s,button:'left',buttons:type==='mouseReleased'?0:1,clickCount:1});
+ await mouse('mousePressed',0,0);await mouse('mouseMoved',700,400);await mouse('mouseMoved',1400,700);await mouse('mouseReleased',1400,700);
+ const placed=await run("['Position','Margin','MarginY'].map(f=>document.querySelector('#gLogo'+f).value)");
+ assert.equal(placed[0],'bottom-right');
+ assert.ok(Math.abs(placed[1]-280)<=4&&Math.abs(placed[2]-140)<=4,'dropped where the mouse let go: '+placed);
+ await mouse('mouseMoved',0,0);
+ assert.deepEqual(await run("['Position','Margin','MarginY'].map(f=>document.querySelector('#gLogo'+f).value)"),placed,'and it stays there afterwards');
+ // The projector shows the title over the slide; the OBS pages do not, nor does a projector that was made black.
+ const post=async change=>{const now=await live();await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...now,updated:Number(now.updated)+1,...change(now)}})});};
+ const title="document.querySelector('.screen-graphics .graphics-card-title')?.textContent";
+ await run("window.onbeforeunload=null");
+ await cdp('Page.navigate',{url:site+'?view=output'});
+ await until(title+"==='Fourth title'",'the title over the slide on the projector');
+ assert.ok(await run("document.querySelector('.screen-graphics').getBoundingClientRect().width>=innerWidth-1"),'across the whole slide');
+ await post(now=>({graphics:{...now.graphics,timer:{visible:true,onScreen:true,onObs:false,position:'top-left'}},timer:{...now.timer,visible:false,valueMs:90000,running:false}}));
+ await until("document.querySelector('.screen-graphics [data-graphics-timer]')?.textContent.includes('1:30')",'its own timer on the projector');
+ await post(()=>({blank:true,blankBlack:true}));
+ await until("document.querySelector('.screen-graphics')===null",'a black screen is black');
+ await post(()=>({blank:false,blankBlack:false}));
+ await until(title+"==='Fourth title'",'back with the slide');
+ await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
+ await until("document.querySelector('#outputStage')?.innerText.includes('Welcome')",'the slide in OBS');
+ assert.equal(await run(title),undefined);
+ await cdp('Page.navigate',{url:site+'?view=graphics&obs=1'});
+ await until("document.querySelector('.graphics-canvas')!==null",'the graphics page');
+ assert.equal(await run("document.querySelectorAll('[data-graphics-kind]').length"),0,'nothing of the projector in OBS');
  assert.deepEqual(bErrors,[],'no script errors');
 });
 });

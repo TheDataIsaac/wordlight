@@ -4,7 +4,7 @@ import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_KINDS} from './graphics.mjs';
+import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,GRAPHICS_KINDS} from './graphics.mjs';
 import {freshPresentationFiles} from './refresh.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 
@@ -107,7 +107,7 @@ function drawLowerThird(frame,slide,style,blank,words,ltSettings){
 // Graphics come and go one by one: only what changed moves, so the logo never blinks when a title comes up.
 const graphicsDrawn=new Map();
 function drawGraphics(frame){
- const next=document.createElement('div');next.innerHTML=graphicsMarkup(live.graphics);
+ const next=document.createElement('div');next.innerHTML=graphicsMarkup(graphicsFor(live.graphics,'obs'));
  const canvas=frame.querySelector('.graphics-canvas');
  if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);return;}
  const onStage=kind=>canvas.querySelector('[data-graphics-kind="'+kind+'"]:not(.graphics-leaving)');
@@ -123,6 +123,14 @@ function drawGraphics(frame){
  }
 }
 
+// On the projector the graphics lie over the slide, inside its canvas so they keep its size.
+function drawScreenGraphics(frame){
+ const canvas=frame.firstElementChild,html=screenGraphics(live);let layer=canvas.querySelector('.screen-graphics');
+ if(!html){layer?.remove();return;}
+ if(!layer){layer=document.createElement('div');layer.className='screen-graphics';canvas.append(layer);}
+ if(layer.dataset.html!==html){layer.dataset.html=html;layer.innerHTML=html;}
+}
+
 function applyTimerAppearance(element,timer,scale=1){
  for(const [key,value] of Object.entries(timerAppearanceStyle(timer,scale))){
   if(key.startsWith('--'))element.style.setProperty(key,value);else element.style[key]=value;
@@ -133,7 +141,8 @@ let timerTickHandle=null;
 function scheduleTimerTick(timer){
  clearTimeout(timerTickHandle);timerTickHandle=null;
  if(!timer.running)return;
- const shown=isGraphics?graphicsTimerShown(live.graphics,timer,timerValue(timer,Date.now())):(timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer));
+ const gShown=(isGraphics||!isObsOutput)&&graphicsTimerShown(live.graphics,timer,timerValue(timer,Date.now()),isGraphics?'obs':'screen');
+ const shown=gShown||!isGraphics&&timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer);
  if(!shown)return;
  // Align wakeups to exact second boundaries in both countdown and stopwatch/overrun modes.
  const signed=timerSigned(timer,Date.now());
@@ -150,7 +159,7 @@ function paintTimers(){
  const stage=$('#outputStage');
  const canvas=stage?.firstElementChild;
  if(canvas&&!canvas.classList.contains('graphics-canvas')){
-  let overlay=canvas.querySelector('.timer-overlay');
+  let overlay=canvas.querySelector('.timer-overlay:not(.graphics-timer)');
   const visible=timer.visible&&!canvas.classList.contains('blank')&&timerOnView(timer);
   if(!visible){overlay?.remove();}
   else{
@@ -164,7 +173,7 @@ function paintTimers(){
  }
  const gTimer=stage?.querySelector('[data-graphics-timer]:not(.graphics-leaving)');
  if(gTimer){
-  const gSettings=live.graphics,shown=graphicsTimerShown(gSettings,timer,value);
+  const gSettings=live.graphics,shown=graphicsTimerShown(gSettings,timer,value,isGraphics?'obs':'screen');
   if(gTimer.hidden!==!shown)gTimer.hidden=!shown;
   const appearance=cleanTimerAppearance(timer),scale=cleanGraphics(gSettings).timer.size/appearance.fontSize,look=JSON.stringify(appearance)+scale;
   if(gTimer.dataset.look!==look){applyTimerAppearance(gTimer,timer,scale);gTimer.dataset.look=look;}
@@ -180,6 +189,7 @@ function renderOutput(){
  if(isGraphics)drawGraphics(frame);
  else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,live.lowerThird);
  else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
+ if(!isObsOutput)drawScreenGraphics(frame);
  paintTimers();
 }
 

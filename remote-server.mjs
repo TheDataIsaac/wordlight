@@ -158,7 +158,7 @@ function liveBlocks(slide){
 }
 function graphicsSummary(raw,timer){
  let g;try{g=cleanGraphics(raw);}catch{g=cleanGraphics();}
- return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true,offObs:g.timer.visible&&timer.onObs===false&&!g.timer.savedId},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
+ return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true,offObs:g.timer.visible&&timer.onObs===false&&!g.timer.savedId&&!g.timer.onScreen},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
   // The saved graphics that are on, by id.
   on:GRAPHICS_KINDS.filter(kind=>g[kind].visible&&g[kind].savedId&&savedIsOn({id:g[kind].savedId,kind},{graphics:g,timer})).map(kind=>g[kind].savedId)};
 }

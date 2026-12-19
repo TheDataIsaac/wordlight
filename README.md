@@ -329,12 +329,17 @@ Hold a tab count of one: if a second studio tab saves first, the other tab loads
 ### Building the songbook
 `tools/build-songbook.mjs` makes the library file for **Import library** from the FreeShow library and the July catalogue, keeping hand-typed shows, named hymn books and chorus collections, plus a reserve of core Nigerian worship songs. Hymns that appear in two books are kept once. It reads those sources and writes one file; lyrics never go into this repository. The library holds up to 6,000 songs. Line search loads when Wordlight starts, from one cache file (`song-search-cache.json`), which is rewritten soon after the library changes.
 
+## Standby screens
+The list beside **Hide screen** says what shows while the slides are hidden: black, or a standby screen set up in **Settings** (a picture, an OBS scene, or both). With OBS connected, every other OBS scene is at the bottom of the list, so one can be used without setting it up first; the projector goes dark for a scene that has no picture. **Keep “…” in this list** then adds it for next time, on the phone too.
+
 ## Graphics output
-`http://127.0.0.1:18765/?view=graphics&obs=1` is a transparent 1920 × 1080 page for an OBS Browser source above cameras and video. **Graphics** in the studio sets it up:
-- **Logo**: an image you upload, a position (corners or centre), size, margin and opacity.
+`http://127.0.0.1:18765/?view=graphics&obs=1` is a transparent 1920 × 1080 page for an OBS Browser source above cameras and video. The graphics are their own layer, apart from the slides: they need no slide on screen, and the projector shows only those ticked for it. **Graphics** in the studio sets them up:
+- **Logo**: an image you upload, with its position, size and opacity.
 - **Timer**: the same timer as the slides (start, pause and reset in Timer), with its own position, size and an option to hide at 0:00. Turn the slide timer overlay off if both would be visible in OBS.
 - **Background**: a holding colour or image that covers everything under it. It is off until you press Show.
 - **Title card**: a title and a subtitle or speaker name.
+
+**Where each one shows.** Every graphic has two ticks, **Projector** and **OBS**; a new one is for OBS only. On the projector and the Present window it lies over the slide or the standby picture, and a screen that was made black stays black. **Where each one sits** is one of seven positions with its own distance from the side and from the top or bottom, or drag it in the preview: the boxes fill themselves in, measured from the nearest edges. The position and the ticks are also on each saved graphic, and changing them moves it at once while it is on.
 
 **Saved graphics.** Set a graphic up once, give it a name and press **Save to the list** (up to 24). The list at the top of Graphics then switches each one on or off with one press. The same buttons are in **Timer**, in Quick jump (type its name) and on the phone. A saved title or name has its words beside the button, so they can be typed before it goes on. There is one logo, timer, background, title card and name at a time: switching on a second title replaces the first, and only the part that changed fades. A saved countdown uses Wordlight's one clock: it starts from its own number of minutes when it is switched on, but if the clock is already counting, or is paused on the livestream, it is left alone, so a countdown can be edited or moved from the centre to a corner without restarting.
 
