@@ -247,9 +247,15 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
 
  const inQueue=task=>{const run=queue.then(task,task);queue=run.catch(()=>{});return run;};
  function bump(){version++;queryCache.clear();}
+ // Another connection (the server, when this store is the search thread's) may have changed the songs since the last search.
+ let dataVersion=null;
+ function noticeOtherWriters(){const now=stmts.dataVersion.get().data_version;if(dataVersion!==null&&now!==dataVersion)bump();dataVersion=now;}
+ // Reads the word lists for typing mistakes again, as they are now.
+ async function warm(){await ensureOpen();fuzzy=null;phFuzzy=null;bump();ensureFuzzy();ensurePhoneticFuzzy();}
 
  function prepareStatements(conn){
   return {
+   dataVersion:conn.prepare('PRAGMA data_version'),
    count:conn.prepare('SELECT COUNT(*) AS n FROM songs'),
    has:conn.prepare('SELECT 1 AS ok FROM songs WHERE id=?'),
    metaById:conn.prepare('SELECT id,modified,uses FROM songs WHERE id=?'),
@@ -418,7 +424,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  }
 
  async function search({query='',source='all',category='',searchReserve=true,offset=0,limit=50}={}){
-  await ensureOpen();
+  await ensureOpen();noticeOtherWriters();
   const size=Math.min(100,Math.max(1,limit));
   const words=foldWords(query).split(' ').filter(Boolean).slice(0,MAX_WORDS);
   // Empty box lists everything ordered by rank + title; punctuation/emoji alone finds nothing.
@@ -478,8 +484,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     if(!allHas&&!headHas&&!sqHas)continue;
     // Upper bound >= every score scoreExactSong can assign for this row.
     let rough=0;
-    if(foldWords(row.title)===joined)rough=980;
-    else if(row.head.startsWith(phrase))rough=hasWholePhrase(row.head,phrase)?940:910;
+    // The head begins with the title, so only a head that begins with the query can be an exact title.
+    if(row.head.startsWith(phrase))rough=foldWords(row.title)===joined?980:hasWholePhrase(row.head,phrase)?940:910;
     else if(row.all_lyrics.includes(phrase))rough=890;
     else if(row.head.includes(phrase))rough=830;
     else if(sqHas)rough=760;
@@ -833,8 +839,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   if(!db)return;
   try{db.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}
   try{db.close();}catch{}
-  db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;
+  db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;dataVersion=null;
  }
 
- return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,close,dbFile,songDir};
+ return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,warm,close,dbFile,songDir};
 }

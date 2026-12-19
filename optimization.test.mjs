@@ -1,3 +1,4 @@
+import {cleanLibrary} from './dist/library.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -47,7 +48,7 @@ test('applyLiveOp and diffLiveOp handle small live changes without cloning slide
 });
 
 test('All packaged server and dist modules resolve every relative import',async()=>{
- const top=['server.mjs','apibible.mjs','bibles.mjs','psalm-titles.json','ziputil.mjs','remote-server.mjs','remote-content.mjs','projector.mjs','song-search.mjs','song-store.mjs','bible-search.mjs','listen.mjs','listen-worker.mjs','easyworship.mjs','notices.mjs','updates.mjs','obs-ws.mjs','diagnostics.mjs','tools/launcher/start.mjs','tools/launcher/supervisor.mjs','tools/launcher/shared.mjs','tools/launcher/update.mjs'];
+ const top=['server.mjs','apibible.mjs','bibles.mjs','psalm-titles.json','ziputil.mjs','remote-server.mjs','remote-content.mjs','projector.mjs','song-search.mjs','song-store.mjs','song-search-worker.mjs','bible-search.mjs','listen.mjs','listen-worker.mjs','easyworship.mjs','notices.mjs','updates.mjs','obs-ws.mjs','diagnostics.mjs','tools/launcher/start.mjs','tools/launcher/supervisor.mjs','tools/launcher/shared.mjs','tools/launcher/update.mjs'];
  const distFiles=(await readdir(path.join(root,'dist'))).filter(n=>/\.(html|css|js|mjs)$/.test(n)).map(n=>'dist/'+n);
  const files={};
  for(const rel of [...top,...distFiles])files[rel]=await readFile(path.join(root,rel));
@@ -86,6 +87,13 @@ test('Server serves compressed assets with ETag/304, lightweight output.html, an
   const notMod=await rawRequest(port,'/app.js',{headers:{'If-None-Match':brRes.headers.etag,'Accept-Encoding':'br'}});
   assert.equal(notMod.status,304);
   assert.equal(notMod.buf.length,0);
+
+  // A show library over 1 MB is still compressed: the second laptop reads it over a slow tunnel.
+  const big=cleanLibrary(null),show=big.shows[0];big.savedAt=Date.now();
+  for(let i=0;i<60;i++)big.shows.push({...structuredClone(show),id:'show-'+i,draft:{...structuredClone(show.draft),passage:('Verse '+i+' words. ').repeat(1500)}});
+  assert.equal((await rawRequest(port,'/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:big,baseSavedAt:JSON.parse((await rawRequest(port,'/api/state')).buf).library?.savedAt||0})})).status,200);
+  const bigState=await rawRequest(port,'/api/state',{headers:{'Accept-Encoding':'gzip'}});
+  assert.equal(bigState.headers['content-encoding'],'gzip');const plain=gunzipSync(bigState.buf);assert.ok(plain.length>1_048_576&&bigState.buf.length<plain.length/10);
 
   // 3. Delta liveOp POST + SSE delta vs legacy SSE streams + studio viewers push.
   const initial=snapshot({...DEFAULT,passage:'Slide one\n\nSlide two\n\nSlide three'});

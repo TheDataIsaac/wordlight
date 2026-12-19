@@ -5,6 +5,7 @@ import {readFile,writeFile,mkdir,rename,copyFile,readdir,unlink,stat,rm,open} fr
 import os from 'node:os';
 import {freeShowToSong,searchSongs,foldText,cleanSong,settings,applySettings,cleanSettings} from './dist/songs.mjs';
 import {createSongStore,nativeId} from './song-store.mjs';
+import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';
 import {cleanGraphics} from './dist/graphics.mjs';
 import {cleanTimer} from './dist/timer.mjs';
@@ -133,14 +134,14 @@ const inStateQueue=task=>{const run=stateQueue.then(task,task);stateQueue=run.ca
 function persistLive(){const json=JSON.stringify({live:state.live});writes=writes.catch(()=>{}).then(async()=>{await mkdir(dataDir,{recursive:true});const tmp=path.join(dataDir,'live.tmp');await writeFile(tmp,json,'utf8');await retryBusy(()=>rename(tmp,path.join(dataDir,'live.json')));});return writes;}
 function persist(){const json=JSON.stringify(state);writes=writes.catch(()=>{}).then(async()=>{await mkdir(dataDir,{recursive:true});await backup().catch(()=>{});const tmp=path.join(dataDir,'session.tmp');await writeFile(tmp,json,'utf8');await retryBusy(()=>rename(tmp,path.join(dataDir,'session.json')));});return writes;}
 function json(res,code,data,extra={}){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra});res.end(JSON.stringify(data));}
-// Async gzip for moderate JSON responses (4 KB .. 1 MB) so compression never blocks the live-slide event loop;
-// larger exports stream raw over loopback at gigabyte speeds without stalling SSE.
+// Async gzip (off the main thread) for JSON from 4 KB to 16 MB: a big show library goes to the second laptop over its
+// tunnel at about a twentieth of the size. Larger exports are sent as they are.
 const gzipAsync=promisify(gzip);
 function pickEncoding(req){const ae=String(req?.headers?.['accept-encoding']||'');if(/\bbr\b/i.test(ae))return 'br';if(/\bgzip\b/i.test(ae))return 'gzip';return '';}
 function mergeVary(extra,token){if(!extra?.Vary)return token;const parts=String(extra.Vary).split(',').map(s=>s.trim()).filter(Boolean);if(!parts.some(p=>p.toLowerCase()===token.toLowerCase()))parts.push(token);return parts.join(', ');}
 async function jsonFor(req,res,code,data,extra={}){
  const raw=Buffer.from(JSON.stringify(data));
- const wantsGzip=raw.length>=4096&&raw.length<=1_048_576&&/\bgzip\b/i.test(String(req?.headers?.['accept-encoding']||''));
+ const wantsGzip=raw.length>=4096&&raw.length<=16_777_216&&/\bgzip\b/i.test(String(req?.headers?.['accept-encoding']||''));
  if(wantsGzip){
   const body=await gzipAsync(raw,{level:4});
   res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...extra,'Content-Encoding':'gzip','Content-Length':body.length,'Vary':mergeVary(extra,'Accept-Encoding')});
@@ -303,8 +304,10 @@ let easyWorshipImporting=false;
 const songStore=createSongStore({dataDir,limit:SONG_LIBRARY_LIMIT,maxExportBytes:SONG_FILE_BYTES});
 // Writes a temporary file and renames it over the target; a failed write leaves no temporary file behind.
 async function writeAtomic(file,text){const tmp=file+'.'+process.pid+'.'+Date.now()+'.tmp';try{await writeFile(tmp,text,'utf8');await retryBusy(()=>rename(tmp,file));}catch(err){await unlink(tmp).catch(()=>{});throw err;}}
-const saveNativeSong=(raw,expectedModified)=>songStore.save(raw,expectedModified);
-const importNativeSongs=rows=>songStore.importSongs(rows);
+// Searches run on their own thread, so typing a song never holds up a slide.
+const songSearch=createSongSearch({dataDir,store:songStore});
+const saveNativeSong=async(raw,expectedModified)=>{const result=await songStore.save(raw,expectedModified);if(result.code<300)songSearch.songsChanged();return result;};
+const importNativeSongs=async rows=>{const result=await songStore.importSongs(rows);if(result.body.added)songSearch.songsChanged();return result;};
 const exportNativeSongs=()=>songStore.exportAll();
 const removeNativeSong=id=>songStore.remove(id);
 const readNativeSong=id=>songStore.read(id);
@@ -328,10 +331,10 @@ async function readSong(id){
  return {song:freeShowToSong(raw,{categoryName:entry.category})};
 }
 // Library songs by any lyric line, best first, then FreeShow songs by title. "Drafts" lists songs still to be checked.
-async function songResults({query='',source='all',category='',offset=0,limit=50}){
+async function songResults({query='',source='all',category='',offset=0,limit=50},signal){
  const size=Math.min(100,Math.max(1,limit));
  const {searchFreeShow,searchReserve}=settings();
- const native=source==='freeshow'?{total:0,items:[]}:await songStore.search({query,source,category,searchReserve,offset,limit:size});
+ const native=source==='freeshow'?{total:0,items:[]}:await songSearch.search({query,source,category,searchReserve,offset,limit:size},signal);
  const items=native.items;
  const wanted=source==='freeshow'||(source==='all'&&searchFreeShow);
  const catalogue=source==='wordlight'||source==='drafts'||!wanted?null:await freeShowCatalogue(),list=catalogue?.library?.list||[];
@@ -403,7 +406,9 @@ async function handleSongs(req,res,url,trusted=false){
   // My library never reads FreeShow; its counts are then left out and the studio keeps the last ones it saw.
   const counts=catalogue=>({library:total+(catalogue?.library?.list.length||0),native:total,...(catalogue?{freeshow:catalogue.library?catalogue.library.list.length:null,freeshowError:catalogue.error}:{})});
   if(url.pathname==='/api/songs'){
-   const {catalogue,...found}=await songResults({query:q.get('q')||'',source,category:q.get('category')||'',offset:Math.max(0,Number(q.get('offset'))||0),limit:Number(q.get('limit'))||50});
+   // The studio drops a search when the next letter is typed.
+   const gone=new AbortController();res.on('close',()=>gone.abort());
+   const {catalogue,...found}=await songResults({query:q.get('q')||'',source,category:q.get('category')||'',offset:Math.max(0,Number(q.get('offset'))||0),limit:Number(q.get('limit'))||50},gone.signal);
    await jsonFor(req,res,200,{...found,...counts(catalogue)});return;
   }
   if(url.pathname==='/api/songs/categories'){
@@ -698,7 +703,7 @@ async function handle(req,res){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'Only the local studio can quit Wordlight.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   json(res,200,{ok:true});
-  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,settingsQueue]);songStore.close();setTimeout(()=>process.exit(0),100);return;
+  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,settingsQueue]);await songSearch.close();songStore.close();setTimeout(()=>process.exit(0),100);return;
  }
  if(url.pathname==='/api/diagnostics'||url.pathname==='/api/backups'||url.pathname.startsWith('/api/backups/')||url.pathname.startsWith('/api/obs/')){await handleLocalAdmin(req,res,url);return;}
  if(url.pathname.startsWith('/api/projector/')){
@@ -915,7 +920,7 @@ readdir(dataDir).then(names=>Promise.all(names.filter(n=>/^easyworship-\d+(-[0-9
 server.listen(port,'127.0.0.1',()=>{
  bibleLibrary.seedMissing().catch(err=>console.error('Seed Bibles: '+(err?.message||err)));
  // Opens (or migrates once from legacy JSON files) the SQLite songbook without loading every song into RAM.
- songStore.ensureOpen().catch(err=>console.error('Song library: '+(err?.message||err)));
+ songSearch.warm().catch(err=>console.error('Song library: '+(err?.message||err)));
  // Verse search builds its word index a little later, so it never slows the start, and is ready before it is needed.
  setTimeout(()=>bibleSearch.warm().catch(err=>console.error('Verse search: '+(err?.message||err))),8000).unref();
  const url='http://127.0.0.1:'+port;
@@ -940,6 +945,7 @@ process.on('SIGINT',async()=>{
  listener.stop();
  obsWs.close();
  await remote.close().catch(()=>{});
+ await songSearch.close();
  songStore.close();
  server.closeAllConnections?.();
  setTimeout(()=>process.exit(0),2000).unref();
