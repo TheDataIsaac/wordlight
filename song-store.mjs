@@ -16,7 +16,7 @@ import {
 
 export const NATIVE_ID=/^wl-[a-z0-9-]{8,60}$/;
 export const nativeId=id=>typeof id==='string'&&NATIVE_ID.test(id);
-const MIGRATE_BATCH=40,QUERY_CACHE_MAX=24,SCHEMA_VERSION=3;
+const MIGRATE_BATCH=40,QUERY_CACHE_MAX=8,SCHEMA_VERSION=3;
 const PHONETIC_WHEN_EXACT_BELOW=100,FUZZY_WHEN_FEWER_THAN=5,PHONETIC_NEIGHBOR_BELOW=25,QUORUM_WHEN_FEWER_THAN=5;
 
 const libraryError=message=>Object.assign(new Error(message),{status:500});
@@ -250,8 +250,10 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  // Another connection (the server, when this store is the search thread's) may have changed the songs since the last search.
  let dataVersion=null;
  function noticeOtherWriters(){const now=stmts.dataVersion.get().data_version;if(dataVersion!==null&&now!==dataVersion)bump();dataVersion=now;}
+ // Drops cached typo word lists and query results so they rebuild lazily only when needed.
+ function invalidate(){fuzzy=null;phFuzzy=null;bump();}
  // Reads the word lists for typing mistakes again, as they are now.
- async function warm(){await ensureOpen();fuzzy=null;phFuzzy=null;bump();ensureFuzzy();ensurePhoneticFuzzy();}
+ async function warm(){await ensureOpen();invalidate();ensureFuzzy();ensurePhoneticFuzzy();}
 
  function prepareStatements(conn){
   return {
@@ -392,15 +394,22 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   };
  }
 
- function loadDetailsMap(seqs,needLines=true){
+ const liteRow=r=>({seq:r.seq,id:r.id,title:r.title,artist:r.artist,status:r.status,category:r.category,modified:r.modified,base_rank:r.base_rank,preview:r.preview||''});
+
+ function loadDetailsMap(seqs,needLines=true,extraCols=''){
   const map=new Map();
   if(!seqs.length)return map;
-  const cols=needLines?'SELECT seq,preview,lines_json':'SELECT seq,preview';
+  const cols=(needLines?'SELECT seq,preview,lines_json':'SELECT seq,preview')+(extraCols?','+extraCols:'');
   for(let i=0;i<seqs.length;i+=500){
    const chunk=seqs.slice(i,i+500);
    const placeholders=chunk.map(()=>'?').join(',');
    for(const r of db.prepare(cols+' FROM songs WHERE seq IN ('+placeholders+')').all(...chunk)){
-    map.set(r.seq,{preview:r.preview,lines:needLines?unpackLines(r.lines_json):null});
+    const det={preview:r.preview,lines:needLines?unpackLines(r.lines_json):null};
+    if(extraCols){
+     if(r.head!==undefined){det.head=r.head;det.all_lyrics=r.all_lyrics;det.squeezed=r.squeezed;}
+     if(r.phonetic_head!==undefined){det.phonetic_head=r.phonetic_head;det.phonetic_lyrics=r.phonetic_lyrics;det.phonetic_squeezed=r.phonetic_squeezed;}
+    }
+    map.set(r.seq,det);
    }
   }
   return map;
@@ -408,7 +417,23 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
 
  // Monotonic top-K lazy refinement: because every rough score is a strict upper bound of the refined score,
  // looping until positions 0..goal-1 contain zero unrefined rows fixes their exact order across all pages.
- function ensureRefined(scored,targetCount,refineItem){
+ function refineScoredItem(item,det,ctx){
+  const lines=det?.lines||[];
+  if(det)item.row.preview=det.preview;
+  let match=null;
+  if(det&&item.refine==='exact'){
+   match=scoreExactSong(det.head||'',lines,det.all_lyrics||'',det.squeezed||'',ctx.words,ctx.phrase,ctx.squeezed,foldWords(item.row.title));
+  }else if(det&&item.refine==='ph'){
+   match=scorePhoneticSong(det.phonetic_head||'',lines,det.phonetic_lyrics||'',det.phonetic_squeezed||'',ctx.phWords,ctx.phPhrase,ctx.phSq,phoneticWords(foldWords(item.row.title)).join(' '));
+  }else if(det&&item.refine==='nf'&&ctx.nfPh?.length){
+   match=scorePhoneticSong(det.phonetic_head||'',lines,det.phonetic_lyrics||'',det.phonetic_squeezed||'',ctx.nfPh,ctx.nfPhrase,ctx.nfSq,phoneticWords(foldWords(item.row.title)).join(' '));
+  }
+  if(match){item.match=match;item.nextLine=nextContextLine(lines,match.line);item.score=match.score+item.row.base_rank;}
+  else item.score=-1;
+  item.refine='';
+ }
+
+ function ensureRefined(scored,targetCount,ctx){
   const goal=Math.min(scored.length,targetCount);
   for(let pass=0;;pass++){
    scored.sort(compareScored);
@@ -418,8 +443,11 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    const extra=pass===0?40:Math.min(250,60*pass);
    const prefetchEnd=Math.min(scored.length,goal+extra);
    for(let i=goal;i<prefetchEnd&&need.length<goal+extra;i++)if(scored[i].refine)need.push(scored[i]);
-   const details=loadDetailsMap(need.map(it=>it.row.seq),true);
-   for(const it of need)refineItem(it,details.get(it.row.seq));
+   let needExact=false,needPh=false;
+   for(const it of need){if(it.refine==='exact')needExact=true;else needPh=true;}
+   const extraCols=(needExact?'head,all_lyrics,squeezed':'')+(needExact&&needPh?',':'')+(needPh?'phonetic_head,phonetic_lyrics,phonetic_squeezed':'');
+   const details=loadDetailsMap(need.map(it=>it.row.seq),true,extraCols);
+   for(const it of need)refineScoredItem(it,details.get(it.row.seq),ctx);
   }
  }
 
@@ -442,9 +470,10 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   if(cached){
    queryCache.delete(cacheKey);queryCache.set(cacheKey,cached);
    if(cached.hasDeferred){
-    ensureRefined(cached.scored,Math.max(150,offset+size),cached.refineItem);
+    ensureRefined(cached.scored,Math.max(150,offset+size),cached.ctx);
     while(cached.scored.length&&cached.scored[cached.scored.length-1].score<0)cached.scored.pop();
     cached.hasDeferred=cached.scored.some(it=>it.refine);
+    if(!cached.hasDeferred)cached.ctx=null;
    }
    const slice=cached.scored.slice(offset,offset+size).map(it=>formatHit(it.row,it.match,it.nextLine));
    return {total:cached.scored.length,items:slice};
@@ -457,55 +486,40 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   const {where,args}=filterWhere({source,category,searchReserve});
 
   // ---- Tier 1: Exact FTS5 + exact squeezed trigram ----
+  // Stream rows one by one so large result sets ("lord", "god") never pin thousands of full-lyric rows in V8 old space.
   const exactCols='SELECT s.seq,s.id,s.title,s.artist,s.status,s.category,s.modified,s.base_rank,s.head,s.all_lyrics'+(squeezed.length>=5?',s.squeezed':'');
   const exactFts=words.map((w,i)=>ftsTerm(w,i,words.length)).join(' ');
-  const candidateMap=new Map();
-  const ftsRows=db.prepare(
-   exactCols+' FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
-  ).all(exactFts,...args);
-  for(const r of ftsRows)candidateMap.set(r.seq,r);
-
-  if(squeezed.length>=5){
-   const sqRows=db.prepare(
-    exactCols+' FROM songs_squeezed_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_squeezed_fts MATCH ?'+where
-   ).all(trigramQuote(squeezed),...args);
-   for(const r of sqRows)if(!candidateMap.has(r.seq))candidateMap.set(r.seq,r);
-  }
-
   const scored=[];
   const foundSeq=new Set();
-  const quickExact=candidateMap.size>80;
-  if(quickExact){
-   const n=words.length;
-   for(const row of candidateMap.values()){
-    const allHas=words.every((w,i)=>hasWordAt(row.all_lyrics,w,i,n));
-    const headHas=words.every((w,i)=>hasWordAt(row.head,w,i,n));
-    const sqHas=squeezed.length>=5&&row.squeezed?.includes(squeezed);
-    if(!allHas&&!headHas&&!sqHas)continue;
-    // Upper bound >= every score scoreExactSong can assign for this row.
-    let rough=0;
-    // The head begins with the title, so only a head that begins with the query can be an exact title.
-    if(row.head.startsWith(phrase))rough=foldWords(row.title)===joined?980:hasWholePhrase(row.head,phrase)?940:910;
-    else if(row.all_lyrics.includes(phrase))rough=890;
-    else if(row.head.includes(phrase))rough=830;
-    else if(sqHas)rough=760;
-    else if(allHas)rough=740;
-    else if(headHas)rough=610;
-    scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,refine:'exact'});
-    foundSeq.add(row.seq);
-   }
-  }else if(candidateMap.size){
-   const details=loadDetailsMap([...candidateMap.keys()],true);
-   for(const row of candidateMap.values()){
-    const det=details.get(row.seq);
-    const lines=det?.lines||[];
-    if(det)row.preview=det.preview;
-    const match=scoreExactSong(row.head,lines,row.all_lyrics,row.squeezed||'',words,phrase,squeezed,foldWords(row.title));
-    if(match){
-     scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
-     foundSeq.add(row.seq);
-    }
-   }
+  const seenExact=new Set();
+  const nWords=words.length;
+  const scoreRoughExact=row=>{
+   if(seenExact.has(row.seq))return;
+   seenExact.add(row.seq);
+   const allHas=words.every((w,i)=>hasWordAt(row.all_lyrics,w,i,nWords));
+   const headHas=words.every((w,i)=>hasWordAt(row.head,w,i,nWords));
+   const sqHas=squeezed.length>=5&&row.squeezed?.includes(squeezed);
+   if(!allHas&&!headHas&&!sqHas)return;
+   // Upper bound >= every score scoreExactSong can assign for this row.
+   let rough=0;
+   // The head begins with the title, so only a head that begins with the query can be an exact title.
+   if(row.head.startsWith(phrase))rough=foldWords(row.title)===joined?980:hasWholePhrase(row.head,phrase)?940:910;
+   else if(row.all_lyrics.includes(phrase))rough=890;
+   else if(row.head.includes(phrase))rough=830;
+   else if(sqHas)rough=760;
+   else if(allHas)rough=740;
+   else if(headHas)rough=610;
+   scored.push({row:liteRow(row),match:null,nextLine:'',score:rough+row.base_rank,refine:'exact'});
+   foundSeq.add(row.seq);
+  };
+  for(const row of db.prepare(
+   exactCols+' FROM songs_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_fts MATCH ?'+where
+  ).iterate(exactFts,...args))scoreRoughExact(row);
+
+  if(squeezed.length>=5){
+   for(const row of db.prepare(
+    exactCols+' FROM songs_squeezed_fts f JOIN songs s ON s.seq=f.rowid WHERE songs_squeezed_fts MATCH ?'+where
+   ).iterate(trigramQuote(squeezed),...args))scoreRoughExact(row);
   }
   const exactCount=scored.length;
 
@@ -561,7 +575,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     if(!rough&&nfPh?.length){rough=roughPhonetic(row,nfPh,nfPhrase,nfSq,nfJoined);mode='nf';}
     if(rough){
      if(rough>=685)phoneticTitleHits++;
-     scored.push({row,match:null,nextLine:'',score:rough+row.base_rank,refine:mode});
+     scored.push({row:liteRow(row),match:null,nextLine:'',score:rough+row.base_rank,refine:mode});
      foundSeq.add(row.seq);
     }
    }
@@ -584,7 +598,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
       const lines=unpackLines(row.lines_json);
       const match=scoreFuzzySong(row.head,lines,row.all_lyrics,alternatives);
       if(match){
-       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       scored.push({row:liteRow(row),match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
        foundSeq.add(row.seq);
       }
      }
@@ -610,7 +624,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
       const phTitle=phoneticWords(rawTitle).join(' ');
       const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,phAlts,{phonetic:true,phTitle,rawTitle,rawWords:words});
       if(match){
-       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       scored.push({row:liteRow(row),match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
        foundSeq.add(row.seq);
       }
      }
@@ -640,7 +654,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
       if(det)row.preview=det.preview;
       const match=scoreFuzzySong(row.phonetic_head,lines,row.phonetic_lyrics,[],{phonetic:true,phSq});
       if(match){
-       scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+       scored.push({row:liteRow(row),match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
        foundSeq.add(row.seq);
       }
      }
@@ -678,7 +692,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
        if(det)row.preview=det.preview;
        const match=scoreQuorumSong(row.phonetic_head,lines,row.phonetic_lyrics,words,phWords);
        if(match){
-        scored.push({row,match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
+        scored.push({row:liteRow(row),match,nextLine:nextContextLine(lines,match.line),score:match.score+row.base_rank,refine:''});
         foundSeq.add(row.seq);
        }
       }
@@ -688,25 +702,11 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   }
 
   // Refine top deferred rows monotonically so page 1, 2, 3... never repeat or skip a song.
-  const refineItem=(item,det)=>{
-   const lines=det?.lines||[];
-   if(det)item.row.preview=det.preview;
-   let match=null;
-   if(item.refine==='exact'){
-    match=scoreExactSong(item.row.head,lines,item.row.all_lyrics,item.row.squeezed||'',words,phrase,squeezed,foldWords(item.row.title));
-   }else if(item.refine==='ph'){
-    match=scorePhoneticSong(item.row.phonetic_head,lines,item.row.phonetic_lyrics,item.row.phonetic_squeezed,phWords,phPhrase,phSq,phoneticWords(foldWords(item.row.title)).join(' '));
-   }else if(item.refine==='nf'&&nfPh?.length){
-    match=scorePhoneticSong(item.row.phonetic_head,lines,item.row.phonetic_lyrics,item.row.phonetic_squeezed,nfPh,nfPhrase,nfSq,phoneticWords(foldWords(item.row.title)).join(' '));
-   }
-   if(match){item.match=match;item.nextLine=nextContextLine(lines,match.line);item.score=match.score+item.row.base_rank;}
-   else item.score=-1;
-   item.refine='';
-  };
+  const refineCtx={words,phrase,squeezed,phWords,phPhrase,phSq,nfPh,nfPhrase,nfSq};
 
   let hasDeferred=scored.some(it=>it.refine);
   if(hasDeferred){
-   ensureRefined(scored,Math.max(150,offset+size),refineItem);
+   ensureRefined(scored,Math.max(150,offset+size),refineCtx);
    hasDeferred=scored.some(it=>it.refine);
   }else{
    scored.sort(compareScored);
@@ -715,7 +715,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   while(scored.length&&scored[scored.length-1].score<0)scored.pop();
 
   const slice=scored.slice(offset,offset+size).map(it=>formatHit(it.row,it.match,it.nextLine));
-  queryCache.set(cacheKey,{scored,hasDeferred,refineItem});
+  queryCache.set(cacheKey,{scored,hasDeferred,ctx:hasDeferred?refineCtx:null});
   while(queryCache.size>QUERY_CACHE_MAX)queryCache.delete(queryCache.keys().next().value);
   return {total:scored.length,items:slice};
  }
@@ -839,8 +839,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   if(!db)return;
   try{db.exec('PRAGMA wal_checkpoint(TRUNCATE);');}catch{}
   try{db.close();}catch{}
-  db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;dataVersion=null;
+  db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;dataVersion=null;queryCache.clear();
  }
 
- return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,warm,close,dbFile,songDir};
+ return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,warm,invalidate,close,dbFile,songDir};
 }

@@ -8,7 +8,7 @@ import {createSongStore} from './song-store.mjs';
 export function createSongSearch({dataDir,store,workerFile=new URL(import.meta.url)}){
  let worker=null,ready=null,failures=0,closed=false,nextId=0,running=null;const waiting=[];
  function start(){
-  const mine=new Worker(workerFile,{workerData:{songSearch:true,dataDir}});worker=mine;mine.unref();
+  const mine=new Worker(workerFile,{workerData:{songSearch:true,dataDir},resourceLimits:{maxYoungGenerationSizeMb:16,maxOldGenerationSizeMb:128}});worker=mine;mine.unref();
   const ended=err=>{
    if(worker!==mine)return;worker=null;
    if(closed)return;
@@ -40,17 +40,18 @@ export function createSongSearch({dataDir,store,workerFile=new URL(import.meta.u
    await (ready??=store.ensureOpen().catch(err=>{ready=null;throw err;}));
    return new Promise((resolve,reject)=>{waiting.push({id:++nextId,args,signal,resolve,reject});next();});
   },
-  // Opens the thread and reads its word lists, so the first search of the service is as quick as the rest.
-  async warm(){await store.ensureOpen();if(!worker&&!closed)start();worker?.postMessage({newWords:true});},
-  // Songs were added or edited: the word lists used to correct typing mistakes are read again.
-  songsChanged(){worker?.postMessage({newWords:true});},
+  // Opens the database (running any one-time migration) without booting the worker or loading typo tables until searched.
+  async warm(){await store.ensureOpen();},
+  // Songs were added or edited: drop cached typo word lists so they rebuild lazily on the next typo search.
+  songsChanged(){worker?.postMessage({invalidate:true});},
   async close(){closed=true;const old=worker;worker=null;await old?.terminate();}
  };
 }
 
 if(!isMainThread&&workerData?.songSearch){
  const store=createSongStore({dataDir:workerData.dataDir});
- parentPort.on('message',async({id,args,newWords})=>{
+ parentPort.on('message',async({id,args,newWords,invalidate})=>{
+  if(invalidate){store.invalidate();return;}
   if(newWords){await store.warm().catch(()=>{});return;}
   try{parentPort.postMessage({id,found:await store.search(args)});}
   catch(err){parentPort.postMessage({id,error:String(err?.message||err)});}
