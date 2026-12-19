@@ -396,3 +396,12 @@ export function addContent(show,name,fill,{reuseEmpty=true}={}){
  }else addItem(show,name,draft);
  return show.draft;
 }
+// Empties the current item's content (songs, passage, text slides, study explanations) while keeping its name, id,
+// design and non-explanation word styles, so it becomes Empty and ready for any kind of content. Returns the old draft
+// copy for Undo.
+export function clearItemDraft(show){
+ const previous=copy(show.draft);
+ show.draft=newItemDraft(show);
+ show.updated=Date.now();
+ return previous;
+}

@@ -3,7 +3,7 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent} from './library.mjs';
+import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,clearItemDraft} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
@@ -343,7 +343,7 @@ function renderPassage(){
   $('#'+id).addEventListener('input',ev=>{
    if(key==='passage'&&ev.target.value.trim()&&['Song','Presentation'].includes(itemSummary(draft,deckFor(draft)).kind)){
     try{draft=addContent(activeShow(library),'Scripture',d=>{d.passage=ev.target.value;d.includePassage=true;},{reuseEmpty:false});}catch(err){return toast(err.message);}
-    summaryCache=new WeakMap();renderSceneBar();
+    summaryCache=new WeakMap();lastScriptureByShow.set(activeShow(library).id,activeShow(library).activeSceneId);renderSceneBar();
    }
    draft[key]=ev.target.value;if(key==='passage'&&draft.scriptureAttribution)draft.scriptureAttribution=adaptedCredit(draft.scriptureAttribution);draft.verseRange=null;draft.bibleVerses=[];++lookupId;lookupBusy=false;renderVerseNavigation();if(key==='passage'){draft.previewId='passage-0';forgetPages('passage-');}remember();renderPreview();renderDeck();updateStats();});
  }
@@ -768,7 +768,7 @@ function paintNKJV(){
  const key=nkjvReady()?'<p class="small-note">API.Bible key connected'+(nkjvState.key==='environment'?' (from WORDLIGHT_API_BIBLE_KEY)':'')+'.</p>'+button('Disconnect NKJV','nkjv-disconnect')
   :'<p class="hint">Or paste the API key from your API.Bible account. Wordlight checks that it can read NKJV, then keeps the key in the companion on this computer only.</p>'+label('API.Bible key','nkjvKey')+'<input id="nkjvKey" type="password" autocomplete="off" spellcheck="false" maxlength="200">'+button('Connect NKJV','nkjv-connect')+'<p id="nkjvSetupStatus" class="small-note" aria-live="polite"></p>';
  panel.innerHTML=(isLocal&&!installedBible('nkjv')?'<details class="nkjv-own"><summary>Use your own NKJV (optional)</summary>'+importNote+key+'</details>':'')+paste;
- $('#loadNKJV').addEventListener('click',()=>{try{const text=$('#nkjvPasteText').value,ref=$('#referenceLookup').value;if(['Song','Presentation'].includes(itemSummary(draft,deckFor(draft)).kind)){draft=addContent(activeShow(library),ref||'NKJV',d=>applyPastedNKJV(d,text,ref),{reuseEmpty:false});summaryCache=new WeakMap();}else applyPastedNKJV(draft,text,ref);++lookupId;lookupBusy=false;lastRemovedBible=null;remember();render();toast('Pasted NKJV loaded in preview.');}catch(err){toast(err.message);}});
+ $('#loadNKJV').addEventListener('click',()=>{try{const text=$('#nkjvPasteText').value,ref=$('#referenceLookup').value,show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind;const checkDraft=clone(draft);applyPastedNKJV(checkDraft,text,ref);let created=false;if(['Song','Presentation'].includes(kind)){const existing=findExistingScriptureScene(show);if(existing){switchScene(show,existing.id);draft=show.draft;summaryCache=new WeakMap();}else{draft=addContent(show,checkDraft.reference||'NKJV',d=>applyPastedNKJV(d,text,ref),{reuseEmpty:false});summaryCache=new WeakMap();created=true;}}if(!created){const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;if(prevRef&&prevText.trim()&&prevRef!==checkDraft.reference)recordBibleHistory(draft,captureBibleSnapshot(draft));applyPastedNKJV(draft,text,ref);if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,draft.reference);summaryCache=new WeakMap();}lastScriptureByShow.set(show.id,show.activeSceneId);++lookupId;lookupBusy=false;lastRemovedBible=null;remember();render();toast('Pasted NKJV loaded in preview.');}catch(err){toast(err.message);}});
  $('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
 }
 document.addEventListener('click',ev=>{if(ev.target.closest('[data-action="nkjv-import"]'))chooseFile($('#bibleImportFile'));});
@@ -1009,19 +1009,28 @@ async function lookupPassage(delta=0,options={}){
   // AO versions: the short label goes on screen with the version's licence line; the key stays in the verse range.
   if(data&&tr.startsWith('ao:')){const v=versionInfo(tr);Object.assign(data,{label:v.label,attribution:v.credit,source:{provider:'AO Bible API',bibleId:tr.slice(3),fetchedAt:Date.now()}});}
   // Scripture goes into the current Scripture item (or an empty or older mixed one). From a Song or Presentation item,
-  // or with Add passage as new item, it becomes a new Scripture item, checked complete before it is added. The screen
-  // is unchanged either way.
-  {const show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind,scene=activeScene(show);
+  // reuse an existing Scripture item in this show so repeated sermon lookups never bloat the rundown; only make a new
+  // Scripture item when none exists yet or with Add passage as new item. The screen is unchanged either way.
+  {const show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind;
    clearSongScratch();
-   if((options.newItem&&!isEmptyDraft(draft))||kind==='Song'||kind==='Presentation'){
-    draft=addContent(show,reference,d=>applyBiblePassage(d,{...data,reference},tr),{reuseEmpty:false});summaryCache=new WeakMap();
-   }else{
-    if(oldReference&&oldText.trim()&&oldReference!==reference){
+   let created=false;
+   if(options.newItem&&!isEmptyDraft(draft)){
+    draft=addContent(show,reference,d=>applyBiblePassage(d,{...data,reference},tr),{reuseEmpty:false});summaryCache=new WeakMap();created=true;
+   }else if(kind==='Song'||kind==='Presentation'){
+    const existing=findExistingScriptureScene(show);
+    if(existing){switchScene(show,existing.id);draft=show.draft;summaryCache=new WeakMap();}
+    else{draft=addContent(show,reference,d=>applyBiblePassage(d,{...data,reference},tr),{reuseEmpty:false});summaryCache=new WeakMap();created=true;}
+   }
+   if(!created){
+    const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;
+    if(prevRef&&prevText.trim()&&prevRef!==reference){
      recordBibleHistory(draft,captureBibleSnapshot(draft));
     }
-    if(autoName(scene.name)||scene.name===oldReference)renameScene(show,scene.id,reference);
+    if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,reference);
     applyBiblePassage(draft,{...data,reference},tr);
-   }}
+    summaryCache=new WeakMap();
+   }
+   lastScriptureByShow.set(show.id,show.activeSceneId);}
   rememberRecent(localStorage,reference,tr);
   const keepVerseList=!!(options.fromResult&&tab==='passage'&&$('#verseResults')?.querySelector('[data-action=verse-result]'));
   remember();render({panel:!keepVerseList});
@@ -1989,6 +1998,15 @@ function liveItemId(show){return live.showId===show.id&&!live.blank?(live.sceneI
 // The live slide's id only when the live screen came from this item; ids such as passage-0 repeat between items.
 function liveSlideIdFor(){return liveInCurrentScene()?live.slides[live.index]?.id||'':'';}
 // The current item uses the studio's cached deck; other items keep their summary until an action changes them.
+const lastScriptureByShow=new Map();
+function findExistingScriptureScene(show){
+ const rememberedId=lastScriptureByShow.get(show.id);
+ if(rememberedId){
+  const sc=show.scenes.find(s=>s.id===rememberedId);
+  if(sc&&summaryOf(show,sc).kind==='Scripture')return sc;
+ }
+ return show.scenes.find(s=>summaryOf(show,s).kind==='Scripture')||null;
+}
 function summaryOf(show,scene){
  if(scene.id===show.activeSceneId)return itemSummary(draft,deckFor(draft));
  let s=summaryCache.get(scene.draft);if(!s){s=itemSummary(scene.draft);summaryCache.set(scene.draft,s);}return s;
@@ -2031,7 +2049,7 @@ function renderSceneBar(){
  el.innerHTML='<div class="rundown-head"><h3 class="section-title">Items</h3><div class="rundown-head-actions">'+(liveId&&liveId!==show.activeSceneId&&show.scenes.some(s=>s.id===liveId)?button('Live item','item-live'):'')+button('New item','item-new','plus')+'</div></div>'+
   '<ol class="item-list">'+rows+'</ol>'+(itemUndo?.showId===show.id?button(itemUndo.label,'item-undo'):'')+
   '<details class="item-actions"'+(itemMenuOpen?' open':'')+'><summary>Item settings &amp; bulk style</summary>'+label('Item name','itemName')+input('itemName',scene.name,'maxlength="80"')+
-  '<div class="item-buttons">'+button('Earlier','item-earlier')+button('Later','item-later')+button('Duplicate','item-duplicate')+'<button class="button danger" data-action="item-remove"'+(show.scenes.length<2?' disabled':'')+'>Remove</button></div>'+split+
+  '<div class="item-buttons">'+button('Earlier','item-earlier')+button('Later','item-later')+button('Duplicate','item-duplicate')+'<button class="button" data-action="item-clear"'+(isEmptyDraft(draft)?' disabled':'')+' title="Clear slides from this item so it can hold a song, verse or presentation">Clear item</button><button class="button danger" data-action="item-remove"'+(show.scenes.length<2?' disabled':'')+'>Remove</button></div>'+split+
   '<div class="item-buttons">'+button('Apply design to all items','item-design-all')+button('Apply word styles to all','item-words-all')+'</div><p class="small-note">Click an item to preview; double-click to send its first slide straight to screen.</p></details>';
  // The list keeps its scroll when redrawn and moves only enough to show the current item.
  el.querySelector('.item-list').scrollTop=listTop;revealCurrentItem();
@@ -2067,6 +2085,17 @@ function handleItemAction(action,t,ev){
   if(action==='item-new'){addItem(show,'');afterItemChange();return;}
   if(action==='item-duplicate'){const scene=addScene(show,activeScene(show).name+' copy',draft);switchScene(show,scene.id);afterItemChange('Item duplicated.');return;}
   if(action==='item-earlier'||action==='item-later'){moveScene(show,show.activeSceneId,action==='item-earlier'?-1:1);remember();renderSceneBar();return;}
+  if(action==='item-clear'){
+   if(isEmptyDraft(draft))return;
+   const targetId=show.activeSceneId,name=activeScene(show).name,prev=clearItemDraft(show);
+   keep('Undo clear',()=>{
+    const sc=show.scenes.find(s=>s.id===targetId);if(!sc)return;
+    if(show.activeSceneId===targetId)show.draft=clone(prev);else sc.draft=clone(prev);
+    show.updated=Date.now();
+   });
+   afterItemChange(name+' cleared. Pick a song, verse or slide for it. Undo is under Items.');
+   return;
+  }
   if(action==='item-remove'){const name=activeScene(show).name,removed=removeScene(show,show.activeSceneId);keep('Undo remove',()=>restoreScene(show,removed));afterItemChange(name+' removed. Undo is under Items.');return;}
   if(action==='item-split'){const undo=splitItem(show,liveSlideIdFor(show));keep('Undo split',()=>undoSplit(show,undo));afterItemChange('Split into '+undo.pieceIds.length+' items.');return;}
   if(action==='item-design-all'){const before=applyDesignToAll(show);keep('Undo design for all items',()=>undoDesignToAll(show,before));afterItemChange('This design is now used in every item.');return;}
@@ -2079,6 +2108,7 @@ function changeScene(id,opts={}){
  const wasScratch=!!songScratch;clearSongScratch();songState.peekEntryId='';
  if(id===show.activeSceneId){if(wasScratch)render();return;}
  ++lookupId;++wordLookupId;lookupBusy=false;switchScene(show,id);draft=show.draft;
+ if(itemSummary(draft,deckFor(draft)).kind==='Scripture')lastScriptureByShow.set(show.id,show.activeSceneId);
  lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
  remember();render();
  if(!opts.quiet)toast(activeScene(show).name+' is in the preview.');
@@ -2708,8 +2738,7 @@ async function handleSongAction(action,t,ev){
   }
   if(action==='song-remove'&&index>=0){removedSong={entry:draft.songs[index],index};draft.songs=draft.songs.filter(x=>x.entryId!==entryId);remember();render();toast('Song removed from this show. Undo is available in Songs.');return;}
   if(action==='song-new'){
-   const show=activeShow(library),scenes=show.scenes.length;addSongEntry(newSong('New song'),true);
-   pendingNewSong={showId:show.id,sceneId:show.activeSceneId,entryId:(draft.songs||[]).at(-1)?.entryId,newScene:show.scenes.length>scenes};return;
+   pendingNewSong={song:newSong('New song')};openSongEditor('__new__');return;
   }
   if(action==='song-import-open'){openImportGuide();return;}
   if(action==='song-library-export'){downloadJSON(await songApi('/api/songs/library/export'),'Wordlight-song-library');return;}
@@ -2826,20 +2855,9 @@ function paintLiveSongBar(){
  }
 }
 
-// A song started with New song and closed without saving leaves nothing behind: no empty "New song" item.
-let pendingNewSong=null;
-document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog')dropUnsavedNewSong();else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();},true);
-function dropUnsavedNewSong(){
- const p=pendingNewSong;pendingNewSong=null;if(!p)return;
- const show=activeShow(library);if(show.id!==p.showId||show.activeSceneId!==p.sceneId)return;
- const entry=(draft.songs||[]).find(x=>x.entryId===p.entryId);if(!entry)return;
- const song=entry.song,untouched=song.title==='New song'&&!(song.sections||[]).some(s=>(s.slides||[]).some(t=>String(t).trim()));
- if(!untouched)return;
- const onlyThis=(draft.songs||[]).length===1&&!(draft.textSlides||[]).length&&!(draft.passage||'').trim();
- if(p.newScene&&onlyThis&&show.scenes.length>1){removeScene(show,p.sceneId);draft=show.draft;}
- else draft.songs=draft.songs.filter(x=>x.entryId!==p.entryId);
- summaryCache=new WeakMap();remember();render();
-}
+// A song started with New song stays out of the rundown until saved, so cancelling leaves nothing behind.
+let pendingNewSong=null,songSaving=false;
+document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open)pendingNewSong=null;else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();},true);
 // Import songs: where each program keeps its songs, then the file picker. EasyWorship needs two files chosen together.
 function openImportGuide(){
  let d=$('#importDialog');if(!d){d=document.createElement('dialog');d.id='importDialog';d.setAttribute('aria-labelledby','importTitle');document.body.append(d);}
@@ -2913,11 +2931,16 @@ $('#songFile')?.addEventListener('change',async ev=>{
 const notInLibrary=song=>/^native-/.test(song.id)&&companionReady();
 // Song editor: changes this show's copy of the song only. FreeShow files are never written.
 function openSongEditor(entryId){
- const entry=(draft.songs||[]).find(x=>x.entryId===entryId);if(!entry)return;const song=entry.song;
+ const isNew=entryId==='__new__'&&!!pendingNewSong;
+ const entry=isNew?null:(draft.songs||[]).find(x=>x.entryId===entryId);if(!isNew&&!entry)return;
+ const song=isNew?pendingNewSong.song:entry.song;
  const arrangement=song.arrangements.find(a=>a.id===song.arrangementId)||song.arrangements[0],hiddenPages=Object.keys(arrangement.hidden||{}).length;
- const fresh=song.title==='New song'&&!(song.sections||[]).some(s=>(s.slides||[]).some(t=>String(t).trim()));
+ const fresh=isNew||(song.title==='New song'&&!(song.sections||[]).some(s=>(s.slides||[]).some(t=>String(t).trim())));
+ const show=activeShow(library),curKind=itemSummary(draft,deckFor(draft)).kind,existingOne=curKind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
+ const replacesInPlace=isNew&&(curKind==='Empty'||!!existingOne),isLiveNow=liveItemId(show)===show.activeSceneId;
+ const newNote=existingOne?(isLiveNow?'This item is LIVE (screen stays unchanged until you send). Save song replaces “'+e(existingOne.song.title)+'” in this item with Undo, or choose Save to library only.':'Saves to your song library and replaces “'+e(existingOne.song.title)+'” in this item (no extra item added), or choose Save to library only.'):replacesInPlace?'Saves to your song library and loads into this empty item (no extra item added).':'Saves to your song library and adds to this show, or choose Save to library only.';
  $('#songDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SONG</span><button class="icon-button" data-action="song-editor-close" aria-label="Close song editor">×</button></div><h2 id="songDialogTitle">'+(fresh?'New song':'Edit song')+'</h2>'+
-  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(notInLibrary(song)?'A new song is saved to your song library and this show.':companionReady()?'Save to song library also updates your library copy.':'Changes apply to this show’s copy.')+'</p>'+
+  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':companionReady()?'Save to song library also updates your library copy.':'Changes apply to this show’s copy.')+'</p>'+
   '<div class="field-row"><div>'+label('Title','songTitle')+input('songTitle',fresh?'':song.title,'maxlength="200" placeholder="The song\'s title"')+'</div><div>'+label('Author','songAuthor')+input('songAuthor',song.meta.author||song.meta.artist||'','maxlength="300"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Copyright','songCopyright')+input('songCopyright',song.meta.copyright||'','maxlength="300"')+'</div><div>'+label('CCLI song number','songCcli')+input('songCcli',song.meta.ccli||'','maxlength="30"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Other names or spellings','songAliases')+input('songAliases',song.meta.aliases||'','maxlength="500"')+'</div><div>'+label('Status','songStatus')+'<select id="songStatus">'+[['','Not set'],['checked','Checked'],['book','From a songbook'],['draft','Draft'],['reserve','Check first']].map(([v,n])=>'<option value="'+v+'" '+(v===(song.meta.status||'')?'selected':'')+'>'+n+'</option>').join('')+'</select></div></div>'+
@@ -2926,21 +2949,34 @@ function openSongEditor(entryId){
   label('Arrangement'+(song.arrangements.length>1?' · '+e(arrangement.name):''),'songArrangementText')+input('songArrangementText',arrangementText(song),'maxlength="4000"')+
   tip('Section labels in the order they are sung, separated by commas. Repeats are fine: Verse 1, Chorus, Verse 2, Chorus.')+
   (hiddenPages?'<p class="small-note">This arrangement hides some slides for single repeats (from FreeShow). Changing the order shows all slides of each section.</p>':'')+
-  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':'Save in this show')+'</button>'+(companionReady()&&!notInLibrary(song)?'<button class="button" data-action="song-editor-library" data-song-entry="'+e(entryId)+'" title="Save in this show and in your song library">Save to song library</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'')+'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Save in this show only</button>'+button('Cancel','song-editor-close')+'</div>';
+  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(companionReady()&&!notInLibrary(song)?'<button class="button" data-action="song-editor-library" data-song-entry="'+e(entryId)+'" title="Save in this show and in your song library">Save to song library</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'')+'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Save in this show only</button>'+button('Cancel','song-editor-close')+'</div>';
  if(!$('#songDialog').open)$('#songDialog').showModal();
 }
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('[data-action^="song-editor-"]');if(!t)return;
  if(t.dataset.action==='song-editor-close'){$('#songDialog').close();return;}
- const entry=(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!entry)return;
+ if(songSaving)return;
+ const isNew=t.dataset.songEntry==='__new__'&&!!pendingNewSong;
+ const entry=isNew?null:(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!isNew&&!entry)return;
+ const baseSong=isNew?pendingNewSong.song:entry.song;
+ songSaving=true;
  try{
   if(!$('#songTitle').value.trim()){$('#songEditError').textContent='Type the song’s title first.';$('#songTitle').focus();return;}
-  let song=editSong(entry.song,{title:$('#songTitle').value,meta:{author:$('#songAuthor').value,copyright:$('#songCopyright').value,ccli:$('#songCcli').value,aliases:$('#songAliases').value,status:$('#songStatus').value},lyrics:$('#songLyrics').value,arrangement:$('#songArrangementText').value});
-  cleanDraft({...draft,songs:draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x)});
+  let song=editSong(baseSong,{title:$('#songTitle').value,meta:{author:$('#songAuthor').value,copyright:$('#songCopyright').value,ccli:$('#songCcli').value,aliases:$('#songAliases').value,status:$('#songStatus').value},lyrics:$('#songLyrics').value,arrangement:$('#songArrangementText').value});
+  if(t.dataset.action==='song-editor-library-only'&&isNew){
+   const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:{...song,id:undefined},expectedModified:null})});
+   const data=await r.json();if(!r.ok)throw new Error(data.error);
+   song=data.song;pendingNewSong=null;$('#songDialog').close();
+   toast(song.title+' saved to your song library. Show items unchanged.');
+   forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
+   return;
+  }
+  if(isNew)cleanDraft({...draft,songs:[{entryId:'check',song}]});
+  else cleanDraft({...draft,songs:draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x)});
   let note='saved in this show';
   if(t.dataset.action!=='song-editor-show-only'&&(t.dataset.action!=='song-editor-save'||notInLibrary(song))){
    // A library song is updated only if the library still has the version this copy came from.
-   if(entry.entryId===songState.peekEntryId)songState.peekEntryId='';
+   if(entry&&entry.entryId===songState.peekEntryId)songState.peekEntryId='';
    const asNew=t.dataset.action==='song-editor-library-new',fromLibrary=song.source.app==='wordlight'&&!asNew;
    const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:{...song,id:fromLibrary?song.id:undefined},expectedModified:fromLibrary?song.source.modified:null})});
    const data=await r.json();
@@ -2948,16 +2984,59 @@ document.addEventListener('click',async ev=>{
    if(!r.ok)throw new Error(data.error);
    song=data.song;note=asNew?'saved as a new library song and in this show':'saved to your song library and in this show';
   }
-  draft.songs=draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x);
-  // Removed or moved pages are stored by place, and the edit may have changed what is at each place.
-  {const pages='song-'+entry.entryId+'-',other=id=>!id.startsWith(pages);draft.excludedSlides=(draft.excludedSlides||[]).filter(other);draft.slideOrder=(draft.slideOrder||[]).filter(other);}
-  // An item named after the song follows a new title; a name the operator chose is kept.
-  {const show=activeShow(library),scene=activeScene(show);if(scene.name===entry.song.title&&song.title!==entry.song.title)renameScene(show,scene.id,song.title);}
-  draft.previewId=deckFor(draft).find(x=>x.song?.entryId===entry.entryId)?.id||draft.previewId;
-  $('#songDialog').close();remember();render();toast(song.title+' '+note+'. The screen is unchanged until you send.');
+  let replacedUndo=null;
+  if(isNew){
+   const show=activeShow(library),scene=activeScene(show),kind=itemSummary(draft,deckFor(draft)).kind;
+   const existingOne=kind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
+   const newEntry={entryId:crypto.randomUUID(),song};
+   clearSongScratch();
+   if(kind==='Empty'||existingOne){
+    const prevEntry=existingOne?clone(existingOne):null,prevSceneName=scene.name,prevTitle=existingOne?.song?.title||'';
+    const prevExcluded=clone(draft.excludedSlides||[]),prevOrder=clone(draft.slideOrder||[]);
+    cleanDraft({...draft,songs:[newEntry]});
+    if(autoName(scene.name)||scene.name===prevTitle)renameScene(show,show.activeSceneId,song.title);
+    draft.songs=[newEntry];
+    draft.excludedSlides=(draft.excludedSlides||[]).filter(id=>!id.startsWith('song-'));
+    draft.slideOrder=(draft.slideOrder||[]).filter(id=>!id.startsWith('song-'));
+    summaryCache=new WeakMap();
+    songState.peekEntryId='';songState.selected=song;songState.arrangementId=song.arrangementId;
+    if(prevEntry){
+     const targetShowId=show.id,targetSceneId=show.activeSceneId;
+     const runUndo=()=>{
+      const s=library.shows.find(x=>x.id===targetShowId);
+      const d=s&&sceneDraft(s,targetSceneId);
+      if(!d||d.songs?.length!==1||d.songs[0].entryId!==newEntry.entryId)return;
+      d.songs=[prevEntry];d.excludedSlides=clone(prevExcluded);d.slideOrder=clone(prevOrder);renameScene(s,targetSceneId,prevSceneName);
+      if(s.id===library.activeShowId&&s.activeSceneId===targetSceneId){
+       draft=d;songState.peekEntryId='';songState.selected=prevEntry.song;songState.arrangementId=prevEntry.song.arrangementId;
+       draft.previewId=deckFor(draft)[0]?.id||'';summaryCache=new WeakMap();
+      }
+      if(itemUndo?.showId===targetShowId)itemUndo=null;
+      remember();render();
+     };
+     itemUndo={showId:targetShowId,label:'Undo replace song',undo:runUndo};
+     replacedUndo={label:'Undo',run:runUndo};
+    }
+   }else{
+    draft=addContent(show,song.title,d=>{d.songs=[...(d.songs||[]),newEntry];},{reuseEmpty:false});
+    summaryCache=new WeakMap();
+    songState.peekEntryId='';songState.selected=song;songState.arrangementId=song.arrangementId;
+   }
+   draft.previewId=deckFor(draft).find(x=>x.song?.entryId===newEntry.entryId)?.id||draft.previewId;
+   pendingNewSong=null;
+  }else{
+   draft.songs=draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x);
+   // Removed or moved pages are stored by place, and the edit may have changed what is at each place.
+   {const pages='song-'+entry.entryId+'-',other=id=>!id.startsWith(pages);draft.excludedSlides=(draft.excludedSlides||[]).filter(other);draft.slideOrder=(draft.slideOrder||[]).filter(other);}
+   // An item named after the song follows a new title; a name the operator chose is kept.
+   {const show=activeShow(library),scene=activeScene(show);if(scene.name===entry.song.title&&song.title!==entry.song.title)renameScene(show,scene.id,song.title);}
+   draft.previewId=deckFor(draft).find(x=>x.song?.entryId===entry.entryId)?.id||draft.previewId;
+  }
+  $('#songDialog').close();remember();render();toast(song.title+' '+note+'. The screen is unchanged until you send.',replacedUndo?{action:replacedUndo}:{});
   // The Songs tab's results and counts include the song just saved, with the same search and filters.
   forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
- }catch(err){$('#songEditError').textContent=(err.message||'That could not be saved.');const showOnly=$('[data-action=song-editor-show-only]');if(showOnly&&notInLibrary(entry.song))showOnly.hidden=false;}
+ }catch(err){$('#songEditError').textContent=(err.message||'That could not be saved.');const showOnly=$('[data-action=song-editor-show-only]');if(showOnly&&notInLibrary(baseSong))showOnly.hidden=false;}
+ finally{songSaving=false;}
 });
 // A Wordlight song library file (Export library), whichever import button chose it.
 async function importLibraryFile(file){

@@ -1,7 +1,7 @@
 // Service items (the show's scenes shown as a rundown): new items, kinds, apply-to-all and splitting older mixed items.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {addContent,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
+import {addContent,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
 import {cleanDraft,makeDeck,DEFAULT,snapshot} from './dist/core.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 
@@ -182,4 +182,13 @@ test('A background image is part of an item design: kept, checked, inherited, ap
  const before=applyDesignToAll(show);
  assert.deepEqual([...backgroundAssetIds({shows:[show]})],['fedcba9876543210']);
  undoDesignToAll(show,before);assert.deepEqual([...backgroundAssetIds({shows:[show]})].sort(),['0123456789abcdef','fedcba9876543210']);
+});
+test('clearItemDraft empties content while keeping item name, id, design and non-explanation word styles',()=>{
+ const show=mixedShow(),id=show.activeSceneId;show.scenes[0].name='Praise and Worship';
+ const prev=clearItemDraft(show);
+ assert.equal(show.activeSceneId,id);assert.equal(activeScene(show).name,'Praise and Worship');
+ assert.equal(isEmptyDraft(show.draft),true);assert.equal(itemKind(show.draft),'Empty');assert.equal(itemSlideCount(show.draft),0);
+ assert.deepEqual([show.draft.theme,show.draft.fontSize,show.draft.accent],['midnight',96,'#336699']);
+ assert.deepEqual(show.draft.notes.map(n=>[n.word,n.color,n.meaning]),[['Word','#ff0000','']]);
+ assert.equal(itemKind(prev),'Mixed');
 });

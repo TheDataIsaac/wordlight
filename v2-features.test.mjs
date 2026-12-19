@@ -619,4 +619,80 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await until("document.querySelector('#outputStage .header-pill')!==null&&document.querySelector('#outputStage .md-mark')!==null",'output renders rich Markdown slide identically');
  assert.deepEqual(bErrors,[],'no script errors');
 });
+
+test('Studio 2.3.2: New song in Song item replaces in place, Save to library only leaves rundown untouched, Bible lookup reuses Scripture item, and Clear item resets with Undo',async()=>{
+ await cdp('Page.navigate',{url:site});
+ await until("document.querySelector('[data-action=settings-open]')!==null",'studio ready');
+
+ // 1. Put a named Song item in place, then add a New song -> replaces IN PLACE with zero extra items and keeps custom name.
+ await run("document.querySelector('[data-action=item-new]').click()");
+ await run("document.querySelector('[data-tab=songs]').click()");
+ await until("document.querySelectorAll('.song-card').length>=2",'song cards');
+ await run("[...document.querySelectorAll('[data-action=song-peek]')].find(b=>b.innerText.includes('Alpha Grace')).click()");
+ await until("document.querySelector('#preview').innerText.includes('Alpha opening line one')",'Alpha Grace loaded');
+ await run("{const d=document.querySelector('#rundown .item-actions');d.open=true;const i=document.querySelector('#itemName');i.value='Worship Songs';i.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await until("document.querySelector('#rundown .item-row.selected .item-name').textContent==='Worship Songs'",'item renamed to Worship Songs');
+
+ const itemsBeforeSong=await run("document.querySelectorAll('#rundown .item-row').length");
+ // Cancel New song -> zero items created, Worship Songs untouched.
+ await run("document.querySelector('[data-action=song-new]').click()");
+ await until("document.querySelector('#songDialog').open",'new song dialog open');
+ await run("document.querySelector('[data-action=song-editor-close]').click()");
+ await until("!document.querySelector('#songDialog').open",'new song dialog closed');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBeforeSong,'cancelling New song adds no item');
+ assert.match(await run("document.querySelector('#preview').innerText"),/Alpha opening line one/);
+
+ // Save New song from inside Worship Songs -> replaces in place, keeps custom name, zero extra items!
+ await run("document.querySelector('[data-action=song-new]').click()");
+ await until("document.querySelector('#songDialog').open",'new song dialog open again');
+ await run("document.querySelector('#songTitle').value='I Want To See You';document.querySelector('#songLyrics').value='[Verse 1]\\nI want to see you Lord\\nIn a new form in my life';");
+ await run("document.querySelector('[data-action=song-editor-save]').click()");
+ await until("!document.querySelector('#songDialog').open&&document.querySelector('#preview').innerText.includes('I want to see you Lord')",'new song replaced in place');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBeforeSong,'New song inside a Song item creates zero extra items');
+ assert.equal(await run("document.querySelector('#rundown .item-row.selected .item-name').textContent"),'Worship Songs','custom item name preserved');
+ assert.equal(await run("document.querySelector('[data-action=item-undo]')?.textContent"),'Undo replace song','persistent Undo replace song available under Items');
+
+ // Save to library only -> saves to songs.db, leaves preview and rundown untouched!
+ await run("document.querySelector('[data-action=song-new]').click()");
+ await until("document.querySelector('#songDialog').open&&document.querySelector('[data-action=song-editor-library-only]')!==null",'library-only button present');
+ await run("document.querySelector('#songTitle').value='Library Only Anthem';document.querySelector('#songLyrics').value='[Chorus]\\nSaved straight to library';");
+ await run("document.querySelector('[data-action=song-editor-library-only]').click()");
+ await until("!document.querySelector('#songDialog').open",'library-only save closed dialog');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBeforeSong,'Save to library only creates zero extra items');
+ assert.match(await run("document.querySelector('#preview').innerText"),/I want to see you Lord/,'current Song item untouched by Save to library only');
+ const libSearch=await (await fetch(site+'api/songs?source=wordlight&q=Library%20Only%20Anthem')).json();
+ assert.ok(libSearch.items.some(x=>x.name==='Library Only Anthem'),'Library Only Anthem saved in SQLite library');
+
+ // 2. Bible lookup from a Song / Presentation item reuses existing Scripture item (zero item bloat) and preserves history.
+ const itemsBeforeBible=await run("document.querySelectorAll('#rundown .item-row').length");
+ await run("document.querySelector('[data-tab=passage]').click()");
+ await until("document.querySelector('#referenceLookup')!==null",'Bible tab');
+ await run("document.querySelector('#lookupTranslation').value='kjv';document.querySelector('#lookupTranslation').dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#referenceLookup').value='John 1:2';document.querySelector('[data-action=lookup]').click();");
+ await until("document.querySelector('#preview').innerText.includes('The same was in the beginning')",'John 1:2 loaded');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBeforeBible,'lookup from Song item reuses existing Scripture item');
+
+ // Switch to Worship Songs (Song), then look up John 1:3 -> STILL reuses the same Scripture item and saves John 1:2 in history!
+ await run("[...document.querySelectorAll('#rundown .item-row')].find(r=>r.querySelector('.item-name').textContent==='Worship Songs').click()");
+ await until("document.querySelector('#rundown .item-row.selected .item-name').textContent==='Worship Songs'",'back on Song item');
+ await run("document.querySelector('[data-tab=passage]').click()");
+ await until("document.querySelector('#referenceLookup')!==null",'Bible tab again');
+ await run("document.querySelector('#referenceLookup').value='John 1:3';document.querySelector('[data-action=lookup]').click();");
+ await until("document.querySelector('#preview').innerText.includes('All things were made by him')",'John 1:3 loaded');
+ assert.equal(await run("document.querySelectorAll('#rundown .item-row').length"),itemsBeforeBible,'second lookup from Song item still creates zero extra items');
+ assert.match(await run("document.querySelector('#bibleHistory')?.innerText||''"),/John 1:2/,'previous verse saved in bibleHistory');
+
+ // Explicit "Add passage as new item" still creates a separate Scripture item.
+ await run("document.querySelector('#referenceLookup').value='John 1:1';document.querySelector('[data-action=keep-passage]').click();");
+ await until("document.querySelectorAll('#rundown .item-row').length==="+(itemsBeforeBible+1),'explicit keep-passage creates a new Scripture item');
+
+ // 3. Clear item resets that Scripture item back to Empty (keeping name) and Undo restores it.
+ await run("{const d=document.querySelector('#rundown .item-actions');d.open=true;const i=document.querySelector('#itemName');i.value='Praise Slot';i.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await until("document.querySelector('#rundown .item-row.selected .item-name').textContent==='Praise Slot'",'renamed to Praise Slot');
+ await run("document.querySelector('[data-action=item-clear]').click()");
+ await until("document.querySelector('#rundown .item-row.selected .item-kind').textContent==='Empty'",'item cleared to Empty');
+ assert.equal(await run("document.querySelector('#rundown .item-row.selected .item-name').textContent"),'Praise Slot','Clear item keeps item name');
+ await run("document.querySelector('[data-action=item-undo]').click()");
+ await until("document.querySelector('#rundown .item-row.selected .item-kind').textContent==='Scripture'",'Undo clear restores Scripture');
+ assert.deepEqual(bErrors,[],'no script errors');
+});
 });
