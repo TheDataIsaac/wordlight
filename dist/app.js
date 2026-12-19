@@ -6,7 +6,8 @@ import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nex
 import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
-import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
+import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_KINDS,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
+import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,switchSaved,savedGraphicsMarkup,paintSavedStates} from './saved-graphics.mjs';
 import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {SECTIONS,pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
@@ -76,6 +77,8 @@ let projectorSeen=false;
 let pendingLive=null,latestSend=null;
 // Images in the companion's store (graphics and slide backgrounds), and the graphics dialog state.
 let graphicsAssets=[],graphicsUpload='logo',graphicsDraft=null,previewBackground=false,designAssets=false;
+// The saved graphic being changed in the Graphics window, the name typed for it, and whether the set-up part is open.
+let savedEditing='',savedForm={kind:'logo',name:''},graphicsSetupOpen=null;
 // Previous/Next verse clicks waiting to be applied, and whether a step is running.
 let verseSteps=0,verseStepping=false,verseIntent=0;
 let savedSongView='cards';try{const v=localStorage.getItem('wordlight-song-view');if(['cards','compact','split'].includes(v))savedSongView=v;}catch{}
@@ -648,6 +651,7 @@ function syncStandbySection(){
  if(key!==lastSettingsStandbyKey){lastSettingsStandbyKey=key;paintStandbySection();}
 }
 function renderLive(){
+ paintSavedGraphicStates();
  const liveFrame=$('#liveStage');
  const standby=cleanStandby(live.standby),standbyActive=!!(standby.assetId||standby.obsScene);
  const blankNow=live.blank||!live.slides[live.index];
@@ -1703,7 +1707,7 @@ function paintTimers(){
  }
  // Graphics timers: same clock and look; shown per the graphics settings of their canvas, never hidden by blanking.
  for(const el of document.querySelectorAll('[data-graphics-timer]')){
-  const settings=el.closest('[data-graphics-source]')?.dataset.graphicsSource==='form'?graphicsForm():live.graphics,shown=graphicsTimerShown(settings,timer,value)&&timer.onObs;
+  const form=el.closest('[data-graphics-source]')?.dataset.graphicsSource==='form',settings=form?graphicsForm():live.graphics,shown=graphicsTimerShown(settings,form?{...timer,onObs:true}:timer,value);
   if(el.hidden!==!shown)el.hidden=!shown;
   const appearance=cleanTimerAppearance(timer),scale=cleanGraphics(settings).timer.size/appearance.fontSize,look=JSON.stringify(appearance)+scale;
   if(el.dataset.look!==look){applyTimerAppearance(el,timer,scale);el.dataset.look=look;}
@@ -1713,6 +1717,7 @@ function paintTimers(){
  const condition=state==='over'?'Over time':state==='expired'?'Finished':timer.mode==='until'?'Counting to '+timer.untilTime:timer.running?'Running':timer.mode!=='stopwatch'&&timer.valueMs===timer.durationMs||timer.mode==='stopwatch'&&!timer.valueMs?'Ready':'Paused';
  const gState=$('#gTimerState');if(gState&&gState.textContent!==condition+' · '+formatted)gState.textContent=condition+' · '+formatted;
  const status=$('#timerStatus');if(status)status.textContent=condition+' · '+(!timer.visible?'Overlay hidden'+(cleanGraphics(live.graphics).timer.visible&&timer.onObs?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));
+ paintSavedGraphicStates();
  scheduleTimerTick(timer);
 }
 function showTimer(){
@@ -1720,7 +1725,9 @@ function showTimer(){
  $('#timerDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">TIMER</span><button class="icon-button" data-action="timer-close" aria-label="Close timer">×</button></div><h2 id="timerTitle">Timer</h2><div class="timer-appearance-preview"><div id="timerReadout" class="timer-readout"></div></div><p class="small-note">Appearance preview at 60% size</p><p id="timerStatus" class="small-note"></p><div class="field-row"><div>'+label('Mode','timerMode')+'<select id="timerMode"><option value="countdown" '+(timer.mode==='countdown'?'selected':'')+'>Countdown</option><option value="until" '+(timer.mode==='until'?'selected':'')+'>Count down to a time of day</option><option value="stopwatch" '+(timer.mode==='stopwatch'?'selected':'')+'>Stopwatch</option></select></div><div id="timerMinutesField">'+label('Duration (minutes)','timerMinutes')+input('timerMinutes',timer.durationMs/60000,'type="number" min="0.016667" max="1440" step="any"')+'</div><div id="timerUntilField">'+label('Time of day (this computer\'s clock)','timerUntil')+input('timerUntil',timer.untilTime,'type="time"')+'</div></div>'+
  '<fieldset class="timer-places"><legend>Show the timer on</legend>'+settingRow('timerOnScreen','Projector/TV (everyone in the room can see it)',timer.onScreen)+settingRow('timerOnObs','OBS (the livestream and recording, through Wordlight’s OBS sources)',timer.onObs)+'</fieldset><p class="small-note">Untick OBS to keep the timer off the livestream. These boxes and the position below change it at once, even while it runs. For a timer only the preacher sees, use the Stage display on a screen facing the pulpit (Stage button): it shows the timer whenever it is running.</p>'+
  '<div class="timer-actions">'+button('Start and show','timer-start','','primary')+button('Pause','timer-pause')+button('Reset','timer-reset')+button(timer.visible?'Hide overlay':'Show overlay',timer.visible?'timer-hide':'timer-show')+'</div><p class="small-note" id="timerStartNote"></p>'+
+ '<fieldset class="timer-places" data-saved-section hidden><legend>Graphics on the livestream</legend><div data-saved-graphics="use"></div><p class="small-note">One press puts it on the livestream or takes it off. A saved countdown uses this same clock. Set these up in Graphics.</p></fieldset>'+
  '<div class="field-row"><div>'+label('Warning colour in the last (seconds, 0 for none)','timerWarn')+input('timerWarn',timer.warnMs/1000,'type="number" min="0" max="3600" step="1"')+'</div><div>'+settingRow('timerOverrun','Keep counting past zero (shows −01:20 in red)',timer.overrun)+'</div></div>'+label('Overlay position','timerPosition')+'<select id="timerPosition">'+[['top-right','Top right (keeps clear of the words)'],['top-left','Top left'],['bottom-right','Bottom right (can cover the song name)'],['bottom-left','Bottom left (can cover the verse reference)']].map(([id,name])=>'<option value="'+id+'" '+(timer.position===id?'selected':'')+'>'+name+'</option>').join('')+'</select><div class="timer-actions">'+button('Set new time (resets the timer)','timer-apply')+'</div><p class="small-note" id="timerSaveNote"></p>';
+ paintSavedGraphics();
  $('#timerPosition').insertAdjacentHTML('afterend','<details class="timer-appearance"><summary>Appearance: size and colours</summary>'+timerAppearanceControls(timer)+'</details>');
  const showFields=()=>{const mode=$('#timerMode').value,until=mode==='until';$('#timerMinutesField').hidden=until;$('#timerUntilField').hidden=!until;$('#timerOverrun').closest('label').hidden=mode==='stopwatch';
   // A time-of-day timer follows the clock: it cannot pause, and saving a time starts it counting.
@@ -1929,7 +1936,7 @@ async function connectLocal(){
  try{
   const r=await fetch(stateUrl(),{signal:AbortSignal.timeout(2500)});if(!r.ok)throw new Error('not ready');const s=await r.json();if(s.app!=='wordlight')return;
   connectTry=0;isLocal=true;localReachable=true;
-  if(!isOutput){showAppInfo();refreshUpdates();startListeningHooks();loadNotices();startGettingStarted();}
+  if(!isOutput){paintSavedGraphics();showAppInfo();refreshUpdates();startListeningHooks();loadNotices();startGettingStarted();}
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(s.library?.savedAt||0),hasCopy=!libraryError&&Number(library.savedAt)>0,knownBase=!!acked;
    // Edits this tab made that the companion never confirmed, and whether it moved on without them.
@@ -2865,12 +2872,13 @@ function handleSettingsAction(a){
  else if(a==='settings-obs'){openSettings();requestAnimationFrame(()=>$('#obsWsSection')?.scrollIntoView({block:'start'}));}
  else if(a==='settings-getting-started'){$('#settingsDialog').close();reopenGettingStarted();window.scrollTo({top:0});}
  else if(a==='settings-close')$('#settingsDialog').close();
- else if(a==='settings-reset')changeSettings(cleanSettings({standbyPresets:settings().standbyPresets}));
+ else if(a==='settings-reset')changeSettings(cleanSettings({standbyPresets:settings().standbyPresets,savedGraphics:settings().savedGraphics}));
 }
 // Settings can change from the phone too. Slide numbers depend on them, so a preview that no longer exists moves to a slide that does.
 function receiveSettings(next){
  const before=JSON.stringify(settings()),secondBefore=settings().secondVersion,shown=deckFor(draft).find(s=>s.id===draft.previewId);applySettings(next);
  if(before===JSON.stringify(settings()))return;
+ paintSavedGraphics();
  if(settings().secondVersion!==secondBefore){const select=$('#secondVersion');if(select)select.value=settings().secondVersion;refreshSecondVersion();}
  // The preview stays on the same words when a song is split differently.
  if(!deckFor(draft).some(s=>s.id===draft.previewId)){
@@ -3112,27 +3120,28 @@ $('#songLibraryFile')?.addEventListener('change',async ev=>{
 // Graphics panel. The dialog keeps its own draft of the settings. The preview shows the draft over a checkerboard
 // (the holding background only when "Preview background" is ticked). Apply sends the draft's settings; each Show/Hide
 // changes only that element on air and keeps every other unsent edit. Images live in the companion's store.
-const graphicsEls=['logo','timer','background','card'];
+const graphicsEls=GRAPHICS_KINDS,wordsFields={card:'gCard',name:'gName'};
 // Reads the form into the draft without validating, so a half-typed field never blocks another action.
 function readGraphicsForm(){
  if(!$('#gLogoAsset'))return;
  const v=id=>$('#'+id)?.value,on=id=>$('#'+id)?.checked;
  graphicsDraft={
   logo:{assetId:v('gLogoAsset'),position:v('gLogoPosition'),size:v('gLogoSize'),margin:v('gLogoMargin'),opacity:v('gLogoOpacity')},
-  timer:{position:v('gTimerPosition'),hideAtZero:on('gTimerHide'),margin:v('gTimerMargin'),size:v('gTimerSize')},
+  timer:{position:v('gTimerPosition'),hideAtZero:on('gTimerHide'),margin:v('gTimerMargin'),size:v('gTimerSize'),minutes:v('gTimerMinutes')},
   background:{kind:v('gBgKind'),color:v('gBgColor'),assetId:v('gBgAsset')},
-  card:{title:v('gCardTitle'),subtitle:v('gCardSubtitle'),position:v('gCardPosition'),margin:v('gCardMargin')}};
+  ...Object.fromEntries(Object.entries(wordsFields).map(([kind,id])=>[kind,{title:v(id+'Title'),subtitle:v(id+'Subtitle'),position:v(id+'Position'),margin:v(id+'Margin'),marginY:v(id+'MarginY'),size:v(id+'Size'),color:v(id+'Color'),box:on(id+'Box')}]))};
+ savedForm={kind:v('gSavedKind')||savedForm.kind,name:v('gSavedName')??savedForm.name};graphicsSetupOpen=$('#graphicsSetup')?.open??graphicsSetupOpen;
  previewBackground=!!on('gBgPreview');
 }
 // The draft's settings with on-air visibility taken from live; throws for invalid input (shown in the dialog).
 function graphicsForm(){
  const air=cleanGraphics(live.graphics),d=graphicsDraft||air;
- return cleanGraphics(Object.fromEntries(graphicsEls.map(el=>[el,{...d[el],visible:air[el].visible}])));
+ return cleanGraphics(Object.fromEntries(graphicsEls.map(el=>[el,{...d[el],visible:air[el].visible,savedId:air[el].savedId}])));
 }
 function previewGraphics(){
  const frame=$('#graphicsPreview');if(!frame)return;readGraphicsForm();let g;
  try{g=graphicsForm();$('#graphicsError').textContent='';}catch(err){$('#graphicsError').textContent=err.message;return;}
- const shown=cleanGraphics({...g,logo:{...g.logo,visible:true},timer:{...g.timer,visible:true},card:{...g.card,visible:true},background:{...g.background,visible:previewBackground}});
+ const shown=cleanGraphics({...g,logo:{...g.logo,visible:true},timer:{...g.timer,visible:true},card:{...g.card,visible:true},name:{...g.name,visible:true},background:{...g.background,visible:previewBackground}});
  mountStage(frame,graphicsMarkup(shown).replace('<div class="stage-canvas graphics-canvas"','<div class="stage-canvas graphics-canvas" data-graphics-source="form"'));paintTimers();
 }
 let graphicsAssetError='';
@@ -3142,7 +3151,7 @@ async function loadGraphicsAssets(){
 }
 async function openGraphics(){
  if(!isLocal){$('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div><p class="hint">Graphics use images stored by the local companion. Open the local studio to set them up.</p>';$('#graphicsDialog').showModal();return;}
- graphicsDraft=cleanGraphics(live.graphics);previewBackground=false;
+ graphicsDraft=cleanGraphics(live.graphics);previewBackground=false;savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=null;
  await loadGraphicsAssets();renderGraphicsPanel();if(!$('#graphicsDialog').open)$('#graphicsDialog').showModal();
 }
 function renderGraphicsPanel(){
@@ -3152,16 +3161,57 @@ function renderGraphicsPanel(){
  const toggle=(el,name)=>{const shown=air[el].visible;return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
  const offObs=el=>el==='timer'&&!cleanTimer(live.timer).onObs;
  const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(air[el].visible?(offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':' <span class="graphics-on">on air</span>'):'')+'</legend>'+body+'</fieldset>';
+ const saved=settings().savedGraphics||[],editing=saved.find(s=>s.id===savedEditing);
+ const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,label,max)=>'<label class="graphics-text">'+label+' <input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'"></label>';
+  return row(title,kind,'<div class="field-row">'+text('Title',first,GRAPHICS_LIMITS.titleLength)+text('Subtitle',second,GRAPHICS_LIMITS.subtitleLength)+'</div><div class="field-row"><select id="'+id+'Position" aria-label="'+title+' position">'+opts(CARD_POSITIONS,w.position)+'</select>'+num(id+'Margin','From the side',w.margin,GRAPHICS_LIMITS.margin)+num(id+'MarginY','From the top or bottom',w.marginY,GRAPHICS_LIMITS.margin)+num(id+'Size','Size %',w.size,GRAPHICS_LIMITS.cardSize)+'<label><input id="'+id+'Box" type="checkbox" '+(w.box?'checked':'')+'> Box</label><input id="'+id+'Color" type="color" value="'+w.color+'" aria-label="'+title+' box colour"></div>');};
  $('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div>'+
-  '<h2 id="graphicsTitle">Graphics</h2><p class="small-note">See-through extras for OBS: a logo, the timer, a title card and a background. Add the Graphics address from OBS &amp; screens to OBS to use them.</p><div id="graphicsPreview" class="stage-frame lower-preview graphics-preview" aria-label="Preview of these settings; the checkerboard is transparent"></div><p id="graphicsError" class="small-note status-error" aria-live="polite"></p>'+(graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
+  '<h2 id="graphicsTitle">Graphics</h2><p class="small-note">See-through extras for OBS: a logo, the timer, a title, a name and a full-screen picture. Add the Graphics address from OBS &amp; screens to OBS to use them.</p>'+
+  (saved.length?'<div data-saved-graphics="edit"></div>':'')+'<details id="graphicsSetup" '+(graphicsSetupOpen??!saved.length?'open':'')+'><summary>'+(saved.length?'Set up or add a graphic':'Set up a graphic, then save it to switch it on and off with one press')+'</summary><div id="graphicsPreview" class="stage-frame lower-preview graphics-preview" aria-label="Preview of these settings; the checkerboard is transparent"></div><p id="graphicsError" class="small-note status-error" aria-live="polite"></p>'+(graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
   row('Logo','logo','<div class="field-row"><select id="gLogoAsset" aria-label="Logo image">'+assetOpts(g.logo.assetId)+'</select>'+button('Upload','graphics-upload-logo','upload')+'</div><div class="field-row"><select id="gLogoPosition" aria-label="Logo position">'+opts(GRAPHICS_POSITIONS,g.logo.position)+'</select>'+num('gLogoSize','Size',g.logo.size,GRAPHICS_LIMITS.logoSize)+num('gLogoMargin','Margin',g.logo.margin,GRAPHICS_LIMITS.margin)+num('gLogoOpacity','Opacity %',g.logo.opacity,GRAPHICS_LIMITS.opacity)+'</div>')+
-  row('Timer','timer','<div class="field-row"><select id="gTimerPosition" aria-label="Timer position">'+opts(GRAPHICS_POSITIONS,g.timer.position)+'</select>'+num('gTimerSize','Size',g.timer.size,GRAPHICS_LIMITS.timerSize)+num('gTimerMargin','Margin',g.timer.margin,GRAPHICS_LIMITS.margin)+'<label><input id="gTimerHide" type="checkbox" '+(g.timer.hideAtZero?'checked':'')+'> Hide at 0:00</label></div><div class="field-row">'+button('Start','graphics-timer-start')+button('Pause','graphics-timer-pause')+button('Reset','graphics-timer-reset')+'<span class="small-note" id="gTimerState"></span></div>'+tip('The same clock as the slide timer; set its duration and look in Timer. Turn off the slide timer overlay so OBS does not show it twice.'))+
+  row('Timer','timer','<div class="field-row"><select id="gTimerPosition" aria-label="Timer position">'+opts(GRAPHICS_POSITIONS,g.timer.position)+'</select>'+num('gTimerSize','Size',g.timer.size,GRAPHICS_LIMITS.timerSize)+num('gTimerMargin','Margin',g.timer.margin,GRAPHICS_LIMITS.margin)+'<label><input id="gTimerHide" type="checkbox" '+(g.timer.hideAtZero?'checked':'')+'> Hide at 0:00</label>'+num('gTimerMinutes','Minutes when saved',g.timer.minutes,GRAPHICS_LIMITS.minutes)+'</div><div class="field-row">'+button('Start','graphics-timer-start')+button('Pause','graphics-timer-pause')+button('Reset','graphics-timer-reset')+'<span class="small-note" id="gTimerState"></span></div>'+tip('The same clock as the slide timer; set its duration and look in Timer. Turn off the slide timer overlay so OBS does not show it twice.'))+
   row('Background','background','<div class="field-row"><select id="gBgKind" aria-label="Background type">'+opts(['color','image'],g.background.kind,{color:'Color',image:'Image'})+'</select><input id="gBgColor" type="color" value="'+g.background.color+'" aria-label="Background color"><select id="gBgAsset" aria-label="Background image">'+assetOpts(g.background.assetId)+'</select>'+button('Upload','graphics-upload-background','upload')+'<label><input id="gBgPreview" type="checkbox" '+(previewBackground?'checked':'')+'> Preview background</label></div>'+tip('A holding screen that covers everything under it. It stays off until you press Show.'))+
-  row('Title card','card','<div class="field-row"><label class="graphics-text">Title <input class="input" id="gCardTitle" maxlength="'+GRAPHICS_LIMITS.titleLength+'" value="'+e(g.card.title)+'"></label><label class="graphics-text">Subtitle <input class="input" id="gCardSubtitle" maxlength="'+GRAPHICS_LIMITS.subtitleLength+'" value="'+e(g.card.subtitle)+'"></label></div><div class="field-row"><select id="gCardPosition" aria-label="Card position">'+opts(CARD_POSITIONS,g.card.position)+'</select>'+num('gCardMargin','Margin',g.card.margin,GRAPHICS_LIMITS.margin)+'</div>')+
-  '<div class="timer-actions"><button class="button primary" data-action="graphics-apply" title="Send these settings; elements that are on air update, nothing is shown or hidden">Apply settings</button>'+button('Open graphics window','graphics-window')+'<button class="button" data-action="graphics-clean" title="Take images that the graphics and the shows in this studio do not use out of the image library. Their files are kept, so shows saved elsewhere still show them.">Remove unused from image library</button></div>';
- for(const el of $('#graphicsDialog').querySelectorAll('input,select'))el.addEventListener('input',previewGraphics);
- previewGraphics();
+  words('Title card','card','Title','Subtitle')+words('Name','name','Name','Role or second line')+
+  '<div class="saved-form"><strong>'+(editing?'Change “'+e(editing.name)+'”':'Save to the list')+'</strong><select id="gSavedKind" aria-label="Which graphic to save" '+(editing?'disabled':'')+'>'+graphicsEls.map(kind=>'<option value="'+kind+'" '+(kind===savedForm.kind?'selected':'')+'>'+KIND_NAMES[kind]+'</option>').join('')+'</select><input class="input" id="gSavedName" maxlength="60" placeholder="Name, such as Church logo" aria-label="Name in the list" value="'+e(savedForm.name)+'">'+button(editing?'Save changes':'Save to list','graphics-saved-save','','primary')+(editing?button('Cancel','graphics-saved-cancel'):'')+'</div>'+
+  '<div class="timer-actions"><button class="button primary" data-action="graphics-apply" title="Send these settings; elements that are on air update, nothing is shown or hidden">Apply settings</button>'+button('Open graphics window','graphics-window')+'<button class="button" data-action="graphics-clean" title="Take images that the graphics and the shows in this studio do not use out of the image library. Their files are kept, so shows saved elsewhere still show them.">Remove unused from image library</button></div></details>';
+ for(const el of $('#graphicsSetup').querySelectorAll('input,select'))el.addEventListener('input',previewGraphics);
+ paintSavedGraphics();previewGraphics();
 }
+// The saved graphics in whichever window shows them (Graphics or Timer). Drawn again only when the list itself changed,
+// so words being typed are never interrupted; on or off is painted with every live change.
+function paintSavedGraphics(){
+ const items=settings().savedGraphics||[];
+ for(const root of document.querySelectorAll('[data-saved-graphics]')){
+  const html=savedGraphicsMarkup(items,{edit:root.dataset.savedGraphics==='edit'});
+  if(root.dataset.drawn!==html&&!root.contains(document.activeElement?.closest?.('input'))){root.dataset.drawn=html;root.innerHTML=html;}
+  const section=root.closest('[data-saved-section]');if(section)section.hidden=!isLocal||!items.length;
+ }
+ paintSavedGraphicStates();
+}
+function paintSavedGraphicStates(){
+ for(const root of document.querySelectorAll('[data-saved-graphics]'))paintSavedStates(root,settings().savedGraphics||[],live);
+}
+// A saved graphic with the words now in its boxes, which may not have been saved yet.
+function savedWithWords(id,root){
+ const item=(settings().savedGraphics||[]).find(g=>g.id===id);if(!item)return null;
+ const typed=Object.fromEntries([...(root?.querySelectorAll('[data-saved-text]')||[])].map(el=>[el.dataset.savedText,el.value]));
+ return {...item,look:{...item.look,...typed}};
+}
+// One press at a time, each on top of the last, so pressing two quickly does both. `on` is worked out when its turn
+// comes: undefined means the other way round from now.
+let savedPresses=Promise.resolve();
+function switchSavedGraphic(item,on){
+ return savedPresses=savedPresses.then(async()=>{
+  try{await publishChange({...live,...switchSaved(item,live,on??!savedIsOn(item,live))});}catch(err){toast(err.message);}
+  paintSavedGraphicStates();
+ });
+}
+// Words typed in the list are kept for next time, and change on the stream at once while that graphic is on.
+document.addEventListener('change',async ev=>{
+ if(!ev.target.matches?.('[data-saved-text]'))return;
+ const el=ev.target.closest('[data-saved-id]'),item=savedWithWords(el.dataset.savedId,el);if(!item)return;
+ if(savedIsOn(item,live)){const hasWords=item.look.title.trim()||item.look.subtitle.trim();await switchSavedGraphic(item,!!hasWords);}
+ await changeSettings({savedGraphics:(settings().savedGraphics||[]).map(g=>g.id===item.id?item:g)});
+});
 // Stores an image in the companion's image store and returns it. Normalized in the browser first: logos up to 512 px
 // wide (PNG keeps transparency), everything else up to 1920 × 1080 (JPEG).
 async function storeImage(file,{logo=false}={}){
@@ -3209,7 +3259,30 @@ async function handleGraphicsAction(action,t){
   if(action==='graphics-close'){$('#graphicsDialog').close();return;}
   if(action==='graphics-window'){if(!window.open('./?view=graphics','wordlight-graphics','popup,width=1280,height=720'))toast('Allow pop-ups for this site to open the graphics window.');return;}
   if(action==='graphics-upload-logo'||action==='graphics-upload-background'){readGraphicsForm();graphicsUpload=action.endsWith('logo')?'logo':'background';chooseFile($('#graphicsFile'));return;}
+  if(action==='graphics-saved'){const el=t.closest('[data-saved-id]'),item=savedWithWords(el.dataset.savedId,el);if(item)await switchSavedGraphic(item);return;}
   readGraphicsForm();
+  const saved=settings().savedGraphics||[],savedId=t.closest('[data-saved-id]')?.dataset.savedId;
+  if(action==='graphics-saved-edit'){
+   const item=saved.find(g=>g.id===savedId);if(!item)return;
+   graphicsDraft={...graphicsForm(),[item.kind]:{...item.look}};previewBackground=item.kind==='background';savedEditing=item.id;savedForm={kind:item.kind,name:item.name};graphicsSetupOpen=true;renderGraphicsPanel();$('#gSavedName').focus();$('#graphicsPreview').scrollIntoView({block:'nearest'});return;
+  }
+  if(action==='graphics-saved-cancel'){savedEditing='';savedForm={kind:'logo',name:''};renderGraphicsPanel();return;}
+  if(action==='graphics-saved-remove'){
+   const item=saved.find(g=>g.id===savedId);if(!item)return;
+   if(savedIsOn(item,live))throw new Error('Switch “'+item.name+'” off first.');
+   if(savedEditing===savedId){savedEditing='';savedForm={kind:'logo',name:''};}
+   if(await changeSettings({savedGraphics:saved.filter(g=>g.id!==savedId)})){renderGraphicsPanel();toast('“'+item.name+'” removed from the list.',{action:{label:'Undo',run:async()=>{await changeSettings({savedGraphics:saved});if($('#graphicsDialog').open)renderGraphicsPanel();}}});}return;
+  }
+  if(action==='graphics-saved-save'){
+   const editing=saved.find(g=>g.id===savedEditing),kind=editing?.kind||savedForm.kind,name=savedForm.name.trim();
+   if(!name)throw new Error('Type a name for it first, such as Church logo.');
+   if(!editing&&saved.length>=MAX_SAVED_GRAPHICS)throw new Error('The list holds '+MAX_SAVED_GRAPHICS+' graphics. Remove one first.');
+   const item=cleanSavedGraphics([{id:editing?.id||'g-'+Date.now().toString(36),name,kind,look:graphicsForm()[kind]}])[0];
+   if(!item)throw new Error('Choose an image first.');
+   if(!await changeSettings({savedGraphics:editing?saved.map(g=>g.id===item.id?item:g):[...saved,item]}))throw new Error('It was not saved. Try again.');
+   if(editing&&savedIsOn(item,live))await switchSavedGraphic(item,true);
+   savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=false;renderGraphicsPanel();toast('“'+name+'” saved.');return;
+  }
   if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...live,timer:changeTimer(cleanTimer(live.timer),action.slice(15))}))renderGraphicsPanel();return;}
   if(action==='graphics-clean'){
    const g=graphicsForm(),used=new Set([g.logo.assetId,g.background.assetId,cleanGraphics(live.graphics).logo.assetId,cleanGraphics(live.graphics).background.assetId,live.style?.backgroundAssetId,live.standby?.assetId,...(settings().standbyPresets||[]).map(p=>p.assetId),...live.slides.map(s=>s.format?.image),...backgroundAssetIds(library)].filter(Boolean));
@@ -3222,9 +3295,9 @@ async function handleGraphicsAction(action,t){
    const el=t.dataset.graphicsEl;if(!graphicsEls.includes(el))return;
    const air=cleanGraphics(live.graphics);
    // Hide changes only visibility, so unsent or invalid edits elsewhere never block it.
-   if(action==='graphics-hide'){if(await publishChange({...live,graphics:{...air,[el]:{...air[el],visible:false}}}))renderGraphicsPanel();return;}
-   const one=cleanGraphics({...air,[el]:{...(graphicsDraft?.[el]||air[el]),visible:true}});
-   if(!one[el].visible)throw new Error(el==='logo'?'Choose a logo image first.':el==='card'?'Type a title or subtitle first.':el==='background'&&one.background.kind==='image'?'Choose a background image first.':'This cannot be shown yet.');
+   if(action==='graphics-hide'){if(await publishChange({...live,graphics:{...air,[el]:{...air[el],visible:false,savedId:''}}}))renderGraphicsPanel();return;}
+   const one=cleanGraphics({...air,[el]:{...(graphicsDraft?.[el]||air[el]),visible:true,savedId:''}});
+   if(!one[el].visible)throw new Error(el==='logo'?'Choose a logo image first.':wordsFields[el]?'Type the words first.':el==='background'&&one.background.kind==='image'?'Choose a background image first.':'This cannot be shown yet.');
    if(await publishChange({...live,graphics:one}))renderGraphicsPanel();
   }
  }catch(err){toast(err.message);}
@@ -3328,6 +3401,7 @@ if(!isOutput)setupPalette({
  getObsStatus:()=>isLocal?getObsStatus():null,
  switchObsScene,
  getActions:()=>[
+  ...(isLocal?settings().savedGraphics||[]:[]).map(item=>{const on=savedIsOn(item,live);return {title:(on?'Take off: ':'Show: ')+item.name,detail:on?'On the livestream now':'Puts it on the livestream',keywords:'graphics logo h2r '+KIND_NAMES[item.kind],run:()=>switchSavedGraphic(item)};}),
   {title:'Present',detail:'Open the projector or presentation window',keywords:'projector screen window',run:present},
   {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Hide / standby screen (B)',keywords:'blank hide show standby',run:toggleBlank},
   ...(isLocal&&(live.standby?.assetId||live.standby?.obsScene)?[{title:'Blackout (solid black)',detail:'Clear to solid black instead of standby (Shift+B)',keywords:'blackout black blank',run:toggleBlackout}]:[]),

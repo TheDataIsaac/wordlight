@@ -4,7 +4,7 @@ import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {cleanGraphics,graphicsMarkup,graphicsTimerShown} from './graphics.mjs';
+import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_KINDS} from './graphics.mjs';
 import {freshPresentationFiles} from './refresh.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 
@@ -104,6 +104,25 @@ function drawLowerThird(frame,slide,style,blank,words,ltSettings){
  mountStage(frame,lowerThirdMarkup(slide,style,{blank,words,settings:ltSettings}));
 }
 
+// Graphics come and go one by one: only what changed moves, so the logo never blinks when a title comes up.
+const graphicsDrawn=new Map();
+function drawGraphics(frame){
+ const next=document.createElement('div');next.innerHTML=graphicsMarkup(live.graphics);
+ const canvas=frame.querySelector('.graphics-canvas');
+ if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);return;}
+ const onStage=kind=>canvas.querySelector('[data-graphics-kind="'+kind+'"]:not(.graphics-leaving)');
+ for(const [i,kind] of GRAPHICS_KINDS.entries()){
+  const was=onStage(kind),el=next.querySelector('[data-graphics-kind="'+kind+'"]'),html=el?.outerHTML||'';
+  if((graphicsDrawn.get(kind)||'')===html)continue;
+  graphicsDrawn.set(kind,html);
+  if(was){was.classList.remove('graphics-entering');was.classList.add('graphics-leaving');setTimeout(()=>was.remove(),600);}
+  if(!el)continue;
+  el.classList.add('graphics-entering');
+  // Kept in front of what belongs behind it, whichever was switched on first.
+  canvas.insertBefore(el,GRAPHICS_KINDS.slice(i+1).map(onStage).find(Boolean)||null);
+ }
+}
+
 function applyTimerAppearance(element,timer,scale=1){
  for(const [key,value] of Object.entries(timerAppearanceStyle(timer,scale))){
   if(key.startsWith('--'))element.style.setProperty(key,value);else element.style[key]=value;
@@ -114,7 +133,7 @@ let timerTickHandle=null;
 function scheduleTimerTick(timer){
  clearTimeout(timerTickHandle);timerTickHandle=null;
  if(!timer.running)return;
- const shown=isGraphics?(cleanGraphics(live.graphics).timer.visible&&timer.onObs):(timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer));
+ const shown=isGraphics?graphicsTimerShown(live.graphics,timer,timerValue(timer,Date.now())):(timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer));
  if(!shown)return;
  // Align wakeups to exact second boundaries in both countdown and stopwatch/overrun modes.
  const signed=timerSigned(timer,Date.now());
@@ -143,9 +162,9 @@ function paintTimers(){
    if(overlay.textContent!==formatted)overlay.textContent=formatted;
   }
  }
- const gTimer=stage?.querySelector('[data-graphics-timer]');
+ const gTimer=stage?.querySelector('[data-graphics-timer]:not(.graphics-leaving)');
  if(gTimer){
-  const gSettings=live.graphics,shown=graphicsTimerShown(gSettings,timer,value)&&timer.onObs;
+  const gSettings=live.graphics,shown=graphicsTimerShown(gSettings,timer,value);
   if(gTimer.hidden!==!shown)gTimer.hidden=!shown;
   const appearance=cleanTimerAppearance(timer),scale=cleanGraphics(gSettings).timer.size/appearance.fontSize,look=JSON.stringify(appearance)+scale;
   if(gTimer.dataset.look!==look){applyTimerAppearance(gTimer,timer,scale);gTimer.dataset.look=look;}
@@ -158,7 +177,7 @@ function paintTimers(){
 function renderOutput(){
  const frame=$('#outputStage');if(!frame)return;
  const words=live.style?.highlights||live.style?.highlightWords||[];
- if(isGraphics)mountStage(frame,graphicsMarkup(live.graphics));
+ if(isGraphics)drawGraphics(frame);
  else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,live.lowerThird);
  else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
  paintTimers();

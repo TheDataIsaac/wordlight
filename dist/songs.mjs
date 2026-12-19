@@ -8,6 +8,7 @@
 // textPerSong and textPerShow bound the total lyrics, so saves (25 MB) and the bridge (10 MB) stay well within limits.
 // expanded* bound what arrangements expand to (repeats included), which is what the deck and the live screen carry.
 import {phoneticWords,phoneticSqueeze} from './phonetic.mjs';
+import {cleanSavedGraphics} from './saved-graphics.mjs';
 export const SONG_LIMITS={songsPerShow:60,sections:200,pagesPerSection:60,arrangements:20,arrangementLength:400,textLength:20000,textPerSong:200000,textPerShow:1500000,
  titleLength:300,metaLength:2000,expandedSlidesPerSong:1000,expandedTextPerSong:300000,expandedSlidesPerShow:3000,expandedTextPerShow:2000000};
 const str=(v,max=500)=>typeof v==='string'?v.slice(0,max):'';
@@ -138,14 +139,14 @@ export const DEFAULT_QUICK_TEXTS=[
 const copyQuickTexts=list=>list.map(item=>({...item}));
 export const MAX_STANDBY_PRESETS=24;
 export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2,
- projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[],standbyPresets:[]};
+ projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[],standbyPresets:[],savedGraphics:[]};
 // One Bible setting lives here too: a second version shown under each looked-up verse (for example Yoruba under NKJV).
 export const SECOND_VERSIONS=['kjv','web','asv','bbe','darby','oeb-us','oycb','nkjv'];
 export function cleanSettings(v){
  const s=v&&typeof v==='object'?v:{},flag=(key)=>typeof s[key]==='boolean'?s[key]:DEFAULT_SETTINGS[key],lines=Number(s.linesPerSlide);
  return {linesPerSlide:LINES_PER_SLIDE.includes(lines)?lines:0,hideRepeatMarks:flag('hideRepeatMarks'),allCaps:flag('allCaps'),songFooter:flag('songFooter'),
   resultClick:s.resultClick==='send'?'send':'preview',phoneTap:s.phoneTap==='send'?'send':'select',checkFirst:flag('checkFirst'),searchFreeShow:flag('searchFreeShow'),searchReserve:flag('searchReserve'),secondVersion:SECOND_VERSIONS.includes(s.secondVersion)?s.secondVersion:'',fadeSlides:flag('fadeSlides'),stageNextLines:[0,1,2].includes(Number(s.stageNextLines))?Number(s.stageNextLines):2,
-  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions),standbyPresets:cleanStandbyPresets(s.standbyPresets)};
+  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions),standbyPresets:cleanStandbyPresets(s.standbyPresets),savedGraphics:cleanSavedGraphics(s.savedGraphics)};
 }
 const trimmed=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
 function cleanStandbyPresets(list){

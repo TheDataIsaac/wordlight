@@ -26,7 +26,8 @@ import {snapshot,deckFor,validLive,THEMES,cleanStandby} from './dist/core.mjs';
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
 import {cleanTimer,changeTimer,timerSummary,nextOccurrence} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
-import {cleanGraphics} from './dist/graphics.mjs';
+import {cleanGraphics,GRAPHICS_KINDS} from './dist/graphics.mjs';
+import {savedIsOn,switchSaved} from './dist/saved-graphics.mjs';
 import {songSlides} from './dist/songs.mjs';
 import {versesReference} from './dist/scripture.mjs';
 import {parseReference} from './dist/reference.mjs';
@@ -155,9 +156,11 @@ function liveBlocks(slide){
  }
  return blocks;
 }
-function graphicsSummary(raw){
+function graphicsSummary(raw,timer){
  let g;try{g=cleanGraphics(raw);}catch{g=cleanGraphics();}
- return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle}};
+ return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
+  // The saved graphics that are on, by id.
+  on:GRAPHICS_KINDS.filter(kind=>g[kind].visible&&g[kind].savedId&&savedIsOn({id:g[kind].savedId,kind},{graphics:g,timer})).map(kind=>g[kind].savedId)};
 }
 // Identifies a slide by its id and its words: pasted text reuses ids such as passage-0 from one passage to the next.
 const slideTag=s=>s?s.id+':'+createHash('sha256').update(String(s.text)).digest('hex').slice(0,12):'';
@@ -174,7 +177,7 @@ export function liveSummary(live){
   current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
   theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
   timer:timerSummary(t),
-  version,verseSteps:!!version,graphics:graphicsSummary(live?.graphics),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
+  version,verseSteps:!!version,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
   serverNow:Date.now()
  };
 }
@@ -451,6 +454,10 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    let graphics;try{graphics=cleanGraphics({...air,[element]:{...air[element],...words,visible:body.visible}});}catch(err){return {status:400,body:{error:err.message}};}
    if(body.visible&&!graphics[element].visible)return {status:400,body:{error:element==='card'?'Type a title or subtitle first.':'Choose the image in the local studio first.'}};
    next={...live,graphics};
+  }else if(body.action==='graphics-saved'){
+   const item=(settings.get()?.savedGraphics||[]).find(g=>g.id===body.graphic);
+   if(!item||typeof body.visible!=='boolean')return {status:404,body:{error:'That graphic is no longer saved.'}};
+   try{next={...live,...switchSaved(item,live,body.visible,now)};}catch(err){return {status:400,body:{error:err.message}};}
   }else if(body.action==='send'){
    const show=state.library.shows.find(s=>s.id===body.showId),draft=show&&sceneDraft(show,String(body.sceneId||''));
    if(!draft)return {status:404,body:{error:'That show or scene is no longer there.'}};
@@ -580,7 +587,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    let body;try{body=await readBody(req,8000);}catch(err){send(res,err.status,{error:err.message});return;}
    const result=await command(session,body);send(res,result.status,result.body);return;
   }
-  const phoneSettings=cur=>{const s=cur&&typeof cur==='object'?cur:{};return {...s,standbyPresets:Array.isArray(s.standbyPresets)?s.standbyPresets.map(x=>({id:x.id,name:x.name})):[]};};
+  const phoneSettings=cur=>{const s=cur&&typeof cur==='object'?cur:{};return {...s,standbyPresets:Array.isArray(s.standbyPresets)?s.standbyPresets.map(x=>({id:x.id,name:x.name})):[],savedGraphics:(s.savedGraphics||[]).map(x=>({id:x.id,name:x.name}))};};
   if(p==='/remote/api/settings'&&req.method==='POST'){
    const problem=mutationProblem(req);if(problem){send(res,problem[0],{error:problem[1]});return;}
    let body;try{body=await readBody(req,2000);}catch(err){send(res,err.status,{error:err.message});return;}

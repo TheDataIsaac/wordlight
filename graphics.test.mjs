@@ -129,6 +129,15 @@ test('Standby screens protect their images from deletion while saved in settings
  assert.equal(saved24.body.standbyPresets.length,24);
  assert.equal((await request('POST','/api/settings',{body:{standbyPresets:[]}})).status,200);
 });
+test('A saved graphic protects its image, and a full list of them fits in one save',async()=>{
+ const id=(await upload(png(64,36,11),'image/png','church-logo')).body.asset.id;
+ const full=Array.from({length:24},(_,i)=>i?{id:'g'+i,name:('Title '+i).padEnd(60,'ọ'),kind:'card',look:{position:'bottom-left',margin:80,marginY:80,box:true,color:'#0b1520',size:100,title:'ọ'.repeat(120),subtitle:'ẹ'.repeat(160)}}:{id:'logo',name:'Church Logo',kind:'logo',look:{assetId:id}});
+ const saved=await request('POST','/api/settings',{body:{savedGraphics:full}});
+ assert.equal(saved.status,200);assert.equal(saved.body.savedGraphics.length,24);
+ assert.equal((await request('DELETE','/api/assets/'+id)).status,409,'used by a saved graphic');
+ assert.equal((await request('POST','/api/settings',{body:{savedGraphics:[]}})).status,200);
+ assert.equal((await request('DELETE','/api/assets/'+id)).status,200);
+});
 test('Removing an image only takes it out of the image library: it is still served by id, and uploading it again brings it back',async()=>{
  const bytes=png(48,27,7),id=(await upload(bytes,'image/png','hidden-use')).body.asset.id;
  assert.equal((await request('DELETE','/api/assets/'+id)).status,200);

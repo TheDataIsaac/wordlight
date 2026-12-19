@@ -705,4 +705,44 @@ test('Studio 2.3.2: New song in Song item replaces in place, Save to library onl
  await until("document.querySelector('#rundown .item-row.selected .item-kind').textContent==='Scripture'",'Undo clear restores Scripture');
  assert.deepEqual(bErrors,[],'no script errors');
 });
+
+test('Saved graphics: set one up, switch several on and off quickly, type a title, and only what changed moves in OBS',async()=>{
+ const live=async()=>(await (await fetch(site+'api/state')).json()).live;
+ const tile=name=>"[...document.querySelectorAll('#graphicsDialog .saved-graphic')].find(t=>t.querySelector('strong').textContent==="+JSON.stringify(name)+")";
+ await run("document.querySelector('[data-action=graphics-open]').click()");
+ await until("document.querySelector('#graphicsDialog').open&&document.querySelector('#graphicsSetup').open",'set-up open while nothing is saved');
+ // Save a white screen and a title without words.
+ const save=(kind,name,before='')=>run(before+"{const k=document.querySelector('#gSavedKind');k.value='"+kind+"';document.querySelector('#gSavedName').value='"+name+"';document.querySelector('[data-action=graphics-saved-save]').click();}");
+ await save('background','White screen',"document.querySelector('#gBgColor').value='#ffffff';");
+ await until(tile('White screen')+"!==undefined",'white screen in the list');
+ await save('card','Sermon title');
+ await until(tile('Sermon title')+"!==undefined",'title in the list');
+ await run(tile('Sermon title')+".querySelector('.saved-switch').click()");
+ await until("document.querySelector('#toast').innerText.includes('Type the words')",'a title without words says what is missing');
+ assert.equal((await live()).graphics.card.visible,false);
+ // Typed, then both pressed straight after each other: neither press is lost.
+ await run("{const i="+tile('Sermon title')+".querySelector('[data-saved-text=title]');i.value='Walking in faith';"+tile('Sermon title')+".querySelector('.saved-switch').click();"+tile('White screen')+".querySelector('.saved-switch').click();}");
+ await until("document.querySelectorAll('#graphicsDialog .saved-graphic.on').length===2",'both on');
+ assert.equal((await live()).graphics.card.title,'Walking in faith');
+ // The page OBS shows: the title changes while the white screen behind it stays the same element.
+ await cdp('Page.navigate',{url:site+'?view=graphics&obs=1'});
+ await until("document.querySelector('.graphics-card-title')?.textContent==='Walking in faith'",'title in OBS');
+ await run("window.white=document.querySelector('.graphics-background')");
+ const now=await live();
+ await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...now,updated:Number(now.updated)+1,graphics:{...now.graphics,card:{...now.graphics.card,title:'Second title'},logo:{visible:false}}}})});
+ await until("document.querySelector('.graphics-entering .graphics-card-title')?.textContent==='Second title'",'new title comes in');
+ assert.equal(await run("document.querySelectorAll('.graphics-leaving').length"),1,'the old title goes out');
+ await until("document.querySelectorAll('[data-graphics-kind]').length===2",'the old title is gone');
+ assert.equal(await run("document.querySelector('.graphics-background')===window.white"),true,'the picture behind never blinked');
+ assert.equal(await run("document.querySelector('.graphics-canvas').firstElementChild===window.white"),true,'and stays behind the title');
+ await cdp('Page.navigate',{url:site});
+ await until("document.querySelector('[data-action=graphics-open]')!==null",'studio again');
+ // The same buttons are in Timer, and taking one off leaves the other.
+ await run("document.querySelector('[data-action=timer]').click()");
+ await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===2",'both shown as on in Timer');
+ await run("document.querySelector('#timerDialog .saved-switch').click()");
+ await until("document.querySelectorAll('#timerDialog .saved-graphic.on').length===1",'white screen off');
+ assert.equal((await live()).graphics.background.visible,false);assert.equal((await live()).graphics.card.visible,true);
+ assert.deepEqual(bErrors,[],'no script errors');
+});
 });

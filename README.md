@@ -142,7 +142,7 @@ A phone on the same Wi-Fi can run the whole service from its browser. The phone 
 - **Slides:** every slide of the deck on screen, including a deck the web studio sent. A tap shows it straight away.
 - **Shows:** choose a show, item and slide saved on this computer, then **Send to live**.
 - **Back:** after anything sent from the phone, returns to the slide that was on screen before.
-- **More:** text on screen, the timer (start, pause, reset, duration, show on screen), and the logo, timer, background and title card on the OBS graphics source.
+- **More:** text on screen, the timer (start, pause, reset, duration, show on screen), and the saved graphics, logo, timer, background and title card on the OBS graphics source.
 
 New content keeps the look of what is on screen and the timer, lower third and graphics that are on air. Browsing and previews never change the screen. Every change goes through the same live state as the studio, so OBS full screen, lower third, graphics and timer stay in step. The phone cannot start OBS streaming or recording, edit shows, design, import files, change keys or the settings outside its Song settings card, or reach anything else on the companion.
 
@@ -335,6 +335,10 @@ Hold a tab count of one: if a second studio tab saves first, the other tab loads
 - **Timer**: the same timer as the slides (start, pause and reset in Timer), with its own position, size and an option to hide at 0:00. Turn the slide timer overlay off if both would be visible in OBS.
 - **Background**: a holding colour or image that covers everything under it. It is off until you press Show.
 - **Title card**: a title and a subtitle or speaker name.
+
+**Saved graphics.** Set a graphic up once, give it a name and press **Save to the list** (up to 24). The list at the top of Graphics then switches each one on or off with one press. The same buttons are in **Timer**, in Quick jump (type its name) and on the phone. A saved title or name has its words beside the button, so they can be typed before it goes on. There is one logo, timer, background, title card and name at a time: switching on a second title replaces the first, and only the part that changed fades. A saved countdown uses Wordlight's one clock: it starts from its own number of minutes when it is switched on, but if the clock is already counting it carries on, so a countdown can move from the centre to a corner without restarting.
+
+**Title card** and **Name** (a name and a role) can each have a box behind the words or plain words, with their own colour, size and distance from the edges.
 
 Settings are edited in the dialog's preview. **Apply settings** sends them (elements already on air update); each **Show** or **Hide** changes only that element. Graphics are not hidden when slides are blanked, and they are not stored in shows.
 
