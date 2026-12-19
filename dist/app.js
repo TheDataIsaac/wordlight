@@ -98,8 +98,8 @@ function refreshScratchLook(){if(!songScratch)return;const prev=songScratch.draf
 const capture={entryId:'',saving:Promise.resolve()};
 // Rundown state: the last item action that can be undone, whether Item actions is open, and item summaries.
 let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
-// The live song and OBS bars, as last drawn. Up here because the first draw runs before the rest of this file has loaded.
-let lastLiveObsHtml='',lastScenePanelHtml='';
+// The live song, OBS, rundown and live-bar caches. Up here because the first draw runs before the rest of this file has loaded.
+let lastLiveObsHtml='',lastScenePanelHtml='',lastRundownHtml='',lastScreenToggleKey='',lastLiveBarHtml='',lastSyncedLive=0,companionPoll=null;
 let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0;
 // The app's name, and the companion's version and build (from /api/health); a review copy is labelled in every render.
 const APP_NAME='Wordlight · Church Media';let appInfo=null;
@@ -216,9 +216,9 @@ async function publish(next,base){
   if(answer.saveFailed)showSaveProblem(true);
  }
  // The live stream may already have delivered something newer, such as a phone tap made in the same moment.
- if(Number(next.updated)>=Number(live.updated||0)){live=next;cacheLive();channel?.postMessage({type:'live',live});}
+ if(Number(next.updated)>=Number(live.updated||0)){live=next;if(isLocal)lastSyncedLive=Number(next.updated||0);cacheLive();channel?.postMessage({type:'live',live});}
  if(!isOutput)songWentLive();
- if(isOutput)renderOutput();else {renderLive();renderDeck();}paintTimers();
+ if(isOutput)renderOutput();else {renderLive();syncDeckLivePin();}paintTimers();
  // The web studio's presentation window always has the new screen. OBS counts only when the paired companion
  // accepted it; the answer decides what the studio says.
  if(!isLocal&&!isOutput){
@@ -555,13 +555,13 @@ function renderDeck(){
  const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
  const send=$('[data-action=send]');if(send)send.disabled=!deck.length;
  const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
- const undo=$('#undoPreview');if(undo)undo.hidden=scratching||!(lastRemovedSlide||lastRemovedBible);const liveSlide=live.slides[live.index];
+ const undo=$('#undoPreview');if(undo)undo.hidden=scratching||!(lastRemovedSlide||lastRemovedBible);
  $('#deckCount').textContent=scratching?(deck.length+(deck.length===1?' slide':' slides')+' · Previewing from search (not added to show)'):(deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights'));
  const cards=deck.map((s,i)=>{
   const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
   const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:active.theme;
   const cardLabel=s.song?(s.song.section+(s.page>1?' ('+s.page+')':'')+' · '+s.song.title):s.title;
-  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span>'+(!scratching&&liveInCurrentScene()&&liveSlide?.id===s.id&&!live.blank?'<span class="live-pin">'+(sameLiveVisual(s)?'ON SCREEN':'SENT COPY')+'</span>':'')+'</div></button>';
+  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div></button>';
  }).join('')+(scratching?'':'<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>');
  if(drawnDecks.get(el)!==cards){
   const left=el.scrollLeft,focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
@@ -573,7 +573,27 @@ function renderDeck(){
   if(card&&(card.offsetLeft<el.scrollLeft||card.offsetLeft+card.offsetWidth>el.scrollLeft+el.clientWidth))el.scrollLeft=Math.max(0,card.offsetLeft-24);
   if(focused)el.querySelector('[data-slide="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
  }
- renderBulkBar();refreshActiveRow();
+ syncDeckLivePin();renderBulkBar();refreshActiveRow();
+}
+// Updates only the ON SCREEN / SENT COPY badge in place so stepping live slides never rebuilds all slide cards.
+function syncDeckLivePin(){
+ const el=$('#deck');if(!el)return;
+ const targetId=!songScratch&&!live.blank&&liveInCurrentScene()?live.slides[live.index]?.id||'':'';
+ let label='';
+ if(targetId){
+  const s=deckFor(draft).find(x=>x.id===targetId);
+  if(s)label=sameLiveVisual(s)?'ON SCREEN':'SENT COPY';
+ }
+ for(const pin of el.querySelectorAll('.live-pin')){
+  const card=pin.closest('.slide-card');
+  if(!targetId||!label||card?.dataset.slide!==targetId)pin.remove();
+ }
+ if(!targetId||!label)return;
+ const card=el.querySelector('.slide-card[data-slide="'+CSS.escape(targetId)+'"]');
+ if(!card)return;
+ let pin=card.querySelector('.live-pin');
+ if(!pin){pin=document.createElement('span');pin.className='live-pin';card.querySelector('.slide-card-bottom')?.append(pin);}
+ if(pin.textContent!==label)pin.textContent=label;
 }
 // After an edit, the current item's row shows its new type, count and (for an automatically named Presentation) its
 // first heading, without redrawing the list or the editor. A change to or from Mixed redraws the list, because the
@@ -588,8 +608,11 @@ function refreshActiveRow(){
  }
  const before=row.querySelector('.item-kind').textContent;
  if((before==='Mixed')!==(kind==='Mixed')){const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select'))){renderSceneBar();return;}}
- row.querySelector('.item-kind').textContent=kind;row.querySelector('.item-count').textContent=count;row.querySelector('.item-name').textContent=scene.name;
- const name=$('#itemName');if(name&&document.activeElement!==name)name.value=scene.name;
+ const kEl=row.querySelector('.item-kind'),cEl=row.querySelector('.item-count'),nEl=row.querySelector('.item-name');
+ if(kEl.textContent!==kind||cEl.textContent!==String(count)||nEl.textContent!==scene.name){
+  kEl.textContent=kind;cEl.textContent=count;nEl.textContent=scene.name;lastRundownHtml='';
+ }
+ const name=$('#itemName');if(name&&document.activeElement!==name&&name.value!==scene.name)name.value=scene.name;
 }
 const drawnDecks=new WeakMap();
 function toggleBlank(){publishChange({...live,blank:!live.blank,blankBlack:false});}
@@ -692,10 +715,33 @@ function renderLive(){
  if($('#settingsDialog')?.open)syncStandbySection();
  else lastSettingsStandbyKey=currentStandbyStateKey();
  const toggle=$('#screenToggle');
- if(toggle){const nothing=!live.slides.length;toggle.disabled=nothing;toggle.innerHTML=icon(live.blank&&!nothing?'eye':'moon')+(live.blank&&!nothing?'Show screen':'Hide screen');toggle.title=live.blank?'Restore the last slide sent to the TV':standbyActive?'Switch to '+(standby.label||'standby')+' screen (B); Shift+B for pure black':'Clear the TV to a black screen; keep your study open';toggle.dataset.hidden=String(live.blank);}
+ if(toggle){
+  const nothing=!live.slides.length,toggleKey=nothing+'|'+!!live.blank+'|'+standbyActive+'|'+(standby.label||'');
+  if(toggleKey!==lastScreenToggleKey){
+   lastScreenToggleKey=toggleKey;
+   toggle.disabled=nothing;toggle.innerHTML=icon(live.blank&&!nothing?'eye':'moon')+(live.blank&&!nothing?'Show screen':'Hide screen');toggle.title=live.blank?'Restore the last slide sent to the TV':standbyActive?'Switch to '+(standby.label||'standby')+' screen (B); Shift+B for pure black':'Clear the TV to a black screen; keep your study open';toggle.dataset.hidden=String(live.blank);
+  }
+ }
  const el=$('#liveBar');if(!el)return;
  paintTimers();{const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select')))renderSceneBar();}const text=standbyShowing?('Standby'+(standby.label?' · '+standby.label:'')):live.blank?(live.slides[live.index]?'Screen hidden':'Screen is blank'):(live.slides[live.index]?.title||'Ready to present');
- el.innerHTML='<div class="live-bar"><div class="live-dot'+(standbyShowing?' standby':live.blank?' hidden':'')+'"></div><div class="live-copy"><strong>'+e([...new Set([live.showTitle,live.sceneName,text].filter(Boolean))].join(' · '))+'</strong><br>'+(isLocal?'OBS & presentation output':companion.state==='connected'?'Presentation window and OBS companion':'Presentation window only · OBS not connected')+' · '+(live.blank?(live.slides[live.index]?'Press B or Show screen to bring it back':'Send a slide when you’re ready'):live.slides.length?(live.index+1)+' of '+live.slides.length:'Send a slide when you’re ready')+'</div><div class="live-controls"><button class="icon-button" data-action="live-prev" aria-label="Previous live slide" '+(live.index<=0?'disabled':'')+'>'+icon('left')+'</button><button class="icon-button" data-action="live-next" aria-label="Next live slide" '+(live.index>=live.slides.length-1?'disabled':'')+'>'+icon('chevron')+'</button>'+'</div></div>';
+ const barTitle=[...new Set([live.showTitle,live.sceneName,text].filter(Boolean))].join(' · ');
+ const barSub=(isLocal?'OBS & presentation output':companion.state==='connected'?'Presentation window and OBS companion':'Presentation window only · OBS not connected')+' · '+(live.blank?(live.slides[live.index]?'Press B or Show screen to bring it back':'Send a slide when you’re ready'):live.slides.length?(live.index+1)+' of '+live.slides.length:'Send a slide when you’re ready');
+ const dotCls='live-dot'+(standbyShowing?' standby':live.blank?' hidden':''),prevDis=live.index<=0,nextDis=live.index>=live.slides.length-1;
+ const barKey=dotCls+'|'+barTitle+'|'+barSub+'|'+prevDis+'|'+nextDis;
+ if(barKey!==lastLiveBarHtml){
+  lastLiveBarHtml=barKey;
+  let bar=el.querySelector('.live-bar');
+  if(!bar){
+   el.innerHTML='<div class="live-bar"><div class="'+dotCls+'"></div><div class="live-copy"><strong></strong><br><span></span></div><div class="live-controls"><button class="icon-button" data-action="live-prev" aria-label="Previous live slide">'+icon('left')+'</button><button class="icon-button" data-action="live-next" aria-label="Next live slide">'+icon('chevron')+'</button></div></div>';
+   bar=el.querySelector('.live-bar');
+  }
+  const dot=bar.querySelector('.live-dot');if(dot&&dot.className!==dotCls)dot.className=dotCls;
+  const strong=bar.querySelector('.live-copy strong'),span=bar.querySelector('.live-copy span');
+  if(strong&&strong.textContent!==barTitle)strong.textContent=barTitle;
+  if(span&&span.textContent!==barSub)span.textContent=barSub;
+  const bp=bar.querySelector('[data-action=live-prev]'),bn=bar.querySelector('[data-action=live-next]');
+  if(bp)bp.disabled=prevDis;if(bn)bn.disabled=nextDis;
+ }
 }
 function renderOutput(){
  document.body.classList.add('output-body');if(new URLSearchParams(location.search).has('obs'))document.body.classList.add('obs');if(isProjector)document.body.classList.add('projector');
@@ -1707,10 +1753,12 @@ function timerOnCanvas(canvas,timer){
 }
 function timerOnlyTag(timer){return timer.onScreen&&!timer.onObs?'Projector/TV only':!timer.onScreen&&timer.onObs?'OBS only':'';}
 function timerPlaces(timer){return timer.onScreen&&timer.onObs?'on the projector/TV and in OBS':timer.onScreen?'on the projector/TV only, not in OBS':timer.onObs?'in OBS only, not on the projector/TV':'on neither the projector/TV nor OBS';}
-function paintTimers(){
+function paintTimers(includeClosed=false){
+ const allDialogs=includeClosed===true;
  // An output page with no timer showing has nothing to tick.
  if(isOutput&&!live.timer?.visible&&!document.querySelector('.timer-overlay,[data-graphics-timer]'))return;
  const timer=cleanTimer(live.timer),now=Date.now(),value=timerValue(timer,now),state=timerState(timer,now),formatted=formatTimer(timerSigned(timer,now));
+ const appearance=cleanTimerAppearance(timer),appearanceJson=JSON.stringify(appearance);
  // warning near zero, expired at zero, over once a timer set to overrun is past zero (see timerState). The audience
  // outputs only turn red at and past zero; the amber warning is for the operator and the stage display.
  const paintState=(el,warn=true)=>{for(const name of ['warning','expired','over'])el.classList.toggle(name,state===name&&(warn||name!=='warning'));};
@@ -1720,24 +1768,33 @@ function paintTimers(){
   if(!visible){overlay?.remove();continue;}
   if(!overlay){overlay=document.createElement('div');overlay.className='timer-overlay';canvas.append(overlay);}
   const position=canvas.classList.contains('lower-canvas')?timer.position.replace('bottom','top'):timer.position; // never over the lower third's band
-  const look=JSON.stringify(cleanTimerAppearance(timer))+position;
+  const look=appearanceJson+position;
   if(overlay.dataset.look!==look){applyTimerAppearance(overlay,timer);overlay.dataset.position=position;overlay.dataset.look=look;}
   const tag=isOutput||canvas.classList.contains('lower-canvas')?'':timerOnlyTag(timer);if((overlay.dataset.only||'')!==tag)overlay.dataset.only=tag;
   paintState(overlay,false);if(overlay.textContent!==formatted)overlay.textContent=formatted;
  }
  // Graphics timers: same clock and look; shown per the graphics settings of their canvas, never hidden by blanking.
+ // Skip timers sitting inside closed dialogs so opening and closing Graphics once never costs work every second.
  for(const el of document.querySelectorAll('[data-graphics-timer]')){
+  const dlg=el.closest('dialog');if(!allDialogs&&dlg&&!dlg.open)continue;
   const form=el.closest('[data-graphics-source]')?.dataset.graphicsSource==='form',settings=form?graphicsForm():live.graphics,shown=graphicsTimerShown(settings,form?{...timer,onObs:true}:timer,value,form?undefined:el.closest('.screen-graphics')?'screen':'obs');
   if(el.hidden!==!shown)el.hidden=!shown;
-  const appearance=cleanTimerAppearance(timer),scale=cleanGraphics(settings).timer.size/appearance.fontSize,look=JSON.stringify(appearance)+scale;
+  const scale=cleanGraphics(settings).timer.size/appearance.fontSize,look=appearanceJson+scale;
   if(el.dataset.look!==look){applyTimerAppearance(el,timer,scale);el.dataset.look=look;}
   paintState(el,false);if(el.textContent!==formatted)el.textContent=formatted;
  }
- const readout=$('#timerReadout');if(readout){applyTimerAppearance(readout,timerFormAppearance(),0.6);if(readout.textContent!==formatted)readout.textContent=formatted;paintState(readout);readout.parentElement.classList.toggle('not-shown',!timer.visible||!!live.blank);}
- const condition=state==='over'?'Over time':state==='expired'?'Finished':timer.mode==='until'?'Counting to '+timer.untilTime:timer.running?'Running':timer.mode!=='stopwatch'&&timer.valueMs===timer.durationMs||timer.mode==='stopwatch'&&!timer.valueMs?'Ready':'Paused';
- const gState=$('#gTimerState');if(gState&&gState.textContent!==condition+' · '+formatted)gState.textContent=condition+' · '+formatted;
- const status=$('#timerStatus');if(status)status.textContent=condition+' · '+(!timer.visible?'Overlay hidden'+(graphicsTimerShown(live.graphics,timer,timerValue(timer),'obs')?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));
- paintSavedGraphicStates();
+ const timerDialogOpen=allDialogs||!!$('#timerDialog')?.open,graphicsDialogOpen=allDialogs||!!$('#graphicsDialog')?.open;
+ if(timerDialogOpen||graphicsDialogOpen){
+  const condition=state==='over'?'Over time':state==='expired'?'Finished':timer.mode==='until'?'Counting to '+timer.untilTime:timer.running?'Running':timer.mode!=='stopwatch'&&timer.valueMs===timer.durationMs||timer.mode==='stopwatch'&&!timer.valueMs?'Ready':'Paused';
+  if(timerDialogOpen){
+   const readout=$('#timerReadout');if(readout){const formApp=timerFormAppearance(),rLook=JSON.stringify(formApp);if(readout.dataset.look!==rLook){applyTimerAppearance(readout,formApp,0.6);readout.dataset.look=rLook;}if(readout.textContent!==formatted)readout.textContent=formatted;paintState(readout);readout.parentElement.classList.toggle('not-shown',!timer.visible||!!live.blank);}
+   const status=$('#timerStatus');if(status){const sText=condition+' · '+(!timer.visible?'Overlay hidden'+(graphicsTimerShown(live.graphics,timer,value,'obs')?' · the Graphics timer is still showing in OBS':''):!live.slides.length?'Nothing is on the screen yet, so the timer has nowhere to show. Send a slide (for example a Welcome text slide) and the timer appears on it.':live.blank?'Overlay hidden because the screen is hidden. Close Timer and choose Show screen to bring both back.':'Overlay showing '+timerPlaces(timer));if(status.textContent!==sText)status.textContent=sText;}
+  }
+  if(graphicsDialogOpen){
+   const gState=$('#gTimerState');if(gState&&gState.textContent!==condition+' · '+formatted)gState.textContent=condition+' · '+formatted;
+  }
+  paintSavedGraphicStates(allDialogs);
+ }
  scheduleTimerTick(timer);
 }
 function showTimer(){
@@ -1942,10 +1999,10 @@ async function reconcileWithCompanion(afterOutage=false){
    // The companion is level or went back, for example after a restart from an older save. This tab's copy is the one to keep.
    else{if(server<serverSavedAt)serverSavedAt=server;if(afterOutage&&server<Number(library.savedAt))saveRevision++;if(unsaved())await flushLocalSave();else setSaveStatus('Saved on this computer');}
   }
-  if(validLive(s.live)&&live===liveBefore){live=s.live;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}}
+  if(validLive(s.live)&&live===liveBefore){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}}
  }catch{setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');}
 }
-let lastEventAt=0,eventWatchdog=null;
+let lastEventAt=0,eventWatchdog=null,streamHooksBound=false;
 function reviveLocalStream(){
  if(!isLocal||!events||events.readyState===EventSource.CLOSED||!lastEventAt)return;
  if(!isOutput&&document.visibilityState==='hidden')return;
@@ -1956,6 +2013,7 @@ async function connectLocal(){
  try{
   const r=await fetch(stateUrl(),{signal:AbortSignal.timeout(2500)});if(!r.ok)throw new Error('not ready');const s=await r.json();if(s.app!=='wordlight')return;
   connectTry=0;isLocal=true;localReachable=true;
+  if(companionPoll){clearInterval(companionPoll);companionPoll=null;}
   if(!isOutput){paintSavedGraphics();showAppInfo();refreshUpdates();startListeningHooks();loadNotices();startGettingStarted();}
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(s.library?.savedAt||0),hasCopy=!libraryError&&Number(library.savedAt)>0,knownBase=!!acked;
@@ -1967,7 +2025,7 @@ async function connectLocal(){
    else if(edited)await adoptServerLibrary();
    else{library=serverLibrary;draft=activeShow(library).draft;confirmSave(server,showStamps(library),libraryMarks(library));try{saveLibrary(localStorage,library);}catch{}setSaveStatus('Saved on this computer');}
   }
-  if(validLive(s.live)){live=s.live;cacheLive();}
+  if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();}
   // A slide that cannot be drawn must not stop the page from following the screens after it.
   try{render();}catch(err){console.error(err);}
   if(!isOutput&&!installedBibles)refreshInstalledBibles();
@@ -1975,11 +2033,12 @@ async function connectLocal(){
   const stream=new EventSource('/api/events?'+(isOutput?'view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&':'')+'delta=1');
   events=stream;lastEventAt=Date.now();
   stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);});
-  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.librarySaved&&!isOutput)followOtherStudio(data.librarySaved);if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;cacheLive();if(isOutput)renderOutput();else{renderLive();renderDeck();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)&&Number(data.live.updated||0)>=Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else {renderLive();renderDeck();paintLiveWords();}}}catch{}};
+  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.librarySaved&&!isOutput)followOtherStudio(data.librarySaved);if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;lastSyncedLive=Number(applied.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)){const u=Number(data.live.updated||0);if(u===lastSyncedLive&&u===Number(live.updated||0))return;if(u>=Number(live.updated||0)){live=data.live;lastSyncedLive=u;cacheLive();if(isOutput)renderOutput();else {renderLive();syncDeckLivePin();paintLiveWords();}}}}catch{}};
   stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
   let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
-  if(!eventWatchdog){eventWatchdog=setInterval(reviveLocalStream,10000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});window.addEventListener('pagehide',()=>{if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
+  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,10000);
+  if(!streamHooksBound){streamHooksBound=true;document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
  }catch{
   // The companion may still be starting: retry with backoff (1 s, 2 s, 4 s … up to 30 s), and stop once connected.
   // A connected page keeps its stream, which the browser reconnects by itself, unless the browser gave the stream up
@@ -2129,16 +2188,18 @@ function renderSceneBar(){
  }).join('');
  const plan=current.kind==='Mixed'?planSplit(draft,liveSlideIdFor(show)):null;
  const split=!plan?'':plan.error?'<p class="small-note">'+e(plan.error)+'</p>':'<p class="small-note">Split into '+plan.pieces.length+' items: '+e(plan.pieces.map(p=>(p.kind==='Song'?p.name:p.kind)+' ('+p.count+')').join(', '))+'.</p>'+button('Split into items','item-split');
- const listTop=el.querySelector('.item-list')?.scrollTop||0;
- el.innerHTML='<div class="rundown-head"><h3 class="section-title">Items</h3><div class="rundown-head-actions">'+(liveId&&liveId!==show.activeSceneId&&show.scenes.some(s=>s.id===liveId)?button('Live item','item-live'):'')+button('New item','item-new','plus')+'</div></div>'+
+ const html='<div class="rundown-head"><h3 class="section-title">Items</h3><div class="rundown-head-actions">'+(liveId&&liveId!==show.activeSceneId&&show.scenes.some(s=>s.id===liveId)?button('Live item','item-live'):'')+button('New item','item-new','plus')+'</div></div>'+
   '<ol class="item-list">'+rows+'</ol>'+(itemUndo?.showId===show.id?button(itemUndo.label,'item-undo'):'')+
   '<details class="item-actions"'+(itemMenuOpen?' open':'')+'><summary>Item settings &amp; bulk style</summary>'+label('Item name','itemName')+input('itemName',scene.name,'maxlength="80"')+
   '<div class="item-buttons">'+button('Earlier','item-earlier')+button('Later','item-later')+button('Duplicate','item-duplicate')+'<button class="button" data-action="item-clear"'+(isEmptyDraft(draft)?' disabled':'')+' title="Clear slides from this item so it can hold a song, verse or presentation">Clear item</button><button class="button danger" data-action="item-remove"'+(show.scenes.length<2?' disabled':'')+'>Remove</button></div>'+split+
   '<div class="item-buttons">'+button('Apply design to all items','item-design-all')+button('Apply word styles to all','item-words-all')+'</div><p class="small-note">Click an item to preview; double-click to send its first slide straight to screen.</p></details>';
+ if(el.firstElementChild&&html===lastRundownHtml)return;
+ const listTop=el.querySelector('.item-list')?.scrollTop||0;
+ lastRundownHtml=html;el.innerHTML=html;
  // The list keeps its scroll when redrawn and moves only enough to show the current item.
  el.querySelector('.item-list').scrollTop=listTop;revealCurrentItem();
  el.querySelector('.item-actions').addEventListener('toggle',ev=>{itemMenuOpen=ev.target.open;});
- $('#itemName').addEventListener('change',ev=>{renameScene(show,show.activeSceneId,ev.target.value);remember();renderSceneBar();});
+ $('#itemName').addEventListener('change',ev=>{const cur=activeShow(library);renameScene(cur,cur.activeSceneId,ev.target.value);remember();renderSceneBar();});
  if(focusKey){const [action,item]=focusKey.split('|');[...el.querySelectorAll('[data-action]')].find(b=>b.dataset.action===action&&(b.dataset.item||'')===item)?.focus({preventScroll:true});}
 }
 // After an action that changes items: the current draft may be another one, and other items' summaries may change.
@@ -2369,7 +2430,7 @@ async function handleCompanionAction(action){
  }catch(err){toast(err.message);}
 }
 // In local mode, viewer counts arrive live over SSE (/api/events); only the hosted web studio polls every 5 s.
-if(!isOutput){setInterval(()=>{if(!isLocal)refreshCompanion();},5000);setTimeout(refreshCompanion,800);}
+if(!isOutput){companionPoll=setInterval(()=>{if(isLocal){clearInterval(companionPoll);companionPoll=null;return;}refreshCompanion();},5000);setTimeout(refreshCompanion,800);}
 
 // Passage picker: book grid by section, then chapter and verse grids side by side. Uses the local verse table only.
 const picker={book:'',chapter:0,selection:null,filter:''};
@@ -3163,7 +3224,7 @@ function previewGraphics(){
  const frame=$('#graphicsPreview');if(!frame)return;readGraphicsForm();let g;
  try{g=graphicsForm();$('#graphicsError').textContent='';}catch(err){$('#graphicsError').textContent=err.message;return;}
  const shown=cleanGraphics({...g,logo:{...g.logo,visible:true},timer:{...g.timer,visible:true},card:{...g.card,visible:true},name:{...g.name,visible:true},background:{...g.background,visible:previewBackground}});
- mountStage(frame,graphicsMarkup(shown).replace('<div class="stage-canvas graphics-canvas"','<div class="stage-canvas graphics-canvas" data-graphics-source="form"'));paintTimers();
+ mountStage(frame,graphicsMarkup(shown).replace('<div class="stage-canvas graphics-canvas"','<div class="stage-canvas graphics-canvas" data-graphics-source="form"'));paintTimers(true);
 }
 let graphicsAssetError='';
 async function loadGraphicsAssets(){
@@ -3222,10 +3283,13 @@ function paintSavedGraphics(){
   if(root.dataset.drawn!==html&&!root.contains(document.activeElement?.closest?.('input'))){root.dataset.drawn=html;root.innerHTML=html;}
   const section=root.closest('[data-saved-section]');if(section)section.hidden=!isLocal||!items.length;
  }
- paintSavedGraphicStates();
+ paintSavedGraphicStates(true);
 }
-function paintSavedGraphicStates(){
- for(const root of document.querySelectorAll('[data-saved-graphics]'))paintSavedStates(root,settings().savedGraphics||[],live);
+function paintSavedGraphicStates(includeClosed=false){
+ for(const root of document.querySelectorAll('[data-saved-graphics]')){
+  const dlg=root.closest('dialog');if(!includeClosed&&dlg&&!dlg.open)continue;
+  paintSavedStates(root,settings().savedGraphics||[],live);
+ }
 }
 // A saved graphic with what its tile shows now, which may not have been saved yet.
 function savedWithWords(id,root){

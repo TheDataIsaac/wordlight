@@ -52,7 +52,7 @@ export function paintGettingStarted(){
   '<button class="button" data-gs="toggle">'+(expanded?'Fewer steps':'All steps')+'</button><button class="button" data-gs="hide" title="Settings can show it again">Hide</button></div>';
  box.innerHTML=head+(expanded?'<ol class="gs-steps">'+steps.map(s=>'<li class="'+(s.skipped?'skipped':s.done?'done':s.warn?'warn':'')+'"><span class="gs-mark" aria-hidden="true">'+(s.skipped?'–':s.done?'✓':s.warn?'!':'○')+'</span><span class="gs-text"><strong>'+e(s.title)+'</strong> '+(s.skipped?'Not using this.':e(s.detail))+'</span>'+stepButtons(s)+'</li>').join('')+'</ol>':'');
 }
-const refresh=async()=>{if(hidden()){clearInterval(timer);timer=null;paintGettingStarted();return;}await check().catch(()=>{});paintGettingStarted();};
+const refresh=async()=>{if(hidden()){clearInterval(timer);timer=null;paintGettingStarted();return;}await check().catch(()=>{});if(hidden()){clearInterval(timer);timer=null;}paintGettingStarted();};
 // open(action): the studio does the step (opens the Bible tab, Present, the OBS guide…).
 export function setupGettingStarted(open){
  openStep=open;
