@@ -3,7 +3,7 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,clearItemDraft,showMarks,mergeShow} from './library.mjs';
+import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsMarkup,graphicsTimerShown,GRAPHICS_POSITIONS,CARD_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
@@ -194,7 +194,10 @@ async function publish(next,base){
   // A send that takes longer than usual (a busy computer) shows "sending…" by LIVE, so the operator waits for it
   // instead of pressing again.
   let answer;const slow=setTimeout(()=>document.body.classList.add('live-sending'),400);
-  try{answer=await apiWrite(liveOp?{liveOp,base}:{live:next,...(base!==undefined?{base}:{})});localReachable=true;}catch{localReachable=false;if(!$('#offlineBanner'))toast('The local app is disconnected. The screen has kept its last slide. Start Wordlight again from the Desktop if this stays.',{sticky:true});return false;}
+  try{answer=await apiWrite(liveOp?{liveOp,base}:{live:next,...(base!==undefined?{base}:{})});localReachable=true;}catch(err){
+   // Wordlight answered and said no: say why, not that it is disconnected.
+   if(err.status){toast('Not sent: '+(err.detail?.error||'Wordlight could not take this slide.')+' The screen is unchanged.',{sticky:true});return false;}
+   localReachable=false;if(!$('#offlineBanner'))toast('The local app is disconnected. The screen has kept its last slide. Start Wordlight again from the Desktop if this stays.',{sticky:true});return false;}
   finally{clearTimeout(slow);document.body.classList.remove('live-sending');}
   if(answer.superseded){toast('The screen just changed. Check it and press again.');reconcileWithCompanion();return false;}
   if(answer.updated)next.updated=answer.updated;
@@ -588,7 +591,11 @@ async function selectStandby(preset,{hideNow=false,quiet=false}={}){
  const ok=await publishChange(next);
  if(ok){
   if($('#settingsDialog')?.open){lastSettingsStandbyKey=currentStandbyStateKey();paintStandbySection();}
-  if(!quiet)toast(standby.label?(immediate?'Showing '+standby.label+' standby screen.':'Standby screen set to '+standby.label+'.'):'Standby screen set to black.');
+  // Choosing a standby screen never takes a slide down by itself, so the message says so and offers it.
+  if(!quiet){
+   if(standby.label&&!immediate)toast(standby.label+' is ready. The slide is still on screen.',{action:{label:'Show it now',run:()=>selectStandby(preset,{hideNow:true})}});
+   else toast(standby.label?'Showing '+standby.label+' standby screen.':'Standby screen set to black.');
+  }
  }else paintStandbyControl();
  return ok;
 }
@@ -1502,11 +1509,13 @@ function renderSlides(){
 function addTextSlide(layout,fields={}){
  clearSongScratch();
  const s=cleanTextSlide({id:crypto.randomUUID(),layout,markdown:fields.markdown!==undefined?fields.markdown:!fields.image,align:layout==='title'||layout==='quote'||layout==='statement'||layout==='announce'?'center':'left',...fields});
- // Text slides belong to a Presentation item: from a Song or Scripture item a new one is made, checked complete
- // before it is added. The screen is unchanged.
+ // Text slides belong to a Presentation item: from a Song or Scripture item a blank one already in the show is used, or
+ // a new one is made, checked complete before it is added. The screen is unchanged.
  const show=activeShow(library),kind=itemSummary(draft,deckFor(draft)).kind,scene=activeScene(show);
  if(kind==='Song'||kind==='Scripture'){
-  try{draft=addContent(show,'Presentation',d=>{d.textSlides=[s];},{reuseEmpty:false});}catch(err){return toast(err.message);}
+  const blank=blankPresentation(show);
+  if(blank){switchScene(show,blank.id);draft=show.draft;draft.textSlides=[s];}
+  else try{draft=addContent(show,'Presentation',d=>{d.textSlides=[s];},{reuseEmpty:false});}catch(err){return toast(err.message);}
   summaryCache=new WeakMap();
  }else{
   draft.textSlides||=[];if(draft.textSlides.length>=200)return toast('This deck has reached 200 text slides.');

@@ -900,3 +900,25 @@ test('The stage display shows a highlighted word in the verse on screen and the 
  assert.deepEqual(pageErrors,[],'no script error in the page');
  await open();
 });
+
+test('Trying text slides from a song leaves one blank Presentation, a refused send says why, and a standby screen can be shown at once',{skip},async()=>{
+ await open();
+ const blanks="[...document.querySelectorAll('#rundown .item-row .item-name')].filter(n=>n.textContent==='Presentation').length",had=await run(blanks);
+ await searchFor('first unique');await key('Enter',{modifiers:SHIFT});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('First unique'))",'a song on screen');
+ const addFromSong=async()=>{await run("[...document.querySelectorAll('#rundown .item-row')].find(r=>/Song/.test(r.textContent)).querySelector('.item-name').click()");await run("document.querySelector('[data-tab=slides]').click()");await run("document.querySelector('[data-action=slide-preset]').click()");await wait(150);};
+ for(let i=0;i<3;i++)await addFromSong();
+ assert.ok(await run(blanks)<=had+1,'three tries, at most one new item');
+ await run("window.realFetch=window.fetch;window.fetch=async(u,o)=>u==='/api/state'&&o?.body?.includes('\"live\"')?new Response(JSON.stringify({error:'That slide is not valid.'}),{status:400}):window.realFetch(u,o)");
+ await run("document.querySelector('[data-action=send]').click()");
+ await until("document.querySelector('#toast').textContent.includes('That slide is not valid.')",'the real reason');
+ assert.ok(!(await run("document.querySelector('#toast').textContent")).includes('disconnected'));await run(restoreFetch);
+ await run("fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({standbyPresets:[{id:'offering',name:'Offering',obsScene:'Section Offering'}]})})");
+ await until("[...document.querySelectorAll('#standbySelect option')].some(o=>o.value==='offering')",'the standby screen in the list');
+ await run("const s=document.querySelector('#standbySelect');s.value='offering';s.dispatchEvent(new Event('change',{bubbles:true}))");
+ await until("document.querySelector('#toast .toast-action')?.textContent==='Show it now'",'the offer to show it');
+ assert.equal((await liveState()).blank,false,'choosing it leaves the slide up');
+ await run("document.querySelector('#toast .toast-action').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===true&&s.live.standby.label==='Offering')",'the standby screen');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});

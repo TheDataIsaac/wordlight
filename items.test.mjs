@@ -1,7 +1,7 @@
 // Service items (the show's scenes shown as a rundown): new items, kinds, apply-to-all and splitting older mixed items.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {addContent,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
+import {addContent,blankPresentation,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
 import {cleanDraft,makeDeck,DEFAULT,snapshot} from './dist/core.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 
@@ -191,4 +191,11 @@ test('clearItemDraft empties content while keeping item name, id, design and non
  assert.deepEqual([show.draft.theme,show.draft.fontSize,show.draft.accent],['midnight',96,'#336699']);
  assert.deepEqual(show.draft.notes.map(n=>[n.word,n.color,n.meaning]),[['Word','#ff0000','']]);
  assert.equal(itemKind(prev),'Mixed');
+});
+test('A text slide made from a song goes into the blank Presentation already there, not another one',()=>{
+ const show=createShow('Concert');assert.equal(blankPresentation(show),null);
+ addContent(show,'Presentation',d=>{d.textSlides=[{id:'a',layout:'content',body:'# '},{id:'b',layout:'title'}];});const blank=show.activeSceneId;
+ addItem(show,'Song');assert.equal(blankPresentation(show)?.id,blank);
+ switchScene(show,blank);show.draft.textSlides[1].heading='Welcome';assert.equal(blankPresentation(show),null,'one typed word makes it real work');
+ show.draft.textSlides[1].heading='';show.draft.textSlides[0].image='a'.repeat(64)+'.png';assert.equal(blankPresentation(show),null,'so does a picture');
 });
