@@ -94,6 +94,9 @@ function refreshScratchLook(){if(!songScratch)return;const prev=songScratch.draf
 const capture={entryId:'',saving:Promise.resolve()};
 // Rundown state: the last item action that can be undone, whether Item actions is open, and item summaries.
 let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
+// The live song and OBS bars, as last drawn. Up here because the first draw runs before the rest of this file has loaded.
+let lastLiveObsHtml='',lastLiveObsActive='',lastObsChipClickAt=0;
+let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0;
 // The app's name, and the companion's version and build (from /api/health); a review copy is labelled in every render.
 const APP_NAME='Wordlight · Church Media';let appInfo=null;
 // Slide strip scroll per item (keyed by show and item, since the first item's id repeats between shows): kept while
@@ -2879,7 +2882,6 @@ function revealActiveChip(bar,selector='.button.active'){
  if(q.left<r.left)bar.scrollLeft-=r.left-q.left;
  else if(q.right>r.right)bar.scrollLeft+=q.right-r.right;
 }
-let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0;
 // Section buttons for the song that is live (from the sent snapshot, not the preview).
 function paintLiveSongBar(){
  const bar=$('#liveSongBar');if(!bar)return;
@@ -3237,7 +3239,6 @@ for(const input of document.querySelectorAll('input[type=file]')){
 }
 
 // OBS scene & auto-sync bar under the live copy while OBS scene sync is enabled.
-let lastLiveObsHtml='',lastLiveObsActive='',lastObsChipClickAt=0;
 document.addEventListener('pointerdown',ev=>{
  if(ev.target?.closest?.('#liveSongBar [data-action="song-live-jump"]'))lastSongChipClickAt=Date.now();
  if(ev.target?.closest?.('#liveObsBar [data-obs-scene]'))lastObsChipClickAt=Date.now();
