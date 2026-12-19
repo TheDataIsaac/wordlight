@@ -505,7 +505,7 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  try{
   const obsUrl='ws://127.0.0.1:'+obsSrv.address().port;
   await fetch(site+'api/obs/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,url:obsUrl,rules:{scripture:'',song:'',text:'',blank:''}})});
-  await until("document.querySelectorAll('#liveObsBar [data-obs-scene]').length===15",'15 OBS scene buttons rendered in live bar');
+  await until("document.querySelectorAll('#liveObsBar .obs-quick [data-obs-scene]').length===1",'camera shown beside the live copy');
   const longSlides=Array.from({length:11},(_,i)=>({id:'ls-'+i,type:'text',title:"I'm Singing · Verse "+(i+1),text:'Verse '+(i+1)+' words',reference:"I'm Singing · Verse "+(i+1),page:1,song:{entryId:'long-1',title:"I'm Singing",section:'Verse',kind:'verse',number:i+1,position:i}}));
   const savedLive=(await (await fetch(site+'api/state')).json()).live;
   await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...savedLive,updated:Date.now()+15,blank:false,blankBlack:false,index:0,slides:longSlides}})});
@@ -517,28 +517,38 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
    assert.ok(m.w>=180,`Live Monitor width ${m.w}px >= 180px at ${w}x${h} with 15 OBS scenes connected`);
    assert.ok(m.scrollH<=m.clientH+2,`No vertical overflow at ${w}x${h} (${m.scrollH} vs ${m.clientH})`);
   }
-  // Scroll OBS scenes strip, double-click a scene chip with real mouse events: chip stays still and OBS ends on that exact scene (Claude U15/C8).
+  // Every scene is in one panel that never scrolls sideways and leaves the live copy and Hide screen free.
   await cdp('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
-  await wait(80);
-  const chipPt=await run(`(()=>{
-   const strip=document.querySelector('#liveObsBar .live-obs-scenes');
-   const btn=[...strip.querySelectorAll('[data-obs-scene]')].find(b=>b.dataset.obsScene==='Section · 6');
-   strip.scrollLeft=Math.max(0,btn.offsetLeft-strip.offsetLeft-60);
-   const r=btn.getBoundingClientRect();
-   return {x:r.x+r.width/2,y:r.y+r.height/2,scrollLeft:strip.scrollLeft};
-  })()`);
+  await run("document.querySelector('[data-obs-all]').click()");
+  await until("document.querySelectorAll('#obsScenePanel [data-obs-scene]').length===15",'all 15 OBS scenes in the panel');
+  const panel=await run(`(()=>{const p=document.querySelector('#obsScenePanel'),r=p.getBoundingClientRect(),free=s=>r.right<=document.querySelector(s).getBoundingClientRect().left;return {sideways:p.scrollWidth-p.clientWidth,inside:r.left>=0&&r.bottom<=innerHeight,live:free('#liveStage'),hide:free('#screenToggle'),headings:[...p.querySelectorAll('h3')].map(h=>h.textContent)};})()`);
+  assert.deepEqual(panel,{sideways:0,inside:true,live:true,hide:true,headings:['Scenes','Section']});
+  // Double-click a scene with real mouse events: nothing moves under the cursor, the panel stays, and OBS ends on that exact scene.
+  const pointOf=name=>run(`(()=>{const r=[...document.querySelectorAll('#obsScenePanel [data-obs-scene]')].find(b=>b.dataset.obsScene===${JSON.stringify(name)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  const chipPt=await pointOf('Section · 6');
   for(let click=1;click<=2;click++){
    for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:chipPt.x,y:chipPt.y,button:'left',clickCount:click});
    if(click===1)await wait(160);
   }
-  await until("document.querySelector('#liveObsBar [data-obs-scene].active')?.dataset.obsScene==='Section · 6'",'double-clicked OBS scene active');
-  assert.equal(obsCurrentScene,'Section · 6','double-clicking OBS scene chip switches OBS to the exact clicked scene');
-  assert.equal(await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft"),chipPt.scrollLeft,'clicked OBS chip does not jump under cursor');
-  // Toggling Auto: Paused / unchanged status push preserves manual scrollLeft on OBS strip (Claude C9).
-  await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft=200");
+  await until("document.querySelector('#obsScenePanel [data-obs-scene].active')?.dataset.obsScene==='Section · 6'",'double-clicked OBS scene active');
+  assert.equal(obsCurrentScene,'Section · 6','double-clicking an OBS scene switches OBS to the exact clicked scene');
+  assert.deepEqual(await pointOf('Section · 6'),chipPt,'the clicked scene does not move under the cursor');
+  assert.equal(await run("document.querySelector('.obs-now strong').textContent"),'Section · 6','the scene OBS is on is named beside the live copy');
+  const quickRow="[...document.querySelectorAll('#liveObsBar .obs-quick [data-obs-scene]')].map(b=>b.dataset.obsScene).join('|')";
+  assert.equal(await run(quickRow),'Camera 1|Section · 6','the camera and the scene just picked stay on show');
+  // Going back and forth between the two never moves either button.
+  await run("document.querySelector('#liveObsBar [data-obs-scene=\"Camera 1\"]').click()");
+  await until("document.querySelector('#liveObsBar .obs-quick .active')?.dataset.obsScene==='Camera 1'",'back on the camera in one press');
+  assert.equal(await run(quickRow),'Camera 1|Section · 6');
   await fetch(site+'api/obs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:true})});
   await until("document.querySelector('#liveObsBar .obs-auto-toggle')?.textContent==='Auto: Paused'",'OBS auto paused reflected');
-  assert.equal(await run("document.querySelector('#liveObsBar .live-obs-scenes').scrollLeft"),200,'status update preserves manual OBS strip scrollLeft');
+  assert.equal(await run("document.querySelector('#obsScenePanel').hidden"),false,'a status update leaves the panel open');
+  // Pressing the preview puts the panel away, and so does Escape.
+  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x:700,y:758,button:'left',clickCount:1});await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x:700,y:758,button:'left',clickCount:1});
+  await until("document.querySelector('#obsScenePanel').hidden",'pressing elsewhere closes the panel');
+  await run("document.querySelector('[data-obs-all]').click()");
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+  assert.equal(await run("document.querySelector('#obsScenePanel').hidden"),true,'Escape closes the panel');
   await fetch(site+'api/obs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:false})});
   // Apostrophe song title keeps #liveSongBar scrollLeft intact on Hide/Show (Claude C9), while stepping to Verse 10 scrolls it into view (Claude U10).
   await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});

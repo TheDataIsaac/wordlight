@@ -2,6 +2,7 @@
 // sync over WebSocket, backups of the shows, and the pre-service checks with a problem report. app.js puts empty
 // containers in the Settings dialog and calls mountSettingsExtras() each time it draws the dialog; this file fills them.
 // Everything here talks only to the loopback companion.
+import {scenePanelMarkup} from './obs-scenes.mjs';
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 const MAX_QUICK_TEXTS=12,MAX_STANDBY_PRESETS=24;
@@ -228,12 +229,8 @@ function paintObsLive(){
  const options=$('obsSceneOptions');
  if(options)options.innerHTML=(s?.scenes||[]).map(n=>'<option value="'+e(n)+'"></option>').join('');
  const buttons=$('obsSceneButtons');
- if(buttons)buttons.innerHTML=s?.connected&&s.scenes?.length?'<span class="small-note">Switch scene now</span>'+sceneButtons(s):'';
+ if(buttons)buttons.innerHTML=s?.connected&&s.scenes?.length?'<span class="small-note">Switch scene now</span>'+scenePanelMarkup(s):'';
  hooks?.onObsStatus?.(s);
-}
-// Buttons for each OBS scene, the current one marked. Used here and in the studio's live OBS bar.
-export function sceneButtons(s=obsStatus){
- return (s?.scenes||[]).map(n=>'<button class="button'+(n===s.currentScene?' active':'')+'" type="button" data-obs-scene="'+e(n)+'"'+(n===s.currentScene?' aria-pressed="true"':'')+'>'+e(n)+'</button>').join('');
 }
 export async function switchObsScene(name){
  try{const r=await call('/api/obs/scene',{scene:name});if(obsStatus)updateObsStatus({...obsStatus,currentScene:r.currentScene});return true;}

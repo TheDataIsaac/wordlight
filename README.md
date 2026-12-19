@@ -285,6 +285,8 @@ Click **Select slides** above the thumbnails, or Ctrl/Shift/Cmd-click a thumbnai
 ## Live view in the studio
 Beside the editable **Preview** (below it on narrower windows) the studio shows **Live**: a copy of the last slide Wordlight sent, with its show and scene, styling, highlights, credit, timer and hidden state. Editing, switching scenes and switching shows never change it; only Send to screen, double-click, the live arrows and Hide/Show screen do. It mirrors what Wordlight sends to its outputs. It cannot confirm what a TV or OBS actually displays. Choose **Full screen** or **Lower third** above it to see either output.
 
+With OBS scene sync on (Settings), the live copy also has your OBS scenes: the scene OBS is on, every camera, and the last two scenes you picked. **All scenes** opens the full list beside the live copy, with no sideways scrolling; press it again, press Escape or click elsewhere to put it away. The headings are your own: a scene in OBS named like `──── CAMERAS ────` (two or more dashes) becomes the heading for the scenes below it. Without such dividers, scenes that start with the same words, such as `Section · Hymn` and `Section · The Word`, are grouped.
+
 ## Lower third over video
 The lower third shows the live slide in a band on a transparent 1920 × 1080 page, for placing over a camera or video in OBS. It follows the same live state as the full-screen output, so one Send (or live arrow) updates both. Hide screen makes the lower third fully transparent. The timer appears in its corner when shown.
 

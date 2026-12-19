@@ -23,7 +23,8 @@ import {setupListening,openListening,paintBar as paintListenBar} from './listen-
 import {loadNotices,paintNotices} from './notices-bar.mjs';
 import {setupGettingStarted,paintGettingStarted,reopenGettingStarted} from './getting-started.mjs';
 import {showUpdates,refreshUpdates} from './update-setup.mjs';
-import {mountSettingsExtras,updateObsStatus,getObsStatus,sceneButtons,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
+import {createRecentScenes,quickScenes,sceneButton,scenePanelMarkup} from './obs-scenes.mjs';
+import {mountSettingsExtras,updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
@@ -95,7 +96,7 @@ const capture={entryId:'',saving:Promise.resolve()};
 // Rundown state: the last item action that can be undone, whether Item actions is open, and item summaries.
 let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
 // The live song and OBS bars, as last drawn. Up here because the first draw runs before the rest of this file has loaded.
-let lastLiveObsHtml='',lastLiveObsActive='',lastObsChipClickAt=0;
+let lastLiveObsHtml='',lastScenePanelHtml='';
 let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0;
 // The app's name, and the companion's version and build (from /api/health); a review copy is labelled in every render.
 const APP_NAME='Wordlight · Church Media';let appInfo=null;
@@ -109,6 +110,11 @@ let liveView='full';try{const saved=localStorage.getItem('wordlight-live-view');
 let tab='passage',isLocal=false,localReachable=false,saveTimer,toastTimer,dictionary=[],lookupId=0,wordLookupId=0;
 // view=output is the full-screen output, view=lower the transparent lower third. Both follow the same live state.
 const outputView=new URLSearchParams(location.search).get('view'),isLower=outputView==='lower',isGraphics=outputView==='graphics',isOutput=outputView==='output'||isLower||isGraphics,isProjector=outputView==='output'&&new URLSearchParams(location.search).has('projector'),isObsOutput=isOutput&&(new URLSearchParams(location.search).has('obs')||isLower||isGraphics),isWindow=outputView==='output'&&!isProjector&&!isObsOutput&&new URLSearchParams(location.search).has('window'),isTransparent=outputView==='output'&&new URLSearchParams(location.search).has('transparent');
+// The panel of every OBS scene (see paintLiveObsBar). Made here because the studio can draw before this file has finished.
+const recentScenes=createRecentScenes(),obsScenePanel=document.createElement('section');
+obsScenePanel.id='obsScenePanel';obsScenePanel.className='obs-scene-panel';obsScenePanel.hidden=true;
+obsScenePanel.setAttribute('aria-label','All OBS scenes');
+if(!isOutput)document.body.append(obsScenePanel);
 let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onmessage=ev=>receive(ev.data);}catch{}
 // A message shows long enough to read (longer for longer text). {sticky:true} keeps it until closed, for problems the
 // operator must act on; {action:{label,run}} adds a button.
@@ -264,7 +270,7 @@ function ensureStudioShell(){
  '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
  '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+'<span id="localTools" class="local-tools"></span></div></div>'+
  '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower 3rd setup</button></div><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></section></div>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower 3rd setup</button></div><div class="live-row"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section></div>'+
  '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
  '<div class="deck-heading"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div>'+
@@ -3238,11 +3244,38 @@ for(const input of document.querySelectorAll('input[type=file]')){
  input.addEventListener('change',home,{capture:true});input.addEventListener('cancel',home,{capture:true});
 }
 
-// OBS scene & auto-sync bar under the live copy while OBS scene sync is enabled.
+// OBS scenes under the live copy while OBS scene sync is enabled: the scene OBS is on, the cameras and the last scenes
+// picked, with every scene one press away in a panel that opens beside the live copy (see obs-scenes.mjs).
 document.addEventListener('pointerdown',ev=>{
  if(ev.target?.closest?.('#liveSongBar [data-action="song-live-jump"]'))lastSongChipClickAt=Date.now();
- if(ev.target?.closest?.('#liveObsBar [data-obs-scene]'))lastObsChipClickAt=Date.now();
 },true);
+// On a wide window the panel covers the sidebar and preview and leaves the live copy, its scenes and Hide screen free.
+function placeScenePanel(){
+ if(obsScenePanel.hidden)return;
+ const main=$('.main')?.getBoundingClientRect(),column=$('.live-column')?.getBoundingClientRect();if(!main||!column)return;
+ const beside=column.left-main.left>200,top=Math.max(8,main.top+4);
+ obsScenePanel.style.top=top+'px';
+ obsScenePanel.style.maxHeight='calc(100vh - '+(top+8)+'px)';
+ obsScenePanel.style.right=(beside?innerWidth-column.left+6:8)+'px';
+}
+function showScenePanel(open){
+ if(obsScenePanel.hidden===!open)return;
+ obsScenePanel.hidden=!open;paintLiveObsBar();placeScenePanel();
+}
+addEventListener('resize',placeScenePanel);
+document.addEventListener('click',ev=>{
+ if(ev.target.closest?.('[data-obs-all]')){showScenePanel(obsScenePanel.hidden);return;}
+ const scene=ev.target.closest?.('#obsScenePanel [data-obs-scene]')?.dataset.obsScene;
+ if(scene&&!quickScenes(getObsStatus()?.scenes||[]).includes(scene)){recentScenes.add(scene);paintLiveObsBar();}
+});
+// The panel stays open while scenes are picked, so a second click can never land on a button underneath it. Pressing
+// anything outside it and the live column puts it away.
+document.addEventListener('pointerdown',ev=>{
+ if(!obsScenePanel.hidden&&!ev.target.closest?.('#obsScenePanel,.live-column,.preview-toolbar'))showScenePanel(false);
+});
+document.addEventListener('keydown',ev=>{
+ if(ev.key==='Escape'&&!obsScenePanel.hidden&&!document.querySelector('dialog[open]')){ev.preventDefault();showScenePanel(false);$('[data-obs-all]')?.focus();}
+});
 function paintLiveObsBar(){
  const bar=$('#liveObsBar');if(!bar)return;
  const s=getObsStatus(),enabled=!!(isLocal&&s?.enabled),connected=!!(enabled&&s.connected&&s.scenes?.length);
@@ -3250,20 +3283,16 @@ function paintLiveObsBar(){
  const authErr=!!(!s?.connected&&!s?.connecting&&/password/i.test(s?.lastError||''));
  const waitLabel=s?.connected?'Loading scenes…':s?.connecting?'Connecting…':authErr?'OBS password error':'Waiting for OBS';
  const waitTitle=s?.lastError?' title="'+e(s.lastError)+'"':'';
- const html=connected?'<span class="small-note">OBS sync</span>'+autoBtn+'<div class="live-obs-scenes">'+sceneButtons(s)+'</div>'
-  :enabled?'<span class="small-note">OBS sync</span>'+autoBtn+'<span class="obs-waiting-tag'+(authErr?' error':'')+'"'+waitTitle+'>'+waitLabel+'</span><button class="link-button obs-open-settings" type="button" data-action="settings-obs">Settings</button>':'';
+ if(!connected)obsScenePanel.hidden=true;
+ const open=!obsScenePanel.hidden;
+ const quick=connected?[...quickScenes(s.scenes),...recentScenes.list(s.scenes)]:[];
+ const html=connected?'<div class="obs-bar-head"><span class="obs-now" title="'+e(s.currentScene)+'">OBS: <strong>'+e(s.currentScene||'no scene')+'</strong></span>'+autoBtn+'<button class="button obs-all" type="button" data-obs-all aria-expanded="'+open+'" aria-controls="obsScenePanel">'+(open?'Close scenes':'All scenes')+'</button></div>'+
+   '<div class="obs-quick">'+quick.map(name=>sceneButton({name},s.currentScene)).join('')+'</div>'
+  :enabled?'<div class="obs-bar-head"><span class="small-note">OBS sync</span>'+autoBtn+'<span class="obs-waiting-tag'+(authErr?' error':'')+'"'+waitTitle+'>'+waitLabel+'</span><button class="link-button obs-open-settings" type="button" data-action="settings-obs">Settings</button></div>':'';
  bar.hidden=!enabled;
- const activeScene=connected?String(s.currentScene||''):'';
- if(html!==lastLiveObsHtml){
-  const prevScroll=bar.querySelector('.live-obs-scenes')?.scrollLeft??0;
-  lastLiveObsHtml=html;bar.innerHTML=html;
-  const strip=bar.querySelector('.live-obs-scenes');
-  if(strip)strip.scrollLeft=prevScroll;
- }
- if(activeScene!==lastLiveObsActive){
-  lastLiveObsActive=activeScene;
-  if(connected&&Date.now()-lastObsChipClickAt>500)revealActiveChip(bar.querySelector('.live-obs-scenes'),'[data-obs-scene].active');
- }
+ if(html!==lastLiveObsHtml){lastLiveObsHtml=html;bar.innerHTML=html;}
+ const panelHtml=open?scenePanelMarkup(s):'';
+ if(panelHtml!==lastScenePanelHtml){lastScenePanelHtml=panelHtml;obsScenePanel.innerHTML=panelHtml;}
 }
 // A quick text (Settings, the phone's presets, Quick jump) goes straight to the screen as one centred text slide in
 // this item's look. It is not added to the show. Timer, lower third and graphics stay as they are on screen.
