@@ -7,7 +7,7 @@
 // "strengthens" finds "strengtheneth" and "ife" finds "ìfẹ́". A verse scores by how many of the typed words it has, and
 // a verse that holds the typed words in order as one phrase comes first. Every installed version is searched and the
 // best match for each verse is kept, so a quote in NKJV wording still finds the verse through WEB or KJV.
-import {readFile,writeFile,rename,rm} from 'node:fs/promises';
+import {readFile,writeFile,rename,rm,open} from 'node:fs/promises';
 import path from 'node:path';
 import {BIBLE_BOOKS} from './dist/reference.mjs';
 import {foldWords} from './dist/songs.mjs';
@@ -68,25 +68,41 @@ async function buildIndex(folder,bibleId){
  // The texts, packed end to end as UTF-8: verse p is bytes textStarts[p] to textStarts[p+1].
  const encoded=texts.map(t=>Buffer.from(t,'utf8')),textStarts=new Int32Array(texts.length+1);
  encoded.forEach((b,p)=>{textStarts[p+1]=textStarts[p]+b.length;});
- return packedIndex({numbers:numbers.done(),keys:[...keyIds.keys()],starts,positions,textStarts,textBytes:Buffer.concat(encoded)});
+ const keys=[...keyIds.keys()];
+ return {index:packedIndex({numbers:numbers.done(),keys,starts,positions,textStarts,textBytes:Buffer.concat(encoded)}),keys};
 }
 function packedIndex(parts){
- const {textStarts,textBytes}=parts,verses=parts.numbers.length;
- return {...parts,keyIds:new Map(parts.keys.map((key,k)=>[key,k])),verses,scores:new Float32Array(verses),
+ const {numbers,starts,positions,textStarts,textBytes,keys}=parts,verses=numbers.length;
+ return {numbers,starts,positions,textStarts,textBytes,keyIds:new Map(keys.map((key,k)=>[key,k])),verses,
   text:position=>textBytes.toString('utf8',textStarts[position],textStarts[position+1])};
 }
 
 // The saved index: "WLSI3", the length of a JSON header, the header ({installedAt, keys, sizes}), then the number
 // arrays and the text bytes, each starting on a 4-byte boundary so they can be read in place.
 const SECTIONS=['numbers','starts','positions','textStarts'];
-async function saveIndex(file,index,installedAt){
+async function saveIndex(file,index,keys,installedAt){
  const sizes=Object.fromEntries(SECTIONS.map(name=>[name,index[name].length]));
- let header=Buffer.from(JSON.stringify({installedAt,keys:index.keys,sizes,textBytes:index.textBytes.length}));
+ let header=Buffer.from(JSON.stringify({installedAt,keys,sizes,textBytes:index.textBytes.length}));
  header=Buffer.concat([header,Buffer.alloc((4-(header.length+9)%4)%4,32)]);
  const lead=Buffer.alloc(9);lead.write(CACHE_MAGIC,0,'latin1');lead.writeUInt32LE(header.length,5);
  const parts=[lead,header,...SECTIONS.map(name=>Buffer.from(index[name].buffer,index[name].byteOffset,index[name].byteLength)),index.textBytes];
  const temp=file+'.'+process.pid+'.tmp';
  await writeFile(temp,Buffer.concat(parts));await rename(temp,file).catch(async err=>{await rm(temp,{force:true});throw err;});
+}
+async function hasValidCache(file,installedAt){
+ let fh;
+ try{
+  fh=await open(file,'r');
+  const lead=Buffer.alloc(9);
+  if((await fh.read(lead,0,9,0)).bytesRead!==9)return false;
+  if(lead.toString('latin1',0,5)!==CACHE_MAGIC)return false;
+  const headerLength=lead.readUInt32LE(5);
+  if(!headerLength||headerLength>4_000_000)return false;
+  const headerBuf=Buffer.alloc(headerLength);
+  if((await fh.read(headerBuf,0,headerLength,9)).bytesRead!==headerLength)return false;
+  return JSON.parse(headerBuf.toString('utf8')).installedAt===installedAt;
+ }catch{return false;}
+ finally{await fh?.close().catch(()=>{});}
 }
 async function loadIndex(file,installedAt){
  const data=await readFile(file);
@@ -108,9 +124,16 @@ async function loadIndex(file,installedAt){
 async function openIndex(folder,installedAt,bibleId){
  const file=path.join(folder,CACHE_FILE);
  try{const saved=await loadIndex(file,installedAt);if(saved)return saved;}catch{}
- const index=await buildIndex(folder,bibleId);
- saveIndex(file,index,installedAt).catch(()=>{});
+ const {index,keys}=await buildIndex(folder,bibleId);
+ saveIndex(file,index,keys,installedAt).catch(()=>{});
  return index;
+}
+
+// One shared score scratch buffer across Bibles (searchIndex runs synchronously per Bible).
+let scoreScratch=new Float32Array(0);
+function scoreBuffer(verses){
+ if(scoreScratch.length<verses)scoreScratch=new Float32Array(verses);
+ return scoreScratch;
 }
 
 // Scores every verse of one index against the typed words. Returns [{position, score, exact}] best first.
@@ -126,8 +149,8 @@ function searchIndex(index,words){
   const entry=[index.starts[k],index.starts[k+1],weight];
   if(weight<1)smallPostings.push(entry);else contentPostings.push(entry);
  }
- // Reuse one flat score array per index and reset touched entries in place, avoiding per-query allocations.
- const scores=index.scores,touched=[];
+ // Reuse one flat score array and reset touched entries in place, avoiding per-query allocations.
+ const scores=scoreBuffer(index.verses),touched=[];
  contentPostings.sort((a,b)=>(a[1]-a[0])-(b[1]-b[0]));
  for(let p=0;p<contentPostings.length;p++){
   const [start,end,weight]=contentPostings[p];
@@ -167,11 +190,19 @@ function searchIndex(index,words){
  });
 }
 
+const IDLE_EVICT_MS=5*60*1000;
 // listInstalled() gives [{id, abbreviation, installed, installedAt}] as the Bible library lists them.
 export function createBibleSearch({root,listInstalled}){
  const indexes=new Map();
+ let evictTimer=null;
+ function touchIdle(){
+  clearTimeout(evictTimer);
+  evictTimer=setTimeout(()=>{evictTimer=null;indexes.clear();scoreScratch=new Float32Array(0);},IDLE_EVICT_MS);
+  evictTimer.unref?.();
+ }
  // An index is rebuilt when its version is installed again (installedAt changes) and dropped when it is removed.
  async function indexFor(bible){
+  touchIdle();
   const held=indexes.get(bible.id);
   if(held&&held.installedAt===bible.installedAt)return held.build;
   const build=openIndex(path.join(root,bible.id),bible.installedAt,bible.id);
@@ -206,7 +237,14 @@ export function createBibleSearch({root,listInstalled}){
   });
   return {results,searched:bibles.map(b=>b.abbreviation)};
  }
- // Builds/loads the indexes ahead of time in parallel, so the first search in a service is instant.
- async function warm(){await Promise.all((await installed()).map(bible=>indexFor(bible).catch(()=>{})));}
+ // Ensures each installed Bible has a current search-index.bin on disk without pinning ~35 MB in RAM at idle.
+ // Reading saved indexes back into memory on the first real search takes ~25 ms.
+ async function warm(){
+  for(const bible of await installed()){
+   const folder=path.join(root,bible.id),file=path.join(folder,CACHE_FILE);
+   if(await hasValidCache(file,bible.installedAt))continue;
+   try{const {index,keys}=await buildIndex(folder,bible.id);await saveIndex(file,index,keys,bible.installedAt);}catch{}
+  }
+ }
  return {search,warm};
 }
