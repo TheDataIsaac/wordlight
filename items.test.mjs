@@ -1,7 +1,7 @@
 // Service items (the show's scenes shown as a rundown): new items, kinds, apply-to-all and splitting older mixed items.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {addContent,blankPresentation,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
+import {addContent,blankPresentation,itemForSlides,placePassageLast,applyBiblePassage,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
 import {cleanDraft,makeDeck,DEFAULT,snapshot} from './dist/core.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 
@@ -198,4 +198,27 @@ test('A text slide made from a song goes into the blank Presentation already the
  addItem(show,'Song');assert.equal(blankPresentation(show)?.id,blank);
  switchScene(show,blank);show.draft.textSlides[1].heading='Welcome';assert.equal(blankPresentation(show),null,'one typed word makes it real work');
  show.draft.textSlides[1].heading='';show.draft.textSlides[0].image='a'.repeat(64)+'.png';assert.equal(blankPresentation(show),null,'so does a picture');
+});
+test('Passages and text slides stay in the open item; from a song they go where slides last went',()=>{
+ const show=createShow('Sunday'),first=show.activeSceneId;assert.equal(itemForSlides(show,'Scripture').id,first,'an empty item is used');
+ show.draft.textSlides=[{id:'t1',heading:'Sermon title'},{id:'t2',heading:'Point one'}];
+ assert.equal(itemForSlides(show,'Scripture').id,first,'a passage joins the sermon slides');
+ const read=(ref,verse,text)=>{placePassageLast(show.draft);applyBiblePassage(show.draft,{reference:ref,text,verses:[{book_id:'JHN',book_name:'John',chapter:3,verse,text}]},'kjv');};
+ const ids=()=>makeDeck(show.draft).map(s=>s.id);
+ show.draft.excludedSlides=['text-t2'];read('John 3:16',16,'For God so loved');
+ assert.deepEqual(ids(),['text-t1','passage-JHN-3-16'],'after the slides, and a removed slide stays removed');
+ show.draft.textSlides.push({id:'t3',heading:'Point two'});assert.deepEqual(ids(),['text-t1','passage-JHN-3-16','text-t3']);
+ read('John 3:17',17,'For God sent not');assert.deepEqual(ids(),['text-t1','passage-JHN-3-17','text-t3'],'the next reading takes its place');
+ const words=addItem(show,'Reading');Object.assign(show.draft,cleanDraft({...show.draft,includePassage:true,passage:'Text',reference:'Ps 1:1'}));
+ addItem(show,'A');Object.assign(show.draft,cleanDraft({...show.draft,songs:[{entryId:'a',song:song('A','[Verse 1]\nx\n\n[Chorus]\ny')}]}));
+ assert.equal(itemForSlides(show,'Scripture',first).id,first,'the item last used');assert.equal(itemForSlides(show,'Scripture').id,words.id,'otherwise one of the same kind');
+ assert.equal(itemForSlides(show,'Presentation').id,first,'or any item that is not a song');
+ const songs=createShow('Songs');Object.assign(songs.draft,cleanDraft({...songs.draft,songs:[{entryId:'a',song:song('A','[Verse 1]\nx\n\n[Chorus]\ny')}]}));
+ assert.equal(itemForSlides(songs,'Presentation'),null,'a show of songs needs a new item');
+ songs.draft.songs.push({entryId:'b',song:song('B','[Verse 1]\nx\n\n[Chorus]\ny')});assert.equal(itemForSlides(songs,'Presentation'),null,'two songs in one item are still songs');
+ const singing=songs.activeSceneId,empty=addItem(songs,'');switchScene(songs,singing);assert.equal(itemForSlides(songs,'Presentation').id,empty.id,'an empty item before a new one');
+ // A passage taken off the item earlier doesn't put the next one in front, and flowing text previews its first page.
+ const later=createShow('Later').draft;Object.assign(later,{includePassage:false,passage:'Old',bibleVerses:[],textSlides:[{id:'t1',heading:'Point'}],passageLayout:'flow'});
+ placePassageLast(later);applyBiblePassage(later,{reference:'John 3:16',text:'For God so loved',verses:[{book_id:'JHN',book_name:'John',chapter:3,verse:16,text:'For God so loved'}]},'kjv');
+ assert.deepEqual(makeDeck(later).map(s=>s.id),['text-t1','passage-0']);assert.equal(later.previewId,'passage-0');
 });

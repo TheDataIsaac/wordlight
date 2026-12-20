@@ -31,8 +31,6 @@ export function setupPalette(h){
   clearTimeout(clickTimer);clickTimer=setTimeout(()=>{clickTimer=0;clickIdx=-1;activate(idx,false);},260);
  });
  list.addEventListener('mousemove',ev=>{const row=ev.target.closest('[data-index]');if(row&&Number(row.dataset.index)!==active){active=Number(row.dataset.index);paintActive(false);}});
- // A click on the backdrop (outside the box) closes it, as Esc does.
- dialog.addEventListener('click',ev=>{if(ev.target===dialog)closePalette();});
  dialog.addEventListener('close',()=>{
   clearTimeout(songTimer);clearTimeout(clickTimer);clickIdx=-1;songRequest++;
   const back=returnFocus;returnFocus=null;

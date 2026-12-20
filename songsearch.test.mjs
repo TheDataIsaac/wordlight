@@ -137,6 +137,15 @@ test('Lines per slide: long pages are cut to size, blank lines stay slide breaks
  const six=songSlides(base,'e',{...shown,linesPerSlide:6});assert.deepEqual(six.slice(0,2).map(s=>s.text.split('\n').length),[4,3],'a blank line always starts a new slide');
  assert.equal(JSON.stringify(base),before,'the stored song never changes');
 });
+test('Lyrics with no section names are numbered by the blocks between blank lines, and the number survives the split',()=>{
+ const plain=song('wl-p','Plain',words(4)+'\n\n'+words(3,'more')+'\n\n(blank)\n\n'+words(4,'last'),'Verse 1'),parts=(s,size)=>songSlides(s,'e',{...shown,linesPerSlide:size}).map(x=>x.part);
+ assert.deepEqual(parts(plain,2),[1,1,2,2,2,3,3],'a blank cue stays with the part before it');
+ assert.deepEqual(parts(plain,0),[1,2,2,3]);
+ assert.deepEqual(parts(song('wl-p1','One block',words(6),'Verse 1'),2),[0,0,0],'one block has nothing to number');
+ assert.deepEqual(parts(song('wl-p2','Named','[Verse 1]\n'+words(4)+'\n\n'+words(4,'more')+'\n\n[Chorus]\nC1','Verse 1, Chorus'),2),[0,0,0,0,0],'a song with section names keeps them');
+ const hidden={...plain,arrangements:[{...plain.arrangements[0],hidden:{0:[0]}}]};
+ assert.deepEqual(parts(hidden,2),[1,1,1,2,2],'a hidden block leaves no gap in the numbers');
+});
 test('Lines per slide: a blank cue stays in place, an all-blank section stays, and a hidden page stays hidden',()=>{
  const blank=song('wl-b2','Blank','[Verse 1]\nA\nB\n\n(blank)\n\nC\nD\n\n[Tag]\n(blank)','Verse 1, Tag');
  assert.deepEqual(songSlides(blank,'e',{...shown,linesPerSlide:1}).map(s=>s.text),['A','B','','C','D','']);

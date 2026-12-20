@@ -99,7 +99,7 @@ test('A new song is saved to the song library as well as the show',{skip},async(
  await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
  await run("document.querySelector('[data-action=song-new]').click()");await until("document.querySelector('#songDialog').open",'the song editor');
  assert.equal(await run("document.querySelector('[data-action=song-editor-save]').textContent"),'Save song');
- assert.equal(await run("document.querySelector('[data-action=song-editor-library]')"),null,'one button is enough for a new song');
+ assert.equal(await run("document.querySelector('[data-action=song-editor-show-only]').hidden"),true,'one button is enough for a new song');
  await run("document.querySelector('#songTitle').value='Brand New Hymn';document.querySelector('#songLyrics').value='[Verse 1]\\nOne\\nTwo\\nThree\\n\\nFour\\nFive'");
  await run("document.querySelector('[data-action=song-editor-save]').click()");await until("!document.querySelector('#songDialog').open",'the song editor to close');
  await until("fetch('/api/songs?source=wordlight&limit=5&q=Brand%20New%20Hymn').then(r=>r.text()).then(t=>t.includes('Brand New Hymn'))",'the song in the library');
@@ -316,6 +316,92 @@ test('The arrangement chosen in song search is the one sent to the screen',{skip
  await run("const s=document.querySelector('#songArrangement');s.value='reverse';s.dispatchEvent(new Event('change',{bubbles:true}))");await wait(100);
  await until("document.querySelector('#preview').innerText.includes('SECOND ORDER')",'the preview to follow');
  await run("document.querySelector('[data-action=send]').click()");await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text.includes('SECOND ORDER'))",'the chosen order on screen');
+});
+test('Save on an edited song updates the library and the show; Only for this show leaves the library alone',{skip},async()=>{
+ const inLibrary=async id=>(await (await fetch(site+'api/songs/item?id='+encodeURIComponent(id))).json());
+ const edit=async(lyrics,action)=>{
+  await run("document.querySelector('[data-action=song-edit]').click()");await until("document.querySelector('#songDialog').open",'the song editor');
+  await run("document.querySelector('#songLyrics').value="+JSON.stringify(lyrics));
+  await run("document.querySelector('[data-action="+action+"]').click()");
+ };
+ await open();await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
+ await run("document.querySelector('[data-action=item-new]').click()");await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
+ await run("document.querySelector('[data-action=song-new]').click()");await until("document.querySelector('#songDialog').open",'the song editor');
+ await run("document.querySelector('#songTitle').value='Two Places';document.querySelector('#songLyrics').value='Old words'");
+ await run("document.querySelector('[data-action=song-editor-save]').click()");await until("!document.querySelector('#songDialog').open",'the editor to close');
+ const copy=()=>run("fetch('/api/state').then(r=>r.json()).then(s=>s.draft.songs?.find(x=>x.song.title==='Two Places')?.song)");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.draft.songs?.some(x=>x.song.title==='Two Places'&&/^wl-/.test(x.song.id)))",'the saved song');
+ const id=(await copy()).id,words=async()=>{const body=await inLibrary(id);return (body.song||body).sections[0].slides[0];};
+ await until("document.querySelector('[data-action=song-edit]')!==null",'the Edit button');
+ await edit('New words','song-editor-save');await until("!document.querySelector('#songDialog').open",'the editor to close');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.draft.songs[0].song.sections[0].slides[0]==='New words')",'the show to change');
+ assert.equal(await words(),'New words','Save reaches the library');
+ await edit('Today only','song-editor-show-only');await until("!document.querySelector('#songDialog').open",'the editor to close');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.draft.songs[0].song.sections[0].slides[0]==='Today only')",'the show to change');
+ assert.equal(await words(),'New words','the library keeps its words');
+ // Someone else saves the library copy: Save refuses rather than writing over it, and offers a new song.
+ const other=await inLibrary(id),theirs=other.song||other;
+ assert.ok((await fetch(site+'api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:editSong(theirs,{title:theirs.title,lyrics:'Their words',arrangement:'Verse 1'}),expectedModified:theirs.source.modified})})).ok);
+ await edit('My words','song-editor-save');await until("document.querySelector('[data-action=song-editor-library-new]')?.hidden===false",'the Save as new song choice');
+ assert.equal(await words(),'Their words','nothing is written over');
+ await run("document.querySelector('[data-action=song-editor-close]').click()");
+});
+test('A song with no section names shows where each part starts, in the deck, the live buttons and the number keys',{skip},async()=>{
+ const setLines=async n=>{assert.ok((await fetch(site+'api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({linesPerSlide:n})})).ok);await open();};
+ await setLines(2);
+ await run("document.querySelector('[data-action=item-new]').click()");await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
+ await run("document.querySelector('[data-action=song-new]').click()");await until("document.querySelector('#songDialog').open",'the song editor');
+ await run("document.querySelector('#songTitle').value='No Names';document.querySelector('#songLyrics').value='A one\\nA two\\nA three\\nA four\\n\\nB one\\nB two\\nB three\\nB four'");
+ await run("document.querySelector('[data-action=song-editor-save]').click()");await until("document.querySelectorAll('#deck .slide-card').length===4",'four slides');
+ assert.deepEqual(await run("[...document.querySelectorAll('#deck .slide-card')].map(c=>c.querySelector('.group-name')?.textContent||'')"),['Part 1','','Part 2','']);
+ await run("document.querySelector('[data-action=send]').click()");await until("document.querySelectorAll('#liveSongBar [data-action=song-live-jump]').length===2",'a live button for each part');
+ assert.deepEqual(await run("[...document.querySelectorAll('#liveSongBar [data-action=song-live-jump]')].map(b=>b.textContent)"),['1A one','2B one']);
+ await run('document.activeElement.blur()');await key('2',{code:'Digit2',text:'2'});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index].text==='B one\\nB two')",'the 2 key to reach part 2');
+ await setLines(0);
+ await until("document.querySelectorAll('#deck .slide-card').length===2",'one slide for each part');
+ assert.equal(await run("document.querySelectorAll('#deck .group-name').length"),0,'nothing to mark when each part is one slide');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+test('A click outside a box closes it, but not a drag that ends outside or a click inside, and typed lyrics are kept',{skip},async()=>{
+ const mouse=(type,x,y)=>cdp('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1});
+ const press=async(x,y,toX=x,toY=y)=>{await mouse('mousePressed',x,y);await mouse('mouseReleased',toX,toY);};
+ const isOpen=id=>run("!!document.querySelector('#"+id+"')?.open");
+ await open();
+ for(const id of ['helpDialog','showsDialog','timerDialog','stageDialog','lowerDialog','songDialog','settingsDialog','versionsDialog','pickerDialog','paletteDialog']){
+  await run("document.querySelector('#"+id+"').showModal()");await press(4,4);
+  assert.equal(await isOpen(id),false,id+' closes on a click outside');
+ }
+ await run("document.querySelector('[data-action=timer]').click()");await until("document.querySelector('#timerDialog').open",'the timer box');
+ const box=await run("(()=>{const r=document.querySelector('#timerDialog').getBoundingClientRect();return {x:r.left+6,y:r.top+6};})()");
+ await press(box.x,box.y);assert.equal(await isOpen('timerDialog'),true,'the edge of the box is inside it');
+ await press(box.x,box.y,4,4);assert.equal(await isOpen('timerDialog'),true,'a drag that ends outside closes nothing');
+ await press(4,4);assert.equal(await isOpen('timerDialog'),false);
+ await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
+ const newSong=async()=>{await run("document.querySelector('[data-action=song-new]').click()");await until("document.querySelector('#songDialog').open",'the song editor');};
+ await newSong();await press(4,4);assert.equal(await isOpen('songDialog'),false,'an untouched editor closes');
+ await newSong();await run("document.querySelector('#songLyrics').focus()");await cdp('Input.insertText',{text:'Typed words'});
+ await press(4,4);assert.equal(await isOpen('songDialog'),true,'typed lyrics stay');
+ assert.match(await run("document.querySelector('#songDialog .dialog-feedback').textContent"),/not saved yet/);
+ await run("document.querySelector('[data-action=song-editor-close]').click()");assert.equal(await isOpen('songDialog'),false);
+ await newSong();await press(4,4);assert.equal(await isOpen('songDialog'),false,'the next editor starts clean');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+test('A lookup while working on slides, and a slide added beside a passage, stay in the open item',{skip},async()=>{
+ await open();await run("document.querySelector('[data-action=item-new]').click()");
+ const rows=()=>run("document.querySelectorAll('#rundown .item-row').length"),count=await rows();
+ const addSlide=async()=>{await run("document.querySelector('[data-tab=slides]').click()");await run("document.querySelector('[data-action=slide-preset]').click()");};
+ const lookUp=async ref=>{await run("document.querySelector('[data-tab=passage]').click()");await until("document.querySelector('#referenceLookup')!==null",'the Bible tab');await run("{const s=document.querySelector('#lookupTranslation');s.value='kjv';s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#referenceLookup').value='"+ref+"';document.querySelector('[data-action=lookup]').click()}");await until("document.querySelector('#deck').innerText.includes('"+ref+"')",ref+' in the item');};
+ const refs=()=>run("[...document.querySelectorAll('#deck .slide-card')].map(c=>(c.innerText.match(/John 3:\\d+/)||['slide'])[0])");
+ await addSlide();await until("document.querySelectorAll('#deck .slide-card').length===1",'the slide');
+ await lookUp('John 3:16');assert.deepEqual(await refs(),['slide','John 3:16']);
+ await addSlide();await until("document.querySelectorAll('#deck .slide-card').length===3",'the second slide');
+ await lookUp('John 3:17');assert.deepEqual(await refs(),['slide','John 3:17','slide']);
+ assert.equal(await rows(),count,'no extra items');
+ // An earlier reading opened from the history is the slide in the preview, not the sermon slide before it.
+ await run("document.querySelector('[data-tab=passage]').click()");await until("document.querySelector('[data-action=bible-history-open]')!==null",'the reading history');
+ await run("document.querySelector('[data-action=bible-history-open]').click()");await until("document.querySelector('#preview').innerText.includes('Sample verse 16')",'the earlier reading in the preview');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
 });
 test('A new song can still be kept in the show when the library cannot be written',{skip},async()=>{
  await open();await run("document.querySelector('[data-tab=songs]').click()");await until("document.querySelector('[data-action=song-new]')!==null",'the New song button');
@@ -884,6 +970,7 @@ test('The phone: a stage message is sent, hidden and cleared, and a quick text c
 
 test('The stage display shows a highlighted word in the verse on screen and the next verse below it',{skip},async()=>{
  await open();
+ await run("document.querySelector('[data-action=item-new]').click()");
  await run('document.activeElement?.blur()');
  await openQuickJump();
  await cdp('Input.insertText',{text:'John 3:16'});

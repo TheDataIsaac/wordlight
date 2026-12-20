@@ -222,14 +222,18 @@ function reflow(pages,size){
 // Slide ids carry the split. A page removed or moved at one split never points at different words at another.
 export const songSlideId=(entryId,position,page,display=current)=>'song-'+entryId+'-'+position+'-'+page+(display.linesPerSlide?'-x'+display.linesPerSlide:'');
 // A page removed from the deck stays out however the song is split. `removed` says so by its typed position and page.
+// Lyrics added with no section names are one long verse, so each block between blank lines is also a numbered part.
+// The number stays with the block when Settings cuts it into smaller slides. A blank cue belongs to the part before it.
 export function songSlides(song,entryId,display=current,removed=()=>false){
  const arrangement=song.arrangements.find(a=>a.id===song.arrangementId)||song.arrangements[0],byId=new Map(song.sections.map(s=>[s.id,s]));
- const slides=[];
+ const slides=[],untagged=arrangement.order.length===1;
  arrangement.order.forEach((sectionId,position)=>{
   const section=byId.get(sectionId),hidden=new Set(arrangement.hidden?.[position]||[]);if(!section)return;
   const pages=section.slides.map((text,page)=>({text:shownText(text,display),page})).filter(p=>!hidden.has(p.page)&&!(display.linesPerSlide&&removed(position,p.page)));
   const shown=display.linesPerSlide?reflow(pages,display.linesPerSlide):pages;
-  shown.forEach(({text,page},i)=>slides.push({entryId,position,page:i,pages:shown.length,sourcePage:page,section:section.label,kind:section.kind,number:section.number,text}));
+  const blocks=untagged?pages.filter(p=>p.text.trim()).map(p=>p.page):[];
+  const partOf=page=>blocks.length>1?Math.max(1,blocks.filter(block=>block<=page).length):0;
+  shown.forEach(({text,page},i)=>slides.push({entryId,position,page:i,pages:shown.length,sourcePage:page,part:partOf(page),section:section.label,kind:section.kind,number:section.number,text}));
  });
  return slides;
 }

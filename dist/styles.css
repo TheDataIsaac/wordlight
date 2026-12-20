@@ -429,6 +429,11 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .slide-card:hover{border-color:var(--border-strong)}
 .slide-card.active{border:2px solid var(--preview);padding:3px}
 .slide-card.selecting{cursor:pointer}
+.slide-card.group-start:not(:first-child){margin-left:14px}
+.slide-card.group-start:not(:first-child)::before{content:'';position:absolute;left:-13px;top:2px;bottom:2px;width:3px;border-radius:2px;background:var(--preview)}
+.slide-card .group-name{position:absolute;top:8px;left:8px;z-index:1;max-width:calc(100% - 16px);padding:2px 6px;border-radius:4px;background:var(--preview);color:#06202e;font-size:9.5px;font-weight:700;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slide-card.group-start .mini-ref{visibility:hidden}
+.slide-card.selecting .group-name{left:30px;max-width:calc(100% - 38px)}
 .slide-card .card-check{position:absolute;top:8px;left:8px;z-index:2;width:17px;height:17px;border:2px solid #fff;border-radius:4px;background:rgba(0,0,0,.45)}
 .slide-card.selected{outline:2px solid var(--primary);outline-offset:1px}
 .slide-card.selected .card-check{background:var(--primary)}
@@ -509,6 +514,7 @@ summary>h3{display:inline}
 .import-sources li{margin-bottom:7px}
 .import-sources code{font-size:11.5px;overflow-wrap:anywhere}
 #songDialog .song-editor-actions{position:sticky;bottom:-24px;margin:0 -28px -24px;padding:12px 28px 16px;background:var(--surface);border-top:1px solid var(--border);z-index:2}
+#songDialog .dialog-feedback{bottom:52px;z-index:3}
 .dialog-feedback{position:sticky;bottom:0;padding:10px 14px;background:var(--primary);color:#fff;border-radius:8px;font-size:12px;box-shadow:var(--shadow)}
 
 .show-library-tools{display:flex;gap:8px;align-items:center;margin-top:12px}

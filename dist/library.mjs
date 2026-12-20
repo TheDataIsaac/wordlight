@@ -235,8 +235,9 @@ export function applyBiblePassage(draft,data,translation){
  draft.scriptureAttribution=scriptureCredit(translation,data);
  draft.scriptureSource=(translation==='nkjv'||ao)&&data.source?{...data.source}:null;draft.includePassage=true;draft.reference=data.reference;draft.passage=data.text.trim();draft.translation=versionLabel(translation,data);
  applySecondVersion(draft,data.second);
- draft.excludedSlides=[];draft.bibleVerses=cleanBibleVerses(data.verses);draft.verseRange=rangeFromResponse(data,translation);
- draft.previewId=draft.bibleVerses.length?'passage-'+draft.bibleVerses[0].bookId+'-'+draft.bibleVerses[0].chapter+'-'+draft.bibleVerses[0].verse:'passage-0';
+ // Removed verses belong to the old passage. Songs and text slides in the same item keep what was removed from them.
+ draft.excludedSlides=(draft.excludedSlides||[]).filter(id=>/^(song|text)-/.test(id));draft.bibleVerses=cleanBibleVerses(data.verses);draft.verseRange=rangeFromResponse(data,translation);
+ draft.previewId=draft.bibleVerses.length&&draft.passageLayout!=='flow'?'passage-'+draft.bibleVerses[0].bookId+'-'+draft.bibleVerses[0].chapter+'-'+draft.bibleVerses[0].verse:'passage-0';
 }
 
 export const NKJV_CREDIT='Scripture taken from the New King James Version®. Copyright © 1982 by Thomas Nelson. Used by permission. All rights reserved.';
@@ -436,6 +437,19 @@ export function addContent(show,name,fill,{reuseEmpty=true}={}){
   show.draft=draft;const scene=activeScene(show);if(autoItemName(scene.name))renameScene(show,scene.id,name);show.updated=Date.now();
  }else addItem(show,name,draft);
  return show.draft;
+}
+// The item a passage or text slide goes into: the open one, so a sermon's slides and readings stay together. A song keeps
+// to itself, so from a Song item it is the item slides last went into (lastId), then one already holding that kind, then
+// any item with more than songs in it, then an empty one. null when the show has no such item yet.
+export function itemForSlides(show,kind,lastId=''){
+ const deckOf=s=>makeDeck(sceneDraft(show,s.id)),open=activeScene(show),openDeck=deckOf(open);
+ if(!openDeck.length||openDeck.some(s=>!s.song))return open;
+ const others=show.scenes.filter(s=>deckOf(s).some(x=>!x.song));
+ return others.find(s=>s.id===lastId)||others.find(s=>itemKind(sceneDraft(show,s.id))===kind)||others[0]||show.scenes.find(s=>isEmptyDraft(sceneDraft(show,s.id)))||null;
+}
+// A passage added to an item that has other slides goes after them, not in front.
+export function placePassageLast(draft){
+ const deck=makeDeck(draft);if(deck.length&&!deck.some(s=>s.type==='passage'))draft.slideOrder=deck.map(s=>s.id);
 }
 // A Presentation item in which nothing has been typed yet, if the show has one. A new text slide goes there, so trying a
 // few layouts between songs doesn't leave a row of blank items behind.
