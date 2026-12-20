@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {DEFAULT,cleanDraft,snapshot} from './dist/core.mjs';
 import {cleanLibrary} from './dist/library.mjs';
 import {addNotice,readNotices} from './notices.mjs';
-const port=18782,remotePort=18840,root=path.dirname(fileURLToPath(import.meta.url));
+const port=18782,remotePort=18842,root=path.dirname(fileURLToPath(import.meta.url));
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const lib=title=>({app:'wordlight',library:cleanLibrary(null,cleanDraft({...DEFAULT,title}))});
 function startCompanion(dataDir,env={}){
@@ -72,7 +72,7 @@ test('The studio and outputs keep running when the phone remote cannot start',as
   assert.equal((await post('/api/remote/enabled',{enabled:true})).status,200);
   await stopCompanion(server);
   // Turned on, but with a port the remote cannot listen on.
-  server=startCompanion(dataDir,{WORDLIGHT_REMOTE_PORT:'18840.5'});
+  server=startCompanion(dataDir,{WORDLIGHT_REMOTE_PORT:'18842.5'});
   await readState();await wait(500);
   assert.equal(server.exitCode,null,'companion still running');
   assert.equal((await (await fetch('http://127.0.0.1:'+port+'/api/health')).json()).app,'wordlight');
