@@ -951,6 +951,8 @@ test('The phone: a stage message is sent, hidden and cleared, and a quick text c
  for(let i=0;i<100&&!(await stage())?.hidden;i++)await wait(50);
  assert.equal((await stage()).hidden,true,'the message hidden from the stage');
  await until("document.querySelector('#stageMessageStatus').textContent.includes('hidden')",'the phone to say it is hidden');
+ // The screen can change before the phone has its answer, and until then it takes no second press.
+ await until("!document.querySelector('#stageClear').disabled",'the Clear button to be ready');
  await run("document.querySelector('#stageClear').click()");
  for(let i=0;i<100&&await stage();i++)await wait(50);
  assert.equal(await stage(),null,'the message cleared');
