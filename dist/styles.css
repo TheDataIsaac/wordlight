@@ -446,6 +446,23 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .slide-card-bottom .index{color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
 .slide-card-bottom .card-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .slide-card-bottom .live-pin{margin-left:auto;background:var(--live);color:#fff;font-size:8.5px;font-weight:700;padding:2px 5px;border-radius:4px;letter-spacing:.04em}
+/* Slide strip mode: this item's slides, or the slides on screen now. The switch is pulled into the heading's own
+   height (negative margin) so it never makes the strip shorter on a small laptop. */
+.deck-heading-main{display:flex;align-items:baseline;gap:10px;flex:1;min-width:0}
+.deck-heading-main h2,.deck-heading-main #deckCount{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.deck-heading-main h2{flex:0 1 auto}
+.deck-mode-toggle{flex:none;margin:-4px 0;padding:1px}
+.deck-mode-toggle .seg-btn{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;line-height:16px}
+.deck-mode-toggle .live-mode-dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
+.deck-mode-toggle .live-mode-dot.live{background:var(--live);box-shadow:0 0 6px var(--live)}
+.deck-mode-toggle .live-mode-dot.standby{background:var(--preview)}
+.deck-mode-toggle .deck-mode-count{font-size:10px;color:inherit;opacity:.8;font-variant-numeric:tabular-nums}
+.deck-mode-toggle .deck-mode-count:empty{display:none}
+.slide-card.live-current{border:2px solid var(--live);padding:3px;box-shadow:0 0 0 2px var(--live-soft)}
+.slide-card.live-current.standby-muted{border-color:var(--muted);box-shadow:none}
+.slide-card.live-current.standby-muted .live-pin{background:var(--muted)}
+.deck-empty-live{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;padding:14px 16px;border:1px dashed var(--border-strong);border-radius:8px;color:var(--muted);font-size:12.5px}
+.deck-empty-live p{margin:0}
 .add-study-card{min-width:112px;max-width:136px;flex:0 0 auto;border:1px dashed var(--border-strong);border-radius:8px;background:transparent;display:grid;place-content:center;gap:5px;color:var(--muted);font-size:11px;padding:8px;text-align:center}
 .add-study-card:hover{border-color:var(--preview);color:var(--preview);background:var(--preview-soft)}
 .add-study-card svg{margin:0 auto;width:19px;height:19px}
@@ -937,6 +954,7 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
  .main-heading{margin-bottom:5px}
  .preview-toolbar{margin:6px 0;padding:5px 10px}
  .deck-heading{margin:2px 0 4px}
+ .deck-mode-toggle .seg-btn{padding:1px 7px}
  .deck-actions{margin:0 0 5px}
  .deck{padding:2px 2px 5px}
  .live-mode{margin-bottom:4px}

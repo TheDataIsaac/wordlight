@@ -106,6 +106,10 @@ const APP_NAME='Wordlight · Church Media';let appInfo=null;
 // Slide strip scroll per item (keyed by show and item, since the first item's id repeats between shows): kept while
 // working in one item, restored when coming back to it.
 let deckScrollItem='';const deckScrolls=new Map();
+// What the slide strip shows: this item's slides (the default) or the slides on screen now, whichever laptop or phone
+// sent them, so one laptop can step through a song while the other finds the next one. Kept per browser.
+let deckMode='item';try{if(localStorage.getItem('wordlight-deck-mode')==='live')deckMode='live';}catch{}
+let liveDeckDrawn=null,liveDeckShown='',lastDeckModeKey='';
 const deckKey=()=>{const show=activeShow(library);return show.id+':'+show.activeSceneId;};
 const autoName=name=>/^(Scene|Item) \d+$/.test(name);
 // Which copy of the live output the studio shows: full screen or lower third. Studio only.
@@ -261,7 +265,7 @@ function render(opts={}){
 let renderedTab=null,studioMounted=false,lastLocalTools=false,lastShowListSig='';
 function ensureStudioShell(){
  if(studioMounted&&$('#panel')&&$('#preview'))return;
- studioMounted=true;lastLocalTools=false;lastShowListSig='';
+ studioMounted=true;lastLocalTools=false;lastShowListSig='';lastDeckModeKey='';
  applyUiTheme();
  $('#app').innerHTML='<header class="topbar">'+
   '<a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span id="brandTag">CHURCH MEDIA</span></a>'+
@@ -276,7 +280,7 @@ function ensureStudioShell(){
  '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower 3rd setup</button></div><div class="live-row"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section></div>'+
  '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
- '<div class="deck-heading"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div>'+
+ '<div class="deck-heading"><div class="deck-heading-main"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div><div class="seg-group deck-mode-toggle" role="group" aria-label="Slide strip shows"><button class="seg-btn" data-action="deck-mode-item" id="deckModeItem" title="Slides in the item open here">This item</button><button class="seg-btn" data-action="deck-mode-live" id="deckModeLive" title="Slides on screen now, whichever laptop or phone sent them"><span class="live-mode-dot" id="deckModeDot" hidden></span>On screen<span class="deck-mode-count" id="deckModeCount"></span></button></div></div>'+
  '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span></div>'+
  '<div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
  $('#showSwitcher').addEventListener('change',ev=>switchShow(ev.target.value));
@@ -568,19 +572,18 @@ function songGroups(deck){
 function renderDeck(){
  const el=$('#deck');if(!el)return;
  const active=previewDraft(),deck=deckFor(active),scratching=!!songScratch;
+ const send=$('[data-action=send]');if(send)send.disabled=!deck.length;
+ paintDeckMode();
+ if(deckMode==='live'){renderLiveDeck();refreshActiveRow();return;}
  const head=$('#deckHeadingTitle');if(head)head.textContent=scratching?'Previewing: '+songScratch.song.title:'Slides in this item';
  const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
- const send=$('[data-action=send]');if(send)send.disabled=!deck.length;
  const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
  const undo=$('#undoPreview');if(undo)undo.hidden=scratching||!(lastRemovedSlide||lastRemovedBible);
  $('#deckCount').textContent=scratching?(deck.length+(deck.length===1?' slide':' slides')+' · Previewing from search (not added to show)'):(deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights'));
  const groups=songGroups(deck);
  const cards=deck.map((s,i)=>{
-  const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
-  const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:active.theme;
   const group=groups.get(s.id);
-  const cardLabel=s.song?((group?.name||s.song.section)+((group?.page||s.page)>1?' ('+(group?.page||s.page)+')':'')+' · '+s.song.title):s.title;
-  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+(group?.starts?' group-start':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+(group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div></button>';
+  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+(group?.starts?' group-start':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+cardFace(s,i,active.theme,group)+'</button>';
  }).join('')+(scratching?'':'<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>');
  if(drawnDecks.get(el)!==cards){
   const left=el.scrollLeft,focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
@@ -594,9 +597,89 @@ function renderDeck(){
  }
  syncDeckLivePin();renderBulkBar();refreshActiveRow();
 }
+// The inside of one slide card (section name, mini slide, number and label), the same in both strip modes.
+function cardFace(s,i,theme,group){
+ const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
+ const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:theme;
+ const cardLabel=s.song?((group?.name||s.song.section)+((group?.page||s.page)>1?' ('+(group?.page||s.page)+')':'')+' · '+s.song.title):s.title;
+ return (group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div>';
+}
+// On screen mode: the strip shows the deck on screen now, from any laptop or the phone. It is drawn again only when a
+// different deck (or theme) arrives; stepping through it only moves the mark on the cards (syncLiveDeckPin).
+function renderLiveDeck(){
+ const el=$('#deck');if(!el||deckMode!=='live')return;
+ const theme=live.style?.theme||'';
+ if(liveDeckDrawn?.el!==el||liveDeckDrawn.slides!==live.slides||liveDeckDrawn.theme!==theme){
+  liveDeckDrawn={el,slides:live.slides,theme};
+  const groups=songGroups(live.slides);
+  const html=live.slides.length?live.slides.map((s,i)=>'<button class="slide-card'+(groups.get(s.id)?.starts?' group-start':'')+'" data-action="live-deck-jump" data-live-index="'+i+'" data-live-slide-id="'+e(s.id)+'" aria-label="Show '+e(s.title)+' on screen">'+cardFace(s,i,theme,groups.get(s.id))+'</button>').join('')
+   :'<div class="deck-empty-live"><p>Nothing on screen yet. Slides sent from either laptop or the phone appear here.</p><button class="button" data-action="deck-mode-item">Show this item’s slides</button></div>';
+  if(drawnDecks.get(el)!==html){drawnDecks.set(el,html);el.innerHTML=html;el.scrollLeft=0;liveDeckShown='';}
+ }
+ syncDeckLivePin();
+}
+// The strip's heading, hint, item tools and the On screen badge (a dot for the screen's state and the slide count).
+// Writes only when something it shows has changed, so stepping slides or a timer tick costs nothing here.
+function paintDeckMode(){
+ const isLive=deckMode==='live',count=live.slides.length,standby=cleanStandby(live.standby);
+ const standbyOn=!!(live.blank&&!live.blankBlack&&(standby.assetId||standby.obsScene));
+ const dot=!count?'':!live.blank?'live':standbyOn?'standby':'hidden';
+ const name=live.slides[live.index]?.song?.title||live.sceneName||live.showTitle||live.slides[live.index]?.title||'';
+ const title='On screen'+(count&&name?' · '+name:''),status=!count?'Nothing on screen yet':(live.index+1)+' / '+count+' · '+(!live.blank?'On screen':standbyOn?'Standby':live.blankBlack?'Black':'Hidden');
+ const key=[deckMode,dot,count,isLive?title+'|'+status:''].join('|');
+ if(key===lastDeckModeKey)return;
+ const modeChanged=lastDeckModeKey.split('|')[0]!==deckMode;lastDeckModeKey=key;
+ for(const [id,on] of [['#deckModeItem',!isLive],['#deckModeLive',isLive]]){const b=$(id);if(b){b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));}}
+ const dotEl=$('#deckModeDot');if(dotEl){dotEl.hidden=!dot;dotEl.className='live-mode-dot'+(dot?' '+dot:'');}
+ const countEl=$('#deckModeCount');if(countEl)countEl.textContent=count?String(count):'';
+ if(isLive){const head=$('#deckHeadingTitle'),c=$('#deckCount');if(head)head.textContent=title;if(c)c.textContent=status;}
+ if(!modeChanged)return;
+ // Editing tools act on this item, so they leave the strip while it shows the screen.
+ for(const tool of document.querySelectorAll('#deckSelectToggle,.deck-actions [data-action=organize],#duplicatePreview,#deletePreview'))tool.hidden=isLive;
+ if(isLive){const undo=$('#undoPreview');if(undo)undo.hidden=true;}
+ const hint=$('.deck-hint');if(hint)hint.textContent=isLive?'Click a slide to show it on screen · ← → Space step':'Click to preview · Double-click to send';
+}
+function setDeckMode(mode){
+ if(mode===deckMode)return;
+ const el=$('#deck');
+ // The item's strip keeps its own scroll for when it comes back; the On screen strip never writes into it.
+ if(mode==='live'){if(el&&deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);deckScrollItem='';deckSelecting=false;deckSelection.clear();lastCardClick=null;renderBulkBar();}
+ deckMode=mode;liveDeckDrawn=null;liveDeckShown='';
+ try{localStorage.setItem('wordlight-deck-mode',mode);}catch{}
+ renderDeck();
+}
+// A card in the On screen strip puts that slide on screen, as the song section buttons and the phone do. It never
+// touches this item, its preview or the show. If a new deck arrived in the same moment, the strip is redrawn instead.
+async function jumpToLiveCard(t){
+ const i=Number(t.dataset.liveIndex),id=t.dataset.liveSlideId;
+ if(!Number.isInteger(i)||!live.slides[i]||(id&&live.slides[i].id!==id)){liveDeckDrawn=null;renderLiveDeck();toast('The screen just changed. Check it and press again.');return;}
+ if(i===live.index&&!live.blank)return;
+ await publishChange({...live,index:i,blank:false,blankBlack:false});
+}
+// Marks the card on screen in place (ON SCREEN, or STANDBY, BLACK or HIDDEN when the screen is hidden) and, when the
+// slide changes, brings it into view with the next slides beside it.
+function syncLiveDeckPin(el){
+ const i=live.slides[live.index]?live.index:-1,id=i<0?'':live.slides[i].id;
+ const card=i<0?null:el.querySelector('.slide-card[data-live-index="'+i+'"]');
+ const current=card&&card.dataset.liveSlideId===id?card:null;
+ for(const old of el.querySelectorAll('.slide-card.live-current'))if(old!==current){old.classList.remove('live-current','standby-muted');old.querySelector('.live-pin')?.remove();}
+ if(!current)return;
+ const standby=cleanStandby(live.standby),label=!live.blank?'ON SCREEN':live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';
+ current.classList.toggle('live-current',true);current.classList.toggle('standby-muted',!!live.blank);
+ let pin=current.querySelector('.live-pin');
+ if(!pin){pin=document.createElement('span');pin.className='live-pin';current.querySelector('.slide-card-bottom')?.append(pin);}
+ if(pin.textContent!==label)pin.textContent=label;
+ const shown=i+':'+id;if(shown===liveDeckShown)return;
+ const first=!liveDeckShown;liveDeckShown=shown;
+ const left=current.offsetLeft,right=left+current.offsetWidth*2;
+ if(left>=el.scrollLeft&&right<=el.scrollLeft+el.clientWidth)return;
+ const to=Math.max(0,left-24);
+ if(first)el.scrollLeft=to;else el.scrollTo({left:to,behavior:'smooth'});
+}
 // Updates only the ON SCREEN / SENT COPY badge in place so stepping live slides never rebuilds all slide cards.
 function syncDeckLivePin(){
  const el=$('#deck');if(!el)return;
+ if(deckMode==='live'){syncLiveDeckPin(el);return;}
  const targetId=!songScratch&&!live.blank&&liveInCurrentScene()?live.slides[live.index]?.id||'':'';
  let label='';
  if(targetId){
@@ -706,6 +789,7 @@ function syncStandbySection(){
 }
 function renderLive(){
  paintSavedGraphicStates();
+ paintDeckMode();renderLiveDeck();
  const liveFrame=$('#liveStage');
  const standby=cleanStandby(live.standby),standbyActive=!!(standby.assetId||standby.obsScene);
  const blankNow=live.blank||!live.slides[live.index];
@@ -1412,6 +1496,8 @@ document.addEventListener('click',async ev=>{
  if(a==='duplicate-preview'){duplicatePreviewSlide();return;}
  if(a==='delete-preview'){if(activeTextSlide())deleteTextSlide();else{const selected=deckFor(draft).find(s=>s.id===draft.previewId);if(!selected)return;lastRemovedBible={previewId:draft.previewId,excludedSlides:[...(draft.excludedSlides||[])],songs:[...(draft.songs||[])]};lastRemovedSlide=null;removeGroups(draft,[groupKey(selected)]);remember();render();toast((selected.song?'Song':'Slide')+' deleted from this show.',{action:{label:'Undo',run:()=>$('[data-action=undo-preview]')?.click()}});}return;}
  if(a==='undo-preview'){if(lastRemovedSlide)restoreTextSlide();else if(lastRemovedBible){draft.excludedSlides=lastRemovedBible.excludedSlides;if(lastRemovedBible.songs)draft.songs=lastRemovedBible.songs;draft.previewId=lastRemovedBible.previewId;lastRemovedBible=null;remember();render();}return;}
+ if(a==='deck-mode-item'||a==='deck-mode-live'){setDeckMode(a==='deck-mode-live'?'live':'item');return;}
+ if(a==='live-deck-jump'){jumpToLiveCard(t);return;}
  if(handleShowAction(a,t))return;
  if(handleDeckAction(a,t))return;
  if(a.startsWith('lower-')||a.startsWith('live-view-')){handleLowerAction(a);return;}
@@ -1489,7 +1575,7 @@ document.addEventListener('click',async ev=>{
  else if(a==='live-prev'||a==='live-next')moveLive(a==='live-prev'?-1:1);
  else if(a==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast('Use your browser’s full-screen shortcut instead.');}}
 });
-function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
+function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal&&deckMode!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
 $('#importFile').addEventListener('change',async ev=>{
  const file=ev.target.files[0];if(!file)return;
  try{if(file.size>EXPORT_LIMIT)throw new Error('That file is too large (maximum 250 MB).');const raw=JSON.parse(await file.text());
@@ -2931,7 +3017,7 @@ function jumpToSongSection(key){
  publishChange({...live,index:next.i,blank:false}).then(showLiveCard);
  return true;
 }
-function showLiveCard(ok){if(ok)$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
+function showLiveCard(ok){if(ok&&deckMode!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
 
 function sectionKey(s){return s.kind==='verse'&&s.number>=1&&s.number<=9?String(s.number):{chorus:'C','pre-chorus':'P',bridge:'G',tag:'T',ending:'E',outro:'E'}[s.kind]||'';}
 // Settings, shared with the phone and kept by the companion.
