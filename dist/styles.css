@@ -363,7 +363,9 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .live-mode-label{font-size:11px;color:var(--muted);margin-right:2px}
 .live-mode .button{font-size:11px;padding:3px 8px;line-height:16px}
 .live-mode .button.active{background:var(--preview-soft);color:var(--preview);border-color:var(--preview)}
-.live-mode .link-button.live-lower-settings{margin-left:auto;font-size:11px}
+.live-mode .lower-switch{margin-left:auto}
+.live-mode .lower-switch.on{background:var(--live);color:#fff;border-color:var(--live)}
+.live-mode .link-button.live-lower-settings{font-size:11px}
 .live-note{margin:5px 0 0}
 #companionStatus{color:var(--ink-2);font-size:11.5px}
 #companionStatus .output-lost,#companionStatus[data-state=offline],#companionStatus[data-state=unpaired],#companionStatus[data-state=error]{color:var(--danger);font-weight:600}

@@ -75,7 +75,15 @@ async function swapIn(p,incoming){
  return null;
 }
 
-// Returns what happened, for the launcher log: 'none', 'updated', 'rolled-back', or 'failed' with a reason.
+// No updates during a service: whatever runs the service writes hold-updates.json ({"until":<ms>,"why":"..."}) in the data
+// folder and removes it afterwards. A downloaded update then waits. Going back to the previous version is still allowed.
+// A hold ends by itself, at most a day ahead, so a forgotten or damaged file never stops updates for good.
+export async function updateHold(dataDir,now=Date.now()){
+ const hold=await readJson(path.join(dataDir,'hold-updates.json')),until=Number(hold?.until);
+ return until>now&&until<=now+24*60*60*1000?{until,why:String(hold.why||'').slice(0,80)}:null;
+}
+
+// Returns what happened, for the launcher log: 'none', 'held', 'updated', 'rolled-back', or 'failed' with a reason.
 export async function applyPending({top,dataDir}){
  const p=updatePaths(top);
  if(!await takeLock(p.lock))return {result:'none'};
@@ -91,6 +99,8 @@ export async function applyPending({top,dataDir}){
   }
   const ready=await readJson(p.ready);
   if(!ready||!await exists(p.staged))return {result:'none'};
+  const hold=await updateHold(dataDir);
+  if(hold)return {result:'held',version:ready.version,why:hold.why||'updates are on hold'};
   const backup=await backUpData(dataDir,ready.version||'update');
   const why=await swapIn(p,p.staged);
   if(why)return {result:'failed',why};

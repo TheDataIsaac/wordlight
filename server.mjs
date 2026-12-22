@@ -788,7 +788,7 @@ async function handle(req,res){
   try{
    if(action==='check'){json(res,200,await updater.check());return;}
    if(action==='download'){json(res,200,await updater.download());return;}
-   if(action==='restart'){updater.restart();json(res,200,{restarting:true});return;}
+   if(action==='restart'){await updater.restart();json(res,200,{restarting:true});return;}
    if(action==='back'){await updater.goBack();json(res,200,{restarting:true});return;}
    json(res,404,{error:'Not found'});
   }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.message||'The update failed.'});}
@@ -835,6 +835,15 @@ async function handle(req,res){
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   let body;try{body=await readJSON(req,60000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
   try{json(res,200,await changeSettings(body));}catch{json(res,500,{error:'The settings could not be saved.'});}return;
+ }
+ // The lower third's on/off switch, for the church scene buttons and other local tools. The studio and phone have their own.
+ if(url.pathname==='/api/lower-third'&&req.method==='POST'){
+  const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
+  if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
+  let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
+  if(typeof body?.visible!=='boolean'){json(res,400,{error:'Choose on or off.'});return;}
+  await commitLive(({live})=>cleanLowerThird(live.lowerThird).visible===body.visible?null:{...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible}),updated:Math.max(Date.now(),Number(live.updated||0)+1)});
+  json(res,200,{ok:true,visible:body.visible});return;
  }
  if(req.method==='POST'&&url.pathname==='/api/state'){
   const origin=req.headers.origin;if(origin&&!['http://127.0.0.1:'+port,'http://localhost:'+port].includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}

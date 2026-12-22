@@ -457,6 +457,9 @@ test('Songs, text, the timer and graphics all work from the phone',async()=>{
  assert.equal(timer.body.live.timer.durationMs,600000);assert.equal(timer.body.live.timer.running,false);
  assert.equal((await command(cookie,{action:'timer-set',minutes:0})).status,400);
 
+ assert.equal((await command(cookie,{action:'lower-third',visible:false})).body.live.lowerThird,false);
+ assert.equal((await command(cookie,{action:'lower-third'})).status,400);
+ assert.equal((await command(cookie,{action:'lower-third',visible:true})).body.live.lowerThird,true);
  assert.equal((await command(cookie,{action:'graphics',element:'logo',visible:true})).status,400,'no logo chosen yet');
  assert.equal((await command(cookie,{action:'graphics',element:'card',visible:true})).status,400,'an empty card');
  assert.equal((await command(cookie,{action:'graphics',element:'stage',visible:true})).status,400);

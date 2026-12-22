@@ -5,6 +5,7 @@ import {DEFAULT as BLANK_SHOW,cleanDraft,cleanTextSlide,makeDeck,snapshot,validL
 const DEFAULT={...BLANK_SHOW,notes:[{id:'sample-word',word:'Word',original:'λόγος',transliteration:'logos',strong:'G3056',meaning:'Word, speech, or message.\nRead John 1:14 alongside this verse.',source:'https://biblehub.com/greek/3056.htm'}],selectedNoteId:'sample-word'};
 import {cleanLibrary,createShow,activeShow,addScene,switchScene,sceneDraft,copyShow,mergeShows,moveSlides,removeSlides,copySlides,moveGroups,slideGroups,applyPastedNKJV,MAX_SCENES} from './dist/library.mjs';
 import {fitStage,largestFitting,FIT_LIMITS} from './dist/fit.mjs';
+import {lowerThirdMarkup} from './dist/slide-render.mjs';
 import {cleanLowerThird,lowerThirdBandStyle,lowerThirdContent,TOP_SAFE,LOWER_THIRD_LIMITS} from './dist/lowerthird.mjs';
 const roundTrip=d=>cleanDraft(JSON.parse(JSON.stringify(d)));
 
@@ -101,6 +102,13 @@ test('Lower third content keeps headings, verse context, explanations, reference
  const study=lowerThirdContent(deck.find(s=>s.type==='study'),style);assert.equal(study.heading,'Word');assert.match(study.subtitle,/λόγος/);assert.ok(study.text.length>0,'verse context kept');assert.match(study.detail,/Word, speech/);
  const text=lowerThirdContent(deck.find(s=>s.type==='text'),style);assert.deepEqual([text.heading,text.subtitle,text.text,text.reference,text.credit],['Welcome','Sunday','Body text','Pastor A','Credit line']);
  assert.equal(lowerThirdContent(undefined,style),null);
+});
+test('The lower third switch takes the band off, keeps its settings, and is on for a state saved before it',()=>{
+ const slide={type:'passage',text:'Jesus wept.',reference:'John 11:35',translation:'KJV'},show=settings=>lowerThirdMarkup(slide,{},{settings});
+ assert.match(show({}),/lower-band.*Jesus wept/s);
+ const off=cleanLowerThird({fontSize:70,visible:false});
+ assert.doesNotMatch(show(off),/lower-band|Jesus/);
+ assert.equal(off.fontSize,70);assert.match(show({...off,visible:true}),/font-size:70px/);
 });
 test('Lower-third styles never outrank the per-word highlight, underline, outline and text-color rules',async()=>{
  const {readFile}=await import('node:fs/promises');

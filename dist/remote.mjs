@@ -122,6 +122,7 @@ function applyLive(summary,trust=false){
  $('liveTheme').textContent=live.theme||'';$('liveTheme').hidden=!live.theme;
  $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';
  $('blank').textContent=live.blank&&live.count?'Show screen':'Hide screen';$('blank').classList.toggle('restore',!!(live.blank&&live.count));
+ $('lowerThird').textContent='Lower third: '+(live.lowerThird?'On':'Off');$('lowerThird').classList.toggle('on',!!live.lowerThird);$('lowerThird').setAttribute('aria-pressed',String(!!live.lowerThird));
  $('back').hidden=!live.backTo;$('back').textContent='‹ Back to '+live.backTo;
  paintStandby();updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
@@ -149,7 +150,7 @@ function updateButtons(){
  $('previous').disabled=none||(first&&!live.verseSteps);$('next').disabled=none||(last&&!live.verseSteps);
  $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
  $('blank').disabled=none;
- $('standbyPick').disabled=!live;$('blackout').disabled=!live;
+ $('lowerThird').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
  for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageToggle,#stageClear'))b.disabled=busy||!live;
 }
 let standbySig='';
@@ -217,7 +218,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.tim
 // applies the command at most once and answers a retry with the first result. ----
 // Next, Previous, Hide and a tap on a slide never wait for a verse or song still loading: Hide has to work at once.
 async function command(body){
- const urgent=['next','previous','goto','blank','blackout','standby','word','clearWords'].includes(body.action);
+ const urgent=['next','previous','goto','blank','blackout','lower-third','standby','word','clearWords'].includes(body.action);
  if(busy&&!urgent)return false;
  if(!urgent){busy=true;updateButtons();}
  body.id=commandId();
@@ -249,6 +250,7 @@ $('standbyPick').addEventListener('change',async ev=>{
  ev.target.blur();
  if(!await command({action:'standby',presetId}))paintStandby();
 });
+$('lowerThird').addEventListener('click',()=>live&&command({action:'lower-third',visible:!live.lowerThird}));
 $('back').addEventListener('click',()=>live&&command({action:'back',base:live.updated}));
 
 // ---- Send to live: everything that is picked first waits here ----

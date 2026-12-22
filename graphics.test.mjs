@@ -29,6 +29,20 @@ test('Graphics markup: logo, centered timer placeholder, background and card onl
  assert.throws(()=>cleanGraphics({card:{title:'x'.repeat(GRAPHICS_LIMITS.titleLength+1)}}),/allows 120 characters/,'an over-long title is refused, not cut');
  assert.equal(placement('bottom-center',80),'bottom:80px;left:50%;transform:translateX(-50%)');
 });
+test('The lower-third switch changes only the lower third, and refuses other sites and bad requests',async()=>{
+ const live=async()=>(await request('GET','/api/state')).body.live,flip=(body,headers={})=>request('POST','/api/lower-third',{headers,body});
+ assert.equal((await request('POST','/api/state',{body:{live:liveWith(undefined,{lowerThird:{fontSize:70}})}})).status,200);
+ const before=await live();
+ assert.equal((await flip({visible:false},{Origin:'https://evil.example'})).status,403);
+ assert.equal((await flip('{"visible":false}',{'Content-Type':'text/plain'})).status,415);
+ assert.equal((await flip({visible:'no'})).status,400);
+ assert.deepEqual(await live(),before,'nothing refused changed the screen');
+ assert.equal((await flip({visible:false})).body.visible,false);
+ const off=await live();assert.equal(off.lowerThird.visible,false);assert.equal(off.lowerThird.fontSize,70);
+ assert.deepEqual([off.slides,off.index,off.blank],[before.slides,before.index,before.blank]);assert.ok(off.updated>before.updated);
+ await flip({visible:false});assert.equal((await live()).updated,off.updated,'already off: nothing is sent again');
+ await flip({visible:true});assert.equal((await live()).lowerThird.visible,true);
+});
 test('The graphics timer shares the timer clock and can hide at zero',()=>{
  const g={timer:{visible:true,hideAtZero:true}};
  assert.equal(graphicsTimerShown(g,{mode:'countdown'},1000),true);assert.equal(graphicsTimerShown(g,{mode:'countdown'},0),false);

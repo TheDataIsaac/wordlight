@@ -94,7 +94,7 @@ export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,
 }
 
 export function lowerThirdMarkup(slide,style,{blank=false,words=[],settings=null}={}){
- const lt=cleanLowerThird(settings),content=blank?null:lowerThirdContent(slide,style);
+ const lt=cleanLowerThird(settings),content=blank||!lt.visible?null:lowerThirdContent(slide,style);
  const scopedWords=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
  const t=THEMES[style.theme]||THEMES.midnight,accent=safeColor(slide?.format?.accent)||safeColor(style.accent)||t.accent;
  const font=(FONTS[(slide?.type==='text'&&slide.format?.font)||style.font]||FONTS.serif).css;

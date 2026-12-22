@@ -136,6 +136,23 @@ test('At the next start the update goes in, the old version is kept, data is cop
  }finally{gh.close();await rm(top,{recursive:true,force:true});}
 });
 
+test('An update waits while a service holds it; going back still works, and a hold cannot last more than a day',async()=>{
+ const {top,data,root}=await packageFolder(),gh=await fakeGitHub(appZip('1.2.0')),hour=60*60*1000;
+ const hold=until=>writeFile(path.join(data,'hold-updates.json'),JSON.stringify({until,why:'Church Mode'}));
+ const version=()=>readFile(path.join(top,'app','package.json'),'utf8').then(t=>JSON.parse(t).version);
+ try{
+  const updater=createUpdater({root,dataDir:data,version:'1.1.0',build:'1.1.0+old',port:1,feed:gh.feed});
+  await updater.download();await hold(Date.now()+hour);
+  assert.equal((await applyPending({top,dataDir:data})).result,'held');assert.equal(await version(),'1.1.0');
+  assert.equal((await updater.status()).hold.why,'Church Mode');
+  await assert.rejects(updater.restart(),/on hold until the service has ended/);
+  await hold(Date.now()+48*hour);assert.equal((await updater.status()).hold,null,'too far ahead: ignored');
+  await hold(Date.now()-1);assert.equal((await applyPending({top,dataDir:data})).result,'updated');assert.equal(await version(),'1.2.0');
+  await hold(Date.now()+hour);await mkdir(path.join(top,'update'));await writeFile(path.join(top,'update','rollback.json'),'{}');
+  assert.equal((await applyPending({top,dataDir:data})).result,'rolled-back');assert.equal(await version(),'1.1.0');
+ }finally{gh.close();await rm(top,{recursive:true,force:true});}
+});
+
 test('While something runs inside app, the update waits and the app is left as it was (Windows)',{skip:process.platform!=='win32'},async()=>{
  const {top,data,root}=await packageFolder(),gh=await fakeGitHub(appZip('1.2.0'));
  const busy=spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{cwd:root,stdio:'ignore'});

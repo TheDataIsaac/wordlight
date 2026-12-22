@@ -177,7 +177,7 @@ export function liveSummary(live){
   current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
   theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
   timer:timerSummary(t),
-  version,verseSteps:!!version,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
+  version,verseSteps:!!version,lowerThird:cleanLowerThird(live?.lowerThird).visible,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
   serverNow:Date.now()
  };
 }
@@ -447,6 +447,9 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
     if(!Number.isFinite(minutes)||minutes<1/60||minutes>1440)return {status:400,body:{error:'Enter from 1 second to 1,440 minutes.'}};
     next={...live,timer:changeTimer({...cleanTimer(live.timer),mode,durationMs:Math.round(minutes*60000)},'reset',now)};
    }
+  }else if(body.action==='lower-third'){
+   if(typeof body.visible!=='boolean')return {status:400,body:{error:'Choose on or off.'}};
+   next={...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible})};
   }else if(body.action==='graphics'){
    const element=body.element;
    if(!['logo','timer','background','card'].includes(element)||typeof body.visible!=='boolean')return {status:400,body:{error:'Unknown graphics action.'}};
@@ -475,7 +478,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
   const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen;
-  const urgent=['next','previous','goto','blank','blackout','standby','word','clearWords'].includes(body.action);
+  const urgent=['next','previous','goto','blank','blackout','lower-third','standby','word','clearWords'].includes(body.action);
   if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.

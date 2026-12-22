@@ -15,7 +15,7 @@ import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {zipEntries,readZipEntry} from './ziputil.mjs';
 import {readLimited} from './dist/readlimit.mjs';
-import {updatePaths,renameRetry} from './tools/launcher/update.mjs';
+import {updateHold,updatePaths,renameRetry} from './tools/launcher/update.mjs';
 
 const LATEST_RELEASE='https://api.github.com/repos/TheDataIsaac/wordlight/releases/latest';
 const CHECK_EVERY_MS=24*60*60*1000,APP_ZIP_LIMIT=50e6,FILE_LIMIT=20e6;
@@ -71,7 +71,7 @@ export function createUpdater({root,dataDir,version,build,port,request=fetch,fee
 
  async function status(){
   const ready=await readJson(paths.ready),previous=await readJson(path.join(paths.previous,'build.json'));
-  return {version,build,isPackage,latest,newer:!!latest&&compareVersions(latest.version,version)>0,checkedAt,checkError,busy,downloadError,
+  return {version,build,isPackage,latest,newer:!!latest&&compareVersions(latest.version,version)>0,checkedAt,checkError,busy,downloadError,hold:await updateHold(dataDir),
    ready:ready&&existsSync(paths.staged)?{version:ready.version,build:ready.build}:null,
    previous:previous?{version:previous.version,build:previous.build}:null};
  }
@@ -124,8 +124,9 @@ export function createUpdater({root,dataDir,version,build,port,request=fetch,fee
  }
  // Restarts through the package's launcher, which installs the waiting update (or goes back) before starting again.
  // The launcher runs from the package folder, outside app\, so app\ can be swapped once Wordlight has stopped.
- function restart(){
+ async function restart({install=true}={}){
   if(!isPackage)throw fail(409,'This copy runs from source. Stop and start it the way it was started.');
+  if(install&&await updateHold(dataDir))throw fail(409,'Updates are on hold until the service has ended.');
   const child=spawn(path.join(top,'runtime','node.exe'),[path.join(root,'tools','launcher','start.mjs'),'restart','--no-open'],
    {cwd:top,detached:true,windowsHide:true,stdio:'ignore',env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_DATA_DIR:dataDir}});
   child.on('error',()=>{});child.unref();
@@ -133,7 +134,7 @@ export function createUpdater({root,dataDir,version,build,port,request=fetch,fee
  async function goBack(){
   if(!isPackage||!existsSync(paths.previous))throw fail(409,'There is no previous version kept on this computer.');
   await mkdir(paths.folder,{recursive:true});await writeFile(paths.rollback,JSON.stringify({requestedAt:Date.now()}));
-  restart();
+  await restart({install:false});
  }
  // The daily check, in the Windows package only. It starts a minute after Wordlight, so it never slows the start, and
  // a failure only shows in Settings. A copy run from source checks only when asked.

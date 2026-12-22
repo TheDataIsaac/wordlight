@@ -9,7 +9,9 @@ function lowerThirdValues(raw={}){
   height:number(raw,'height',300,...L.height),width:number(raw,'width',90,...L.width),bottom:number(raw,'bottom',60,...L.bottom),side:number(raw,'side',80,...L.side),
   align:['left','center','right'].includes(raw?.align)?raw.align:'center',
   background:color(raw,'background','#0b1520'),opacity:number(raw,'opacity',85,...L.opacity),textColor:color(raw,'textColor','#ffffff'),
-  fontSize:number(raw,'fontSize',48,...L.fontSize),fit:raw?.fit!==false,showReference:raw?.showReference!==false
+  fontSize:number(raw,'fontSize',48,...L.fontSize),fit:raw?.fit!==false,showReference:raw?.showReference!==false,
+  // The on/off switch. A state saved before there was one is on.
+  visible:raw?.visible!==false
  };
 }
 // The band and its distance from the bottom must leave TOP_SAFE pixels free at the top of the 1080 canvas.

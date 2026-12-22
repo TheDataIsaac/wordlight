@@ -85,10 +85,10 @@ async function start(){
    if(done.result!=='none'){
     await writeLog(cfg,'launcher','Update: '+done.result+(done.version?' to '+done.version:'')+(done.from?' from '+done.from:'')+(done.why?' ('+done.why+')':'')+(done.backup?'; data copied to '+done.backup:''));
     // The studio says so too, once: the operator may not be the one who pressed Restart.
-    const notice=done.result==='updated'?{kind:'update',text:'Wordlight was updated to '+done.version+'. Your shows and settings were copied to '+path.basename(done.backup||'backups')+' first. Settings → Updates says what changed and can go back.'}
+    const notice=done.result==='held'?null:done.result==='updated'?{kind:'update',text:'Wordlight was updated to '+done.version+'. Your shows and settings were copied to '+path.basename(done.backup||'backups')+' first. Settings → Updates says what changed and can go back.'}
      :done.result==='rolled-back'?{kind:'update',text:'Wordlight went back to the version you had before.'}
      :{kind:'update',level:'warning',text:'The downloaded update could not be installed ('+(done.why||'unknown reason')+'). Wordlight started with the version you had; it will try again at the next start.'};
-    await addNotice(cfg.dataDir,notice).catch(()=>{});
+    if(notice)await addNotice(cfg.dataDir,notice).catch(()=>{});
    }
   }
   // The supervisor outlives this window, so closing it does not stop Wordlight.
