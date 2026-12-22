@@ -529,6 +529,12 @@ summary>h3{display:inline}
 .obs-address p{margin:0 0 4px}
 .copy-row{display:flex;gap:8px;align-items:center}
 .copy-row .code-line{flex:1;min-width:0}
+/* Start Sunday, at the top of Shows */
+.sunday-start{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 14px}
+.sunday-start>div:first-child{flex:1 1 280px;min-width:0}
+.sunday-start strong{font-size:15px}
+.sunday-start p{margin:4px 0 0}
+.sunday-buttons{display:flex;gap:8px;flex-wrap:wrap}
 /* Review sung songs */
 #reviewDialog{width:min(640px,94vw)}
 .review-open{margin:2px 0 8px}

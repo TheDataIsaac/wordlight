@@ -3,7 +3,7 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,itemForSlides,placePassageLast,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow} from './library.mjs';
+import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,itemForSlides,placePassageLast,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow,autoItemName as autoName,serviceOrder,sundayShow,sundayTitle} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,dropPlace,GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
@@ -27,6 +27,7 @@ import {showUpdates,refreshUpdates} from './update-setup.mjs';
 import {createRecentScenes,groupScenes,quickScenes,sceneButton,scenePanelMarkup} from './obs-scenes.mjs';
 import {mountSettingsExtras,updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
+import {createUndoStack,undoHome,restoreDeleted} from './undo.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
 import {slidesPanelMarkup,applyMarkdownFormat} from './studio-slides.mjs';
@@ -96,6 +97,8 @@ function clearSongScratch(){songScratch=null;}
 function refreshScratchLook(){if(!songScratch)return;const prev=songScratch.draft.previewId;songScratch.draft=buildScratchDraft(songScratch.song,songScratch.arrangementId);songScratch.draft.previewId=prev;}
 // The song being captured, and the chain of library saves so they reach the laptop in order.
 const capture={entryId:'',saving:Promise.resolve()};
+// The last slides, passages and songs deleted, kept while moving between items.
+const deletions=createUndoStack();
 // Rundown state: the last item action that can be undone, whether Item actions is open, and item summaries.
 let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
 // The live song, OBS, rundown and live-bar caches. Up here because the first draw runs before the rest of this file has loaded.
@@ -111,7 +114,6 @@ let deckScrollItem='';const deckScrolls=new Map();
 let deckMode='item';try{if(localStorage.getItem('wordlight-deck-mode')==='live')deckMode='live';}catch{}
 let liveDeckDrawn=null,liveDeckShown='',lastDeckModeKey='';
 const deckKey=()=>{const show=activeShow(library);return show.id+':'+show.activeSceneId;};
-const autoName=name=>/^(Scene|Item) \d+$/.test(name);
 // Which copy of the live output the studio shows: full screen or lower third. Studio only.
 let liveView='full';try{const saved=localStorage.getItem('wordlight-live-view');if(saved==='lower'||saved==='graphics')liveView=saved;}catch{}
 let tab='passage',isLocal=false,localReachable=false,saveTimer,toastTimer,dictionary=[],lookupId=0,wordLookupId=0;
@@ -578,7 +580,7 @@ function renderDeck(){
  const head=$('#deckHeadingTitle');if(head)head.textContent=scratching?'Previewing: '+songScratch.song.title:'Slides in this item';
  const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
  const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
- const undo=$('#undoPreview');if(undo)undo.hidden=scratching||!(lastRemovedSlide||lastRemovedBible);
+ const undo=$('#undoPreview');if(undo){undo.hidden=scratching||!deletions.size;undo.textContent=deletions.size>1?'Undo delete ('+deletions.size+')':'Undo delete';undo.title=deletions.size?'Bring back “'+deletions.last().label+'”':'';}
  $('#deckCount').textContent=scratching?(deck.length+(deck.length===1?' slide':' slides')+' · Previewing from search (not added to show)'):(deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights'));
  const groups=songGroups(deck);
  const cards=deck.map((s,i)=>{
@@ -964,7 +966,7 @@ function paintNKJV(){
  const key=nkjvReady()?'<p class="small-note">API.Bible key connected'+(nkjvState.key==='environment'?' (from WORDLIGHT_API_BIBLE_KEY)':'')+'.</p>'+button('Disconnect NKJV','nkjv-disconnect')
   :'<p class="hint">Or paste the API key from your API.Bible account. Wordlight checks that it can read NKJV, then keeps the key in the companion on this computer only.</p>'+label('API.Bible key','nkjvKey')+'<input id="nkjvKey" type="password" autocomplete="off" spellcheck="false" maxlength="200">'+button('Connect NKJV','nkjv-connect')+'<p id="nkjvSetupStatus" class="small-note" aria-live="polite"></p>';
  panel.innerHTML=(isLocal&&!installedBible('nkjv')?'<details class="nkjv-own"><summary>Use your own NKJV (optional)</summary>'+importNote+key+'</details>':'')+paste;
- $('#loadNKJV').addEventListener('click',()=>{try{const text=$('#nkjvPasteText').value,ref=$('#referenceLookup').value,show=activeShow(library);const checkDraft=clone(draft);applyPastedNKJV(checkDraft,text,ref);openItemForSlides('Scripture');const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;if(prevRef&&prevText.trim()&&prevRef!==checkDraft.reference)recordBibleHistory(draft,captureBibleSnapshot(draft));placePassageLast(draft);applyPastedNKJV(draft,text,ref);if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,draft.reference);summaryCache=new WeakMap();++lookupId;lookupBusy=false;lastRemovedBible=null;remember();render();toast('Pasted NKJV loaded in preview.');}catch(err){toast(err.message);}});
+ $('#loadNKJV').addEventListener('click',()=>{try{const text=$('#nkjvPasteText').value,ref=$('#referenceLookup').value,show=activeShow(library);const checkDraft=clone(draft);applyPastedNKJV(checkDraft,text,ref);openItemForSlides('Scripture');const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;if(prevRef&&prevText.trim()&&prevRef!==checkDraft.reference)recordBibleHistory(draft,captureBibleSnapshot(draft));placePassageLast(draft);applyPastedNKJV(draft,text,ref);if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,draft.reference);summaryCache=new WeakMap();++lookupId;lookupBusy=false;remember();render();toast('Pasted NKJV loaded in preview.');}catch(err){toast(err.message);}});
  $('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
 }
 document.addEventListener('click',ev=>{if(ev.target.closest('[data-action="nkjv-import"]'))chooseFile($('#bibleImportFile'));});
@@ -1201,7 +1203,7 @@ async function lookupPassage(delta=0,options={}){
   if(options.quiet&&draft.previewId!==oldPreview)return false;
   if(draft.passage!==oldText||draft.reference!==oldReference){toast('Your passage changed during lookup. Try again when ready.');return;}
   if(second)data.second=second;
-  lastRemovedBible=null;const reference=data.reference||normalized;
+  const reference=data.reference||normalized;
   // AO versions: the short label goes on screen with the version's licence line; the key stays in the verse range.
   if(data&&tr.startsWith('ao:')){const v=versionInfo(tr);Object.assign(data,{label:v.label,attribution:v.credit,source:{provider:'AO Bible API',bibleId:tr.slice(3),fetchedAt:Date.now()}});}
   // The passage goes into the open item and replaces the passage there, so repeated sermon lookups never fill the list.
@@ -1501,8 +1503,13 @@ document.addEventListener('click',async ev=>{
  if(a==='clear-live-words'){clearLiveWords();return;}
  if(a==='copy-url'){try{await navigator.clipboard.writeText(t.dataset.url);toast(t.dataset.copied||'Copied. Paste it into the URL box in OBS.');}catch{toast('Select the address and press Ctrl+C to copy it.');}return;}
  if(a==='duplicate-preview'){duplicatePreviewSlide();return;}
- if(a==='delete-preview'){if(activeTextSlide())deleteTextSlide();else{const selected=deckFor(draft).find(s=>s.id===draft.previewId);if(!selected)return;lastRemovedBible={previewId:draft.previewId,excludedSlides:[...(draft.excludedSlides||[])],songs:[...(draft.songs||[])]};lastRemovedSlide=null;removeGroups(draft,[groupKey(selected)]);remember();render();toast((selected.song?'Song':'Slide')+' deleted from this show.',{action:{label:'Undo',run:()=>$('[data-action=undo-preview]')?.click()}});}return;}
- if(a==='undo-preview'){if(lastRemovedSlide)restoreTextSlide();else if(lastRemovedBible){draft.excludedSlides=lastRemovedBible.excludedSlides;if(lastRemovedBible.songs)draft.songs=lastRemovedBible.songs;draft.previewId=lastRemovedBible.previewId;lastRemovedBible=null;remember();render();}return;}
+ if(a==='delete-preview'){
+  if(activeTextSlide()){deleteTextSlide();return;}
+  const selected=deckFor(draft).find(s=>s.id===draft.previewId);if(!selected)return;
+  deleteFromItem(()=>removeGroups(draft,[groupKey(selected)]));
+  toast((selected.song?'Song':'Slide')+' deleted from this show.',undoAction());return;
+ }
+ if(a==='undo-preview'){undoDeleted();return;}
  if(a==='deck-mode-item'||a==='deck-mode-live'){setDeckMode(a==='deck-mode-live'?'live':'item');return;}
  if(a==='live-deck-jump'){jumpToLiveCard(t);return;}
  if(handleShowAction(a,t))return;
@@ -1551,7 +1558,7 @@ document.addEventListener('click',async ev=>{
  if(a==='reset-text-colors'){const s=activeTextSlide();if(s){s.headingColor='';s.subtitleColor='';s.bodyColor='';s.background='';s.headerColor='';s.accent='';s.scrimColor='';s.lineHeight=null;s.tracking=null;remember();render();}return;}
  if(a==='duplicate-text'){duplicateTextSlide();return;}
  if(a==='delete-text'){deleteTextSlide();return;}
- if(a==='undo-slide'){restoreTextSlide();return;}
+ if(a==='undo-slide'){undoDeleted('textSlides');return;}
  if(a==='slide-earlier'||a==='slide-later'){movePreparedSlide(a==='slide-earlier'?-1:1);return;}
  if(a==='mark-selection'){markSelectedText();return;}
  if(a==='words'){clearSongScratch();tab='words';render();}
@@ -1626,7 +1633,7 @@ document.addEventListener('keydown',ev=>{
 });
 
 function fontOptions(value,follow=false){return (follow?'<option value="">Follow slide font</option>':'')+Object.entries(FONTS).map(([id,f])=>'<option value="'+id+'" '+(value===id?'selected':'')+'>'+f.name+'</option>').join('');}
-let lastRemovedSlide=null,lastRemovedBible=null,selectedTextPhrase='';
+let selectedTextPhrase='';
 function restoreBibleHistory(index){
  const hist=draft.bibleHistory||[],entry=hist[index];if(!entry)return;
  clearSongScratch();
@@ -1656,7 +1663,7 @@ function applySlidePreset(presetId){
 }
 function renderSlides(){
  const s=activeTextSlide();
- $('#panel').innerHTML=slidesPanelMarkup({slide:s,draft,lastRemovedSlide,companionReady:companionReady(),tip,button});
+ $('#panel').innerHTML=slidesPanelMarkup({slide:s,draft,canUndo:!!deletions.last('textSlides'),companionReady:companionReady(),tip,button});
  $('#includePassage').addEventListener('change',ev=>{draft.includePassage=ev.target.checked;remember();renderPreview();renderDeck();});
  if(!s)return;
  $('#textImageFit')?.addEventListener('change',ev=>{s.imageFit=ev.target.value==='cover'?'cover':'contain';remember();renderPreview();renderDeck();});
@@ -1719,8 +1726,39 @@ function duplicatePreviewSlide(){
  }catch(err){toast(err.message);}
 }
 
-function deleteTextSlide(){const s=activeTextSlide();if(!s)return;lastRemovedBible=null;lastRemovedSlide={slide:clone(s),index:draft.textSlides.indexOf(s),order:[...(draft.slideOrder||[])],notes:draft.notes.filter(n=>n.slideId===s.id).map(clone)};draft.notes=draft.notes.filter(n=>n.slideId!==s.id);draft.textSlides=draft.textSlides.filter(x=>x.id!==s.id);draft.slideOrder=(draft.slideOrder||[]).filter(id=>id!=='text-'+s.id);draft.previewId=deckFor(draft)[0]?.id||'';remember();render();toast('Slide deleted. Undo deletion is available beside Organize slides.');}
-function restoreTextSlide(){if(!lastRemovedSlide)return;if(draft.textSlides.length>=200)return toast('Remove a slide before restoring this one.');draft.textSlides.splice(lastRemovedSlide.index,0,lastRemovedSlide.slide);draft.slideOrder=lastRemovedSlide.order;draft.notes.push(...lastRemovedSlide.notes);draft.previewId='text-'+lastRemovedSlide.slide.id;lastRemovedSlide=null;remember();render();}
+// Everything deleted from an item goes through here, so one Undo delete button brings back the last ten, one press at a
+// time, whichever item is open by then.
+function deleteFromItem(work){
+ const show=activeShow(library),before=clone(draft);
+ work();deletions.add({showId:show.id,sceneId:show.activeSceneId,before,after:draft});
+ remember();render();
+}
+const undoAction=()=>({action:{label:'Undo',run:()=>undoDeleted()}});
+function deleteTextSlide(){
+ const s=activeTextSlide();if(!s)return;
+ deleteFromItem(()=>removeGroups(draft,['text-'+s.id]));toast('Slide deleted.',undoAction());
+}
+// Undo opens the item the deletion came from and puts it back there. If that item is gone, it goes into the open one.
+function undoDeleted(kind=''){
+ for(let entry=deletions.last(kind);entry;entry=deletions.last(kind)){
+  const home=undoHome(library,entry);
+  try{
+   if(home){
+    if(home.show.id!==library.activeShowId)switchShow(home.show.id);
+    if(home.sceneId!==home.show.activeSceneId)changeScene(home.sceneId,{quiet:true});
+   }
+   clearSongScratch();
+   const next=cleanDraft(clone(draft)),restored=restoreDeleted(entry,next,!!home);
+   deletions.remove(entry);
+   // Already there, put back another way (Undo move, or added again): the one before it is what the press is for.
+   if(!restored)continue;
+   Object.assign(draft,next);summaryCache=new WeakMap();remember();render();if($('#organizeDialog').open)renderOrganizer();
+   toast('“'+entry.label+'” is back in '+activeScene(activeShow(library)).name+'. The screen is unchanged.');
+  }catch(err){toast(err.message);}
+  return;
+ }
+ render();toast('Nothing left to undo.');
+}
 function movePreparedSlide(delta){const s=deckFor(draft).find(x=>x.id===draft.previewId);if(!s)return;moveGroups(draft,[groupKey(s)],delta);remember();renderDeck();}
 function markSelectedText(){if(!selectedTextPhrase)return toast('Select a word or phrase in the heading, subheading, or body first.');if(selectedTextPhrase.length>200)return toast('Select up to 200 characters for one phrase.');addWord(selectedTextPhrase);}
 
@@ -1730,7 +1768,7 @@ function switchShow(id){
  const show=library.shows.find(s=>s.id===id);if(!show)return;
  clearSongScratch();songState.peekEntryId='';
  ++lookupId;++wordLookupId;lookupBusy=false;library.activeShowId=id;draft=show.draft;
- lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();tab='slides';
+ selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();tab='slides';
  remember();render();
 }
 function renderVerseNavigation(){
@@ -1747,9 +1785,28 @@ function keepPassage(){
  const source=cleanDraft(clone(draft));source.includePassage=true;
  try{const ids=copyGroups(source,draft,slideGroups(source).filter(g=>g.slides[0].type!=='text').map(g=>g.id));draft.previewId=ids[0]||draft.previewId;tab='slides';remember();render();toast('Passage kept as editable slides. You can now look up another passage.');}catch(err){toast(err.message);}
 }
+// Start Sunday: one click for a clean show with this Sunday's date. The show that was open stays in Shows as it is.
+function startSunday(){
+ const title=sundayTitle(),already=library.shows.find(s=>s.draft.title===title);
+ if(already){switchShow(already.id);$('#showsDialog').close();toast('“'+title+'” was already started, so it is open now.');return;}
+ if(library.shows.length>=MAX_SHOWS)throw new Error('Your library has reached 100 shows. Export and remove unused shows first.');
+ const from=activeShow(library),show=sundayShow(from,{order:settings().sundayOrder});
+ library.shows.push(show);switchShow(show.id);$('#showsDialog').close();
+ toast('“'+title+'” is ready with '+show.scenes.length+' empty item'+(show.scenes.length===1?'':'s')+'. “'+(from.draft.title||'Untitled show')+'” is kept in Shows. The screen is unchanged.');
+}
+function sundayTools(){
+ const order=settings().sundayOrder;
+ return '<section class="sunday-start"><div><strong>'+e(sundayTitle())+'</strong><p class="small-note">'+(order.length?'Uses your saved Sunday order: ':'Uses the items of the show that is open, without last week’s slides: ')+e((order.length?order:serviceOrder(activeShow(library))).join(', '))+'.</p></div>'+
+  '<div class="sunday-buttons">'+button('Start Sunday','start-sunday','plus','primary')+(isLocal?button(order.length?'Update saved order':'Save this order','save-sunday-order')+(order.length?button('Forget saved order','forget-sunday-order'):''):'')+'</div></section>';
+}
+async function saveSundayOrder(order){
+ if(!await changeSettings({sundayOrder:order})){toast('The order was not saved. Try again.');return;}
+ renderShows();
+ toast(order.length?'Saved. Start Sunday now always uses these '+order.length+' items.':'Start Sunday now uses the items of the show that is open.');
+}
 function renderShows(){
  const dialog=$('#showsDialog');
- dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">LIBRARY</span><button class="icon-button" data-action="close-shows" aria-label="Close shows">×</button></div><h2 id="showsTitle">Shows</h2><div class="show-library-tools">'+input('newShowName','','placeholder="e.g. Sunday service" maxlength="100" aria-label="New show name"')+button('Create show','new-show','plus','primary')+'</div><div class="show-library-tools">'+input('showSearch',showSearch,'placeholder="Search shows…" aria-label="Search shows"')+button('Import shows','import','upload')+button('Export library','export-library','download')+'</div><p class="small-note">Saved '+(isLocal?'on this computer':'in this browser/profile')+'. Export the library for a backup or to move all shows to another computer.</p>'+(removedShow?button('Undo removed show','undo-show'):'')+'<div id="showList" class="show-list"></div>';
+ dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">LIBRARY</span><button class="icon-button" data-action="close-shows" aria-label="Close shows">×</button></div><h2 id="showsTitle">Shows</h2>'+sundayTools()+'<div class="show-library-tools">'+input('newShowName','','placeholder="e.g. Sunday service" maxlength="100" aria-label="New show name"')+button('Create show','new-show','plus','primary')+'</div><div class="show-library-tools">'+input('showSearch',showSearch,'placeholder="Search shows…" aria-label="Search shows"')+button('Import shows','import','upload')+button('Export library','export-library','download')+'</div><p class="small-note">Saved '+(isLocal?'on this computer':'in this browser/profile')+'. Export the library for a backup or to move all shows to another computer.</p>'+(removedShow?button('Undo removed show','undo-show'):'')+'<div id="showList" class="show-list"></div>';
  $('#showSearch').addEventListener('input',ev=>{showSearch=ev.target.value;renderShowList();});
  $('#newShowName').addEventListener('keydown',ev=>{if(ev.key==='Enter')handleShowAction('new-show');});
  renderShowList();
@@ -1765,7 +1822,7 @@ function openOrganizer(){
 function renderOrganizer(){
  const groups=slideGroups(draft);
  organizerSelection=new Set([...organizerSelection].filter(id=>groups.some(g=>g.id===id)));
- $('#organizeDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SLIDE ORGANIZER</span><button class="icon-button" data-action="close-organizer" aria-label="Close slide organizer">×</button></div><h2 id="organizeTitle">'+e(draft.title)+'</h2><p class="hint">Select slides to move or copy together. Continuation pages stay with their slide. Every verse in a range can be selected and organized separately.</p><div class="organizer-toolbar"><label><input type="checkbox" id="selectAllSlides" '+(groups.length&&organizerSelection.size===groups.length?'checked':'')+'> Select all</label><span id="selectedCount"></span>'+button('Earlier','bulk-earlier')+button('Later','bulk-later')+button('Duplicate','bulk-duplicate')+button('Delete selected slides','bulk-remove','','danger')+(organizerUndo?button('Undo deletion','bulk-undo'):'')+'</div><div class="organizer-transfer"><label for="copyDestination">Copy or move selected to</label><select id="copyDestination">'+destinationOptions()+'</select>'+button('Copy slides','bulk-copy')+button('Move slides','bulk-move')+'</div><div class="organizer-list">'+(groups.length?groups.map((g,i)=>'<div class="organizer-row"><label class="organizer-check"><input type="checkbox" data-group="'+e(g.id)+'" '+(organizerSelection.has(g.id)?'checked':'')+' aria-label="Select '+e(g.title)+'"><span class="index">'+String(i+1).padStart(2,'0')+'</span></label><div class="organizer-description"><strong>'+e(g.title)+'</strong><p>'+e(g.slides.map(s=>s.text).join(' ').slice(0,130))+'</p><span class="small-note">'+g.kind+' · '+g.slides.length+' screen'+(g.slides.length===1?'':'s')+'</span></div><button class="button" data-action="edit-group" data-group-id="'+e(g.id)+'">Edit</button></div>').join(''):'<p class="empty-list">This show is empty. Add a text slide or a Bible passage to get started.</p>')+'</div><p class="small-note">Copying a Bible block creates editable text slides, so a show can contain several passages.</p>';
+ $('#organizeDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SLIDE ORGANIZER</span><button class="icon-button" data-action="close-organizer" aria-label="Close slide organizer">×</button></div><h2 id="organizeTitle">'+e(draft.title)+'</h2><p class="hint">Select slides to move or copy together. Continuation pages stay with their slide. Every verse in a range can be selected and organized separately.</p><div class="organizer-toolbar"><label><input type="checkbox" id="selectAllSlides" '+(groups.length&&organizerSelection.size===groups.length?'checked':'')+'> Select all</label><span id="selectedCount"></span>'+button('Earlier','bulk-earlier')+button('Later','bulk-later')+button('Duplicate','bulk-duplicate')+button('Delete selected slides','bulk-remove','','danger')+(organizerUndo?button('Undo move','bulk-undo'):'')+(deletions.size?button('Undo delete','undo-preview'):'')+'</div><div class="organizer-transfer"><label for="copyDestination">Copy or move selected to</label><select id="copyDestination">'+destinationOptions()+'</select>'+button('Copy slides','bulk-copy')+button('Move slides','bulk-move')+'</div><div class="organizer-list">'+(groups.length?groups.map((g,i)=>'<div class="organizer-row"><label class="organizer-check"><input type="checkbox" data-group="'+e(g.id)+'" '+(organizerSelection.has(g.id)?'checked':'')+' aria-label="Select '+e(g.title)+'"><span class="index">'+String(i+1).padStart(2,'0')+'</span></label><div class="organizer-description"><strong>'+e(g.title)+'</strong><p>'+e(g.slides.map(s=>s.text).join(' ').slice(0,130))+'</p><span class="small-note">'+g.kind+' · '+g.slides.length+' screen'+(g.slides.length===1?'':'s')+'</span></div><button class="button" data-action="edit-group" data-group-id="'+e(g.id)+'">Edit</button></div>').join(''):'<p class="empty-list">This show is empty. Add a text slide or a Bible passage to get started.</p>')+'</div><p class="small-note">Copying a Bible block creates editable text slides, so a show can contain several passages.</p>';
  $('#selectAllSlides').addEventListener('change',ev=>{organizerSelection=new Set(ev.target.checked?groups.map(g=>g.id):[]);renderOrganizer();});
  document.querySelectorAll('[data-group]').forEach(el=>el.addEventListener('change',()=>{if(el.checked)organizerSelection.add(el.dataset.group);else organizerSelection.delete(el.dataset.group);updateOrganizerControls();}));
  updateOrganizerControls();
@@ -1776,10 +1833,13 @@ function updateOrganizerControls(){
  const all=$('#selectAllSlides'),count=slideGroups(draft).length;all.checked=count>0&&organizerSelection.size===count;all.indeterminate=organizerSelection.size>0&&organizerSelection.size<count;
 }
 function handleShowAction(action,t){
- if(!['shows','close-shows','new-show','open-show','duplicate-show','remove-show','undo-show','export-library','organize','close-organizer','bulk-earlier','bulk-later','bulk-duplicate','bulk-remove','bulk-undo','bulk-copy','bulk-move','edit-group'].includes(action))return false;
+ if(!['shows','close-shows','start-sunday','save-sunday-order','forget-sunday-order','new-show','open-show','duplicate-show','remove-show','undo-show','export-library','organize','close-organizer','bulk-earlier','bulk-later','bulk-duplicate','bulk-remove','bulk-undo','bulk-copy','bulk-move','edit-group'].includes(action))return false;
  try{
  if(action==='shows'){renderShows();$('#showsDialog').showModal();}
  else if(action==='close-shows')$('#showsDialog').close();
+ else if(action==='start-sunday')startSunday();
+ else if(action==='save-sunday-order')saveSundayOrder(serviceOrder(activeShow(library)));
+ else if(action==='forget-sunday-order')saveSundayOrder([]);
  else if(action==='export-library'){remember();withImages(library,library.shows).then(file=>downloadJSON(file,'Wordlight-show-library'),err=>toast(err.message));}
  else if(action==='new-show'||action==='duplicate-show'){
   if(library.shows.length>=MAX_SHOWS)throw new Error('Your library has reached 100 shows. Export and remove unused shows first.');
@@ -1808,14 +1868,14 @@ function handleShowAction(action,t){
  }else{
   let notice='';const selected=[...organizerSelection];if(!selected.length)throw new Error('Select one or more slides first.');
   if(action==='bulk-earlier'||action==='bulk-later'){organizerUndo=null;moveGroups(draft,selected,action==='bulk-earlier'?-1:1);}
-  if(action==='bulk-remove'){organizerUndo={source:clone(draft)};removeGroups(draft,selected);organizerSelection.clear();notice=selected.length+' item'+(selected.length===1?'':'s')+' deleted. Undo deletion is available.';}
+  if(action==='bulk-remove'){organizerUndo=null;deleteFromItem(()=>removeGroups(draft,selected));organizerSelection.clear();notice=selected.length+' item'+(selected.length===1?'':'s')+' deleted. Undo delete is available.';}
   if(action==='bulk-duplicate'){organizerUndo=null;organizerSelection=new Set(copyGroups(draft,draft,selected));}
   if(action==='bulk-copy'||action==='bulk-move'){
    const target=bulkDestination(t?.closest('.bulk-bar,.organizer-transfer')?.querySelector('select')?.value);
    if(!target)throw new Error('Choose a destination item or show first.');
    const before=action==='bulk-move'?{source:clone(draft),target:target.draft,targetBefore:clone(target.draft),targetShow:target.show}:null;
    const ids=copyGroups(draft,target.draft,selected);target.show.updated=Date.now();
-   if(before){removeGroups(draft,selected);organizerSelection.clear();organizerUndo=before;notice=selected.length+' item'+(selected.length===1?'':'s')+' moved to '+target.label+'. Undo deletion puts them back.';}
+   if(before){removeGroups(draft,selected);organizerSelection.clear();organizerUndo=before;notice=selected.length+' item'+(selected.length===1?'':'s')+' moved to '+target.label+'. Undo move puts them back.';}
    else{organizerUndo=null;notice=ids.length+' slide'+(ids.length===1?'':'s')+' copied to '+target.label+'.';}
   }
   lastCardClick=null;remember();render();if($('#organizeDialog').open)renderOrganizer();if(notice)toast(notice);
@@ -2232,7 +2292,7 @@ function renderBulkBar(){
  el.innerHTML='<div class="bulk-bar" role="toolbar" aria-label="Selected slides"><strong>'+deckSelection.size+' of '+deck.length+' slide'+(deck.length===1?'':'s')+' selected</strong>'+
   '<button class="button" data-action="deck-all">Select all</button><button class="button" data-action="deck-clear"'+(deckSelection.size?'':' disabled')+'>Clear</button>'+
   '<button class="button" data-action="page-earlier"'+none+'>Earlier</button><button class="button" data-action="page-later"'+none+'>Later</button><button class="button" data-action="page-duplicate"'+none+'>Duplicate</button><button class="button danger" data-action="page-remove"'+none+'>Delete</button>'+
-  (organizerUndo?'<button class="button" data-action="bulk-undo">Undo deletion</button>':'')+
+  (organizerUndo?'<button class="button" data-action="bulk-undo">Undo move</button>':'')+
   '<label class="bulk-destination"><span>To</span><select aria-label="Copy or move selected slides to">'+destinationOptions()+'</select></label><button class="button" data-action="page-copy"'+none+'>Copy</button><button class="button" data-action="page-move"'+none+'>Move</button>'+
   '<button class="button primary" data-action="deck-select">Done</button></div><p class="small-note bulk-note">Click slides to select them. Each slide is selected on its own, including each verse, each blank-line section and each continuation page. Copies become editable text slides. Organize slides works with whole items instead.</p>';
  const select=el.querySelector('select');if(select&&[...select.options].some(o=>o.value===value))select.value=value;
@@ -2253,7 +2313,7 @@ function openItemForSlides(kind){
 }
 // Undo and selections belong to the item they were made in, so leaving it drops them.
 function forgetItemEdits(){
- lastRemovedSlide=null;lastRemovedBible=null;organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
+ organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
 }
 function summaryOf(show,scene){
  if(scene.id===show.activeSceneId)return itemSummary(draft,deckFor(draft));
@@ -2359,7 +2419,7 @@ function changeScene(id,opts={}){
  if(id===show.activeSceneId){if(wasScratch)render();return;}
  ++lookupId;++wordLookupId;lookupBusy=false;switchScene(show,id);draft=show.draft;
  if(!['Song','Empty'].includes(itemSummary(draft,deckFor(draft)).kind))lastSlidesItem.set(show.id,show.activeSceneId);
- lastRemovedSlide=null;lastRemovedBible=null;selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
+ selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
  remember();render();
  if(!opts.quiet)toast(activeScene(show).name+' is in the preview.');
 }
@@ -2376,12 +2436,12 @@ function handleDeckAction(action,t){
    let notice='';const many=n=>n+' slide'+(n===1?'':'s');
    if(action==='page-earlier'||action==='page-later'){organizerUndo=null;moveSlides(draft,selected,action==='page-earlier'?-1:1);}
    if(action==='page-duplicate'){organizerUndo=null;deckSelection=new Set(copySlides(draft,draft,selected));notice=many(selected.length)+' duplicated as editable text slides.';}
-   if(action==='page-remove'){organizerUndo={source:clone(draft)};removeSlides(draft,selected);deckSelection.clear();notice=many(selected.length)+' deleted. Undo deletion is available.';}
+   if(action==='page-remove'){organizerUndo=null;deleteFromItem(()=>removeSlides(draft,selected));deckSelection.clear();notice=many(selected.length)+' deleted. Undo delete is available.';}
    if(action==='page-copy'||action==='page-move'){
     const target=bulkDestination(t?.closest('.bulk-bar')?.querySelector('select')?.value);if(!target)throw new Error('Choose a destination item or show first.');
     const before=action==='page-move'?{source:clone(draft),target:target.draft,targetBefore:clone(target.draft),targetShow:target.show}:null;
     copySlides(draft,target.draft,selected);target.show.updated=Date.now();summaryCache=new WeakMap();
-    if(before){removeSlides(draft,selected);deckSelection.clear();organizerUndo=before;notice=many(selected.length)+' moved to '+target.label+'. Undo deletion puts them back.';}
+    if(before){removeSlides(draft,selected);deckSelection.clear();organizerUndo=before;notice=many(selected.length)+' moved to '+target.label+'. Undo move puts them back.';}
     else{organizerUndo=null;notice=many(selected.length)+' copied to '+target.label+'.';}
    }
    remember();render();if(notice)toast(notice);
@@ -2614,12 +2674,11 @@ function handlePickerAction(action,t,ev){
 }
 
 // Songs: search the song library by any lyric line and FreeShow by title, through the local companion, and copy a song into the show.
-let removedSong=null;
 async function songApi(path,signal){const combined=signal?AbortSignal.any([AbortSignal.timeout(8000),signal]):AbortSignal.timeout(8000);const r=await localFetch(path,{cache:'no-store',signal:combined});const data=await r.json().catch(err=>{if(signal?.aborted)throw err;return {};});if(!r.ok)throw new Error(data.error||'The song library could not be read.');return data;}
 function songCreditLine(song){return [song.meta.author||song.meta.artist,song.meta.copyright,song.meta.ccli?'CCLI '+song.meta.ccli:''].filter(Boolean).join(' · ');}
 function songsInShow(){
  const entries=draft.songs||[];
- return '<h3 class="section-title song-subtitle">In this item</h3>'+(entries.length?entries.map(({entryId,song})=>'<div class="song-entry"><button type="button" class="song-entry-name" data-action="song-preview" data-song-entry="'+e(entryId)+'" title="Click to preview · Double-click to send to screen"><strong>'+e(song.title)+'</strong></button>'+(song.arrangements.length>1?'<select data-song-arrangement="'+e(entryId)+'" aria-label="Arrangement for '+e(song.title)+'">'+song.arrangements.map(a=>'<option value="'+e(a.id)+'" '+(a.id===song.arrangementId?'selected':'')+'>'+e(a.name)+' ('+a.order.length+')</option>').join('')+'</select>':'')+'<button class="button sm" data-action="song-edit" data-song-entry="'+e(entryId)+'">Edit</button><button class="button sm" data-action="song-export" data-song-entry="'+e(entryId)+'">Export</button><button class="button sm danger" data-action="song-remove" data-song-entry="'+e(entryId)+'">Remove</button></div>').join(''):'<p class="small-note">No songs in this item yet.</p>')+(removedSong?button('Undo removed song','song-undo'):'')+'<div class="song-tools">'+button('New song','song-new','plus')+button('Import song file','song-import','upload')+(isLocal?button('Export library','song-library-export','download')+button('Import library','song-library-import','upload'):'')+'</div>';
+ return '<h3 class="section-title song-subtitle">In this item</h3>'+(entries.length?entries.map(({entryId,song})=>'<div class="song-entry"><button type="button" class="song-entry-name" data-action="song-preview" data-song-entry="'+e(entryId)+'" title="Click to preview · Double-click to send to screen"><strong>'+e(song.title)+'</strong></button>'+(song.arrangements.length>1?'<select data-song-arrangement="'+e(entryId)+'" aria-label="Arrangement for '+e(song.title)+'">'+song.arrangements.map(a=>'<option value="'+e(a.id)+'" '+(a.id===song.arrangementId?'selected':'')+'>'+e(a.name)+' ('+a.order.length+')</option>').join('')+'</select>':'')+'<button class="button sm" data-action="song-edit" data-song-entry="'+e(entryId)+'">Edit</button><button class="button sm" data-action="song-export" data-song-entry="'+e(entryId)+'">Export</button><button class="button sm danger" data-action="song-remove" data-song-entry="'+e(entryId)+'">Remove</button></div>').join(''):'<p class="small-note">No songs in this item yet.</p>')+(deletions.last('songs')?button('Undo removed song','song-undo'):'')+'<div class="song-tools">'+button('New song','song-new','plus')+button('Import song file','song-import','upload')+(isLocal?button('Export library','song-library-export','download')+button('Import library','song-library-import','upload'):'')+'</div>';
 }
 function paintSongsInShow(){const el=$('#songsInItem');if(el){el.innerHTML=songsInShow();bindSongEntries();}}
 async function fetchSongCached(id){
@@ -3028,7 +3087,7 @@ async function handleSongAction(action,t,ev){
    }
    return;
   }
-  if(action==='song-remove'&&index>=0){removedSong={entry:draft.songs[index],index};draft.songs=draft.songs.filter(x=>x.entryId!==entryId);remember();render();toast('Song removed from this show. Undo is available in Songs.');return;}
+  if(action==='song-remove'&&index>=0){deleteFromItem(()=>removeGroups(draft,['song-'+entryId]));toast('Song removed from this show.',undoAction());return;}
   if(action==='song-new'){
    pendingNewSong={song:newSong('New song')};openSongEditor('__new__');return;
   }
@@ -3041,7 +3100,7 @@ async function handleSongAction(action,t,ev){
   if(action==='song-import-close'){$('#importDialog')?.close();return;}
   if(action==='song-edit'&&index>=0){openSongEditor(entryId);return;}
   if(action==='song-export'&&index>=0){const song=draft.songs[index].song;downloadJSON(songFile(song),song.title+'.wordlight-song');return;}
-  if(action==='song-undo'&&removedSong){const list=[...(draft.songs||[])];list.splice(Math.min(removedSong.index,list.length),0,removedSong.entry);draft.songs=list;removedSong=null;remember();render();}
+  if(action==='song-undo'){undoDeleted('songs');return;}
  }catch(err){toast(err.message);}
 }
 // While a song is on screen: number keys jump to that verse, C chorus, P pre-chorus, G bridge, T tag, E ending.
@@ -3108,7 +3167,7 @@ function handleSettingsAction(a){
  else if(a==='settings-obs'){openSettings();requestAnimationFrame(()=>$('#obsWsSection')?.scrollIntoView({block:'start'}));}
  else if(a==='settings-getting-started'){$('#settingsDialog').close();reopenGettingStarted();window.scrollTo({top:0});}
  else if(a==='settings-close')$('#settingsDialog').close();
- else if(a==='settings-reset')changeSettings(cleanSettings({standbyPresets:settings().standbyPresets,savedGraphics:settings().savedGraphics}));
+ else if(a==='settings-reset')changeSettings(cleanSettings({standbyPresets:settings().standbyPresets,savedGraphics:settings().savedGraphics,sundayOrder:settings().sundayOrder}));
 }
 // Settings can change from the phone too. Slide numbers depend on them, so a preview that no longer exists moves to a slide that does.
 function receiveSettings(next){

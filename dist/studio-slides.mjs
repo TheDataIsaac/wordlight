@@ -63,7 +63,7 @@ function typeControls(prefix,s){
   '<div class="body-tools"><label><input id="'+prefix+'Bold" type="checkbox" '+(s[prefix+'Bold']?'checked':'')+'> <b>Bold</b></label><label><input id="'+prefix+'Italic" type="checkbox" '+(s[prefix+'Italic']?'checked':'')+'> <i>Italic</i></label></div></div>';
 }
 
-export function slidesPanelMarkup({slide:s,draft,lastRemovedSlide,companionReady,tip,button}){
+export function slidesPanelMarkup({slide:s,draft,canUndo,companionReady,tip,button}){
  const themeObj=THEMES[s?.theme||draft.theme]||THEMES.midnight;
  const headColor=safeColor(s?.headerColor)||safeColor(s?.accent)||themeObj.accent;
  const headingColor=safeColor(s?.headingColor)||themeObj.fg;
@@ -79,7 +79,7 @@ export function slidesPanelMarkup({slide:s,draft,lastRemovedSlide,companionReady
   '<label class="inline-check" title="Keep Bible / pasted passage slides in this item"><input id="includePassage" type="checkbox" '+(draft.includePassage!==false?'checked':'')+'>Include passage</label></div>'+
   '<div class="template-buttons">'+[['title','Title'],['content','Heading + text'],['quote','Quote'],['split','Split layout']].map(([id,name])=>button(name,'template-'+id)).join('')+'</div>'+
   '<p class="mini-label">Quick styles</p>'+presets+
-  (lastRemovedSlide?button('Undo removed slide','undo-slide'):'');
+  (canUndo?button('Undo removed slide','undo-slide'):'');
 
  if(!s){
   return header+'<div class="subtle-card"><strong>Pick a layout or quick style above.</strong><p class="hint">Write with Markdown (headings, bold, highlights, bullets, quotes), customize headers, and add pictures. Turn off “Include passage” for a text-only presentation.</p></div>';

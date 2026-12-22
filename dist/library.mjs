@@ -35,6 +35,8 @@ function cleanScenes(raw){
  for(const s of scenes)if(s!==active&&!s.draft)s.draft=emptyDraft('');
  return {scenes,activeSceneId:active.id};
 }
+// A name Wordlight gave, so the first song or reading put in the item takes its place.
+export const autoItemName=name=>/^(Scene|Item|Song|Bible reading) \d+$/.test(name);
 export function activeScene(show){return show.scenes.find(s=>s.id===show.activeSceneId)||show.scenes[0];}
 export function sceneDraft(show,id){return id===show.activeSceneId?show.draft:show.scenes.find(s=>s.id===id)?.draft||null;}
 export function switchScene(show,id){
@@ -427,7 +429,6 @@ export function undoSplit(show,undo){
 // Puts new content (a song, a passage, text slides) in its own item. The complete draft is built and checked first,
 // size included; only then is an empty current item reused or a new item added and selected. If anything fails,
 // the show is unchanged. Returns the draft now in use.
-const autoItemName=name=>/^(Scene|Item) \d+$/.test(name);
 export function addContent(show,name,fill,{reuseEmpty=true}={}){
  const reuse=reuseEmpty&&isEmptyDraft(show.draft),candidate=reuse?copy(show.draft):newItemDraft(show);
  fill(candidate);
@@ -465,4 +466,32 @@ export function clearItemDraft(show){
  show.draft=newItemDraft(show);
  show.updated=Date.now();
  return previous;
+}
+
+// Start Sunday: a new dated show with the usual items in their usual order and nothing in them, so last week's slides
+// never have to be cleared out by hand. The show it comes from is left exactly as it was.
+// Sunday itself counts as this Sunday, so starting on the morning of the service gives today's show.
+export function comingSunday(now=new Date()){
+ const day=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+ day.setDate(day.getDate()+(7-day.getDay())%7);return day;
+}
+export const sundayTitle=now=>'Sunday '+comingSunday(now).toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
+// The names of a show's items without last week's content: an item named after its song or its Bible reading becomes
+// "Song 1" or "Bible reading 1", and takes the new song's name when that is added. Names the church chose stay.
+const isReference=name=>{try{return !!parseReference(name);}catch{return false;}};
+export function serviceOrder(show){
+ const counts={};
+ return show.scenes.map((scene,i)=>{
+  const draft=sceneDraft(show,scene.id),name=scene.name;
+  const song=(draft.songs||[]).some(s=>s.song.title===name),reading=name===draft.reference||isReference(name);
+  const plain=song?'Song':reading?'Bible reading':'';
+  if(plain){counts[plain]=(counts[plain]||0)+1;return plain+' '+counts[plain];}
+  return /^(Scene|Item) \d+$/.test(name)?'Item '+(i+1):name;
+ });
+}
+// The new items keep the look of the show they come from (design and word styles).
+export function sundayShow(from,{order=[],now=new Date()}={}){
+ const names=order.length?order:serviceOrder(from),title=sundayTitle(now),blank=()=>({...newItemDraft(from),title});
+ const scenes=names.slice(0,MAX_SCENES).map((name,i)=>i?{id:crypto.randomUUID(),name,draft:blank()}:{id:MAIN_SCENE,name});
+ return {id:crypto.randomUUID(),draft:blank(),updated:Date.now(),scenes,activeSceneId:MAIN_SCENE};
 }

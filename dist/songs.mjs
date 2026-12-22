@@ -139,16 +139,18 @@ export const DEFAULT_QUICK_TEXTS=[
 const copyQuickTexts=list=>list.map(item=>({...item}));
 export const MAX_STANDBY_PRESETS=24;
 export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2,
- projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[],standbyPresets:[],savedGraphics:[]};
+ projectorDisplay:'',quickTexts:copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:[],standbyPresets:[],savedGraphics:[],sundayOrder:[]};
 // One Bible setting lives here too: a second version shown under each looked-up verse (for example Yoruba under NKJV).
 export const SECOND_VERSIONS=['kjv','web','asv','bbe','darby','oeb-us','oycb','nkjv'];
 export function cleanSettings(v){
  const s=v&&typeof v==='object'?v:{},flag=(key)=>typeof s[key]==='boolean'?s[key]:DEFAULT_SETTINGS[key],lines=Number(s.linesPerSlide);
  return {linesPerSlide:LINES_PER_SLIDE.includes(lines)?lines:0,hideRepeatMarks:flag('hideRepeatMarks'),allCaps:flag('allCaps'),songFooter:flag('songFooter'),
   resultClick:s.resultClick==='send'?'send':'preview',phoneTap:s.phoneTap==='send'?'send':'select',checkFirst:flag('checkFirst'),searchFreeShow:flag('searchFreeShow'),searchReserve:flag('searchReserve'),secondVersion:SECOND_VERSIONS.includes(s.secondVersion)?s.secondVersion:'',fadeSlides:flag('fadeSlides'),stageNextLines:[0,1,2].includes(Number(s.stageNextLines))?Number(s.stageNextLines):2,
-  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions),standbyPresets:cleanStandbyPresets(s.standbyPresets),savedGraphics:cleanSavedGraphics(s.savedGraphics)};
+  projectorDisplay:cleanProjectorDisplay(s.projectorDisplay),quickTexts:Array.isArray(s.quickTexts)?cleanQuickTexts(s.quickTexts):copyQuickTexts(DEFAULT_QUICK_TEXTS),pinnedVersions:cleanPinnedVersions(s.pinnedVersions),standbyPresets:cleanStandbyPresets(s.standbyPresets),savedGraphics:cleanSavedGraphics(s.savedGraphics),sundayOrder:cleanSundayOrder(s.sundayOrder)};
 }
 const trimmed=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+// The item names a new Sunday show starts with, in order. Empty means the item names of the show that is open.
+function cleanSundayOrder(list){return (Array.isArray(list)?list:[]).map(name=>trimmed(name,80)).filter(Boolean).slice(0,60);}
 function cleanStandbyPresets(list){
  const out=[],ids=new Set();
  for(const raw of Array.isArray(list)?list:[]){

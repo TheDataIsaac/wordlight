@@ -1,9 +1,9 @@
 // Service items (the show's scenes shown as a rundown): new items, kinds, apply-to-all and splitting older mixed items.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {addContent,blankPresentation,itemForSlides,placePassageLast,applyBiblePassage,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds} from './dist/library.mjs';
+import {addContent,blankPresentation,itemForSlides,placePassageLast,applyBiblePassage,clearItemDraft,MAX_SHOW_BYTES,createShow,activeScene,switchScene,addScene,MAX_SCENES,newItemDraft,addItem,itemKind,itemSlideCount,isEmptyDraft,moveScene,applyDesignToAll,undoDesignToAll,wordsToAll,undoWordsToAll,planSplit,splitItem,undoSplit,moveSlides,backgroundAssetIds,cleanLibrary,comingSunday,sundayTitle,serviceOrder,sundayShow} from './dist/library.mjs';
 import {cleanDraft,makeDeck,DEFAULT,snapshot} from './dist/core.mjs';
-import {newSong,editSong} from './dist/songs.mjs';
+import {newSong,editSong,cleanSettings} from './dist/songs.mjs';
 
 const song=(title,lyrics)=>editSong(newSong(title),{lyrics,arrangement:'Verse 1, Chorus'});
 const verses=[1,2,3].map(v=>({bookId:'JHN',book:'John',chapter:3,verse:v,text:'Verse '+v+' about the Word.'}));
@@ -221,4 +221,38 @@ test('Passages and text slides stay in the open item; from a song they go where 
  const later=createShow('Later').draft;Object.assign(later,{includePassage:false,passage:'Old',bibleVerses:[],textSlides:[{id:'t1',heading:'Point'}],passageLayout:'flow'});
  placePassageLast(later);applyBiblePassage(later,{reference:'John 3:16',text:'For God so loved',verses:[{book_id:'JHN',book_name:'John',chapter:3,verse:16,text:'For God so loved'}]},'kjv');
  assert.deepEqual(makeDeck(later).map(s=>s.id),['text-t1','passage-0']);assert.equal(later.previewId,'passage-0');
+});
+
+// ---- Start Sunday ----
+test('Start Sunday takes the date of the coming Sunday, and today when it is Sunday',()=>{
+ assert.equal(sundayTitle(new Date(2026,11,22,9)),'Sunday 27 December 2026');
+ assert.equal(sundayTitle(new Date(2026,11,27,7)),'Sunday 27 December 2026');
+ assert.equal(sundayTitle(new Date(2026,11,28)),'Sunday 3 January 2027','over the end of the year');
+ assert.equal(comingSunday(new Date(2026,11,26,23,59)).getDate(),27);
+});
+test('Start Sunday keeps the order and the look, drops last week\u2019s content and names, and leaves last week\u2019s show alone',()=>{
+ const last=createShow('Sunday 20 December 2026');last.scenes[0].name='Opening prayer';Object.assign(last.draft,{theme:'midnight',fontSize:96});
+ addContent(last,'Way Maker',d=>{d.songs=[{entryId:'s1',song:song('Way Maker','[Verse 1]\nOne\n\n[Chorus]\nTwo')}];},{reuseEmpty:false});
+ addContent(last,'John 3:16',d=>applyBiblePassage(d,{reference:'John 3:16',text:'For God so loved',verses:[{book_id:'JHN',book_name:'John',chapter:3,verse:16,text:'For God so loved'}]},'kjv'),{reuseEmpty:false});
+ addContent(last,'Great Are You',d=>{d.songs=[{entryId:'s2',song:song('Great Are You','[Verse 1]\nOne\n\n[Chorus]\nTwo')}];},{reuseEmpty:false});
+ addItem(last,'Offering');addItem(last,'');
+ const before=JSON.stringify(last);
+ assert.deepEqual(serviceOrder(last),['Opening prayer','Song 1','Bible reading 1','Song 2','Offering','Item 6']);
+ const next=sundayShow(last,{now:new Date(2026,11,22)});
+ assert.equal(JSON.stringify(last),before,'last week\u2019s show is untouched');
+ assert.equal(next.draft.title,'Sunday 27 December 2026');assert.notEqual(next.id,last.id);
+ assert.deepEqual(next.scenes.map(s=>s.name),serviceOrder(last));assert.equal(activeScene(next).name,'Opening prayer');
+ assert.deepEqual([next.draft.theme,next.draft.fontSize],['midnight',96]);
+ for(const scene of next.scenes){const d=scene.draft||next.draft;assert.ok(isEmptyDraft(d),scene.name+' is empty');assert.equal(makeDeck(d).length,0);}
+ // It is a library show like any other, and the first song put into "Song 1" gives the item its name.
+ const saved=cleanLibrary({format:'wordlight-library',version:1,shows:[last,next],activeShowId:next.id});assert.equal(saved.shows[1].scenes.length,6);
+ switchScene(next,next.scenes[1].id);addContent(next,'Oluwa o tobi',d=>{d.songs=[{entryId:'n',song:song('Oluwa o tobi','[Verse 1]\nOne\n\n[Chorus]\nTwo')}];});
+ assert.deepEqual([next.scenes.length,next.scenes[1].name],[6,'Oluwa o tobi']);
+});
+test('A saved Sunday order is used instead of the open show, and is cleaned like every other setting',()=>{
+ const wedding=createShow('Wedding');addItem(wedding,'Vows');
+ const order=cleanSettings({sundayOrder:[' Opening prayer ','',7,'Praise','Sermon']}).sundayOrder;
+ assert.deepEqual(order,['Opening prayer','Praise','Sermon']);
+ assert.deepEqual(sundayShow(wedding,{order}).scenes.map(s=>s.name),order);
+ assert.equal(cleanSettings({sundayOrder:Array(90).fill('x')}).sundayOrder.length,MAX_SCENES);assert.deepEqual(cleanSettings({}).sundayOrder,[]);
 });
