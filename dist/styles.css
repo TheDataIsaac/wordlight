@@ -535,6 +535,10 @@ summary>h3{display:inline}
 .sunday-start strong{font-size:15px}
 .sunday-start p{margin:4px 0 0}
 .sunday-buttons{display:flex;gap:8px;flex-wrap:wrap}
+/* Fix live lyric */
+#lyricDialog{width:min(620px,94vw)}
+#lyricWords{font-size:20px;line-height:1.45}
+.live-song-bar .fix-lyric{margin-left:auto}
 /* Review sung songs */
 #reviewDialog{width:min(640px,94vw)}
 .review-open{margin:2px 0 8px}

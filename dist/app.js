@@ -27,6 +27,7 @@ import {showUpdates,refreshUpdates} from './update-setup.mjs';
 import {createRecentScenes,groupScenes,quickScenes,sceneButton,scenePanelMarkup} from './obs-scenes.mjs';
 import {mountSettingsExtras,updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
+import {storedWords,tidyWords,fixWords,fixLive} from './live-lyric.mjs';
 import {createUndoStack,undoHome,restoreDeleted} from './undo.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
@@ -1613,7 +1614,7 @@ async function sendPreview(base=live.updated){
   if(sent&&songScratch)markSongUsed(songScratch.song.id);
  }
 }
-const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open],#reviewDialog[open]';
+const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open],#reviewDialog[open],#lyricDialog[open]';
 document.addEventListener('keydown',ev=>{
  // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
  if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();togglePalette();return;}
@@ -3000,6 +3001,9 @@ async function markSongChecked(id){
 }
 async function handleSongAction(action,t,ev){
  try{
+  if(action==='song-fix-live'){await openLyricFix();return;}
+  if(action==='song-fix-close'){$('#lyricDialog')?.close();return;}
+  if(action==='song-fix-save'){await saveLyricFix();return;}
   if(action==='song-review-open'){await openSongReview();return;}
   if(action==='song-review-close'){$('#reviewDialog')?.close();return;}
   if(action==='song-review-check'){await markSongChecked(t.dataset.reviewSong);return;}
@@ -3207,7 +3211,7 @@ function paintLiveSongBar(){
   buttons.push('<button class="button'+(part===current.part?' active':'')+'" data-action="song-live-jump" data-live-index="'+i+'" title="Part '+part+': '+e(firstLine)+'">'+(part<=9?'<kbd>'+part+'</kbd>':'')+e(words)+'</button>');
  });
  else live.slides.forEach((s,i)=>{const part=/^(slide|verse)$/i.test(s.song?.section||'')?s.song.position:s.song?.section;if(s.song?.entryId!==current.entryId||(s.page??1)!==1||seen.has(part))return;seen.add(part);const key=sectionKey(s.song)||(typeof part==='number'&&buttons.length<9?String(buttons.length+1):''),name=typeof part==='number'?s.song.section+' '+(buttons.length+1):s.song.section;buttons.push('<button class="button'+((typeof part==='number'?s.song.position===current.position:s.song.section===current.section)?' active':'')+'" data-action="song-live-jump" data-live-index="'+i+'">'+(key?'<kbd>'+key+'</kbd>':'')+e(name)+'</button>');});
- const html='<span class="small-note">'+e(current.title)+'</span>'+buttons.join('');
+ const html='<span class="small-note">'+e(current.title)+'</span>'+buttons.join('')+'<button class="button fix-lyric" data-action="song-fix-live" title="Change the words on screen, in this show and in your song library">Fix live lyric</button>';
  const activeKey=current.entryId+':'+live.index;
  if(html!==lastLiveSongHtml){
   const prevScroll=bar.scrollLeft;
@@ -3217,6 +3221,77 @@ function paintLiveSongBar(){
   lastLiveSongActive=activeKey;
   if(Date.now()-lastSongChipClickAt>500)revealActiveChip(bar,'.button.active');
  }
+}
+
+// Fix live lyric: the words of the slide on screen, changed on the screen first, then in the show and the song library.
+let lyricFix=null;
+async function openLyricFix(){
+ const slide=live.slides[live.index],at=slide?.song;if(!at)return toast('No song is on screen.');
+ // The show's own copy is what was sent. A song sent from search or the phone has none, so the library's is used.
+ const showId=live.showId||'',entry=findSongEntry({showId,sceneId:live.sceneId||MAIN_SCENE,entryId:at.entryId}),songId=at.songId||(entry?.song.source.app==='wordlight'?entry.song.source.id:'');
+ const song=entry?.song||(songId?(await songApi('/api/songs/item?id='+encodeURIComponent(songId))).song:null),words=song&&storedWords(song,slide);
+ if(!words)return toast('The words on screen are different from the saved song. Open the song to edit it, then send it again.');
+ lyricFix={showId,songId,song,words,entryId:at.entryId};
+ let d=$('#lyricDialog');if(!d){
+  d=document.createElement('dialog');d.id='lyricDialog';d.setAttribute('aria-labelledby','lyricTitle');document.body.append(d);
+  d.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();d.querySelector('[data-action=song-fix-save]').click();}});
+ }
+ d.innerHTML='<div class="dialog-top"><span class="eyebrow">'+e(at.title+' · '+at.section)+'</span><button class="icon-button" data-action="song-fix-close" aria-label="Close">×</button></div><h2 id="lyricTitle">Fix live lyric</h2>'+
+  '<textarea id="lyricWords" rows="'+Math.min(12,Math.max(4,words.split('\n').length+1))+'" spellcheck="false" aria-label="Words on screen">'+e(words)+'</textarea>'+
+  '<p class="small-note">Changes the screen at once, on the same slide, then this show'+(songId?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
+  '<div class="timer-actions"><button class="button primary" data-action="song-fix-save" title="Ctrl+Enter">Save and update screen</button>'+button('Cancel','song-fix-close')+'</div>';
+ if(!d.open)d.showModal();
+ $('#lyricWords').focus();
+}
+async function saveLyricFix(){
+ const fix=lyricFix,save=$('[data-action=song-fix-save]');if(!fix||save.disabled)return;
+ const words=tidyWords($('#lyricWords').value),problem=text=>{$('#lyricError').textContent=text;save.disabled=false;};
+ if(!words)return problem('Type the words first. To show nothing, use Hide screen.');
+ if(words===fix.words){$('#lyricDialog').close();return toast('Nothing was changed.');}
+ save.disabled=true;
+ try{
+  fixWords(fix.song,fix.words,words);
+  if(!await fixLyricOnScreen(fix,words))return problem('The screen could not be changed. Press Save again.');
+  const saved=fix.songId?await fixLyricInLibrary(fix,words):{note:'This song is not in your library, so it is fixed in this show only.'};
+  fixLyricInShow(fix,words,saved);
+  $('#lyricDialog').close();lyricFix=null;toast('Lyric fixed. '+saved.note,saved.failed?{sticky:true}:{});
+ }catch(err){problem(err.message||'That could not be saved.');}
+}
+// Someone may step the slides while this is typed or sent, so it is worked out again from the screen as it then stands.
+async function fixLyricOnScreen(fix,words){
+ for(let attempt=0;attempt<4;attempt++){
+  const base=live.updated,next=fixLive(live,fix.song,fix.entryId,fix.words,words);
+  if(next===live||await publish(next,base))return true;
+  await new Promise(done=>setTimeout(done,250));
+ }
+ return false;
+}
+// The library may hold a newer copy, or one without this show's own changes, so only these words are changed in it.
+async function fixLyricInLibrary(fix,words){
+ try{
+  for(let attempt=0;attempt<3;attempt++){
+   const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(fix.songId)),fixed=fixWords(song,fix.words,words);
+   if(!fixed)return {note:'Your song library has different words here, so it was left as it is.'};
+   const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:fixed,expectedModified:song.source.modified})}),data=await r.json().catch(()=>({}));
+   if(r.ok)return {note:'It is saved in your song library too.',before:song.source.modified,after:data.modified};
+   if(r.status!==409)throw new Error(data.error);
+  }
+  throw new Error();
+ }catch(err){return {failed:true,note:'It is not in your song library yet: '+(err.message||'the library could not be reached')+'. Fix it there with Edit in Songs.'};}
+}
+// Every copy of the song in the show that was sent, the item on screen included. A copy that was in step with the
+// library stays in step, so it can still be edited later.
+function fixLyricInShow(fix,words,saved){
+ const show=library.shows.find(s=>s.id===fix.showId);
+ for(const scene of show?.scenes||[])for(const entry of sceneDraft(show,scene.id)?.songs||[]){
+  if(entry.entryId!==fix.entryId&&!(fix.songId&&entry.song.source.id===fix.songId))continue;
+  const fixed=fixWords(entry.song,fix.words,words);if(!fixed)continue;
+  if(saved.after&&fixed.source.modified===saved.before)fixed.source.modified=saved.after;
+  entry.song=fixed;show.updated=Date.now();
+ }
+ if(songScratch){const fixed=songScratch.song.id===fix.songId&&fixWords(songScratch.song,fix.words,words);if(fixed){songScratch.song=fixed;refreshScratchLook();}}
+ summaryCache=new WeakMap();remember();render();
+ if(saved.after){forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);}
 }
 
 // A song started with New song stays out of the rundown until saved, so cancelling leaves nothing behind.

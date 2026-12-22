@@ -108,7 +108,7 @@ export function makeDeck(d){
   const removed=(position,page)=>excluded.has('song-'+entryId+'-'+position+'-'+page);
   for(const page of songSlides(song,entryId,settings(),removed)){
    const footer=settings().songFooter?song.title+' · '+page.section+(page.pages>1?' ('+(page.page+1)+'/'+page.pages+')':''):'';
-   slides.push({id:songSlideId(entryId,page.position,page.page),type:'text',song:{entryId,title:song.title,section:page.section,kind:page.kind,number:page.number,position:page.position,...(page.part?{part:page.part}:{})},text:page.text,title:song.title+' · '+page.section,heading:'',subtitle:'',reference:footer,translation:'',
+   slides.push({id:songSlideId(entryId,page.position,page.page),type:'text',song:{entryId,...(/^wl-/.test(song.id)?{songId:song.id}:{}),title:song.title,section:page.section,kind:page.kind,number:page.number,position:page.position,...(page.part?{part:page.part}:{})},text:page.text,title:song.title+' · '+page.section,heading:'',subtitle:'',reference:footer,translation:'',
     format:cleanTextSlide({id:'song-'+entryId,layout:'content',align:'center',body:'',footer,attribution:credit,bodySize:64,fit:true,fitPadding:d.fitPadding,bold:d.bold,italic:d.italic}),page:page.page+1,pages:page.pages});
   }
  }

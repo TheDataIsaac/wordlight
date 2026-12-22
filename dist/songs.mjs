@@ -221,6 +221,11 @@ function reflow(pages,size){
  }
  return out;
 }
+// One stored slide as it goes on screen: usually one slide, or several when Lines per slide cuts it.
+export function shownPages(text,display=current){
+ const page={text:shownText(text,display),page:0};
+ return (display.linesPerSlide?reflow([page],display.linesPerSlide):[page]).map(p=>p.text);
+}
 // Slide ids carry the split. A page removed or moved at one split never points at different words at another.
 export const songSlideId=(entryId,position,page,display=current)=>'song-'+entryId+'-'+position+'-'+page+(display.linesPerSlide?'-x'+display.linesPerSlide:'');
 // A page removed from the deck stays out however the song is split. `removed` says so by its typed position and page.
