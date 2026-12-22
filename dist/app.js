@@ -325,7 +325,7 @@ document.addEventListener('keydown',ev=>{const menu=$('#setupMenu');if(ev.key===
 // Live only rearranges the same live controls with styles (body.live-only), so every button and shortcut works the same.
 function setLiveOnly(on){
  if(on===liveOnly)return;
- leaveStrip();liveOnly=on;
+ leaveStrip();showScenePanel(false);liveOnly=on;
  try{sessionStorage.setItem('wordlight-live-only',on?'1':'');}catch{}
  document.activeElement?.blur?.();
  paintLiveOnly();renderDeck();renderLive();
@@ -3804,12 +3804,15 @@ document.addEventListener('pointerdown',ev=>{
  if(ev.target?.closest?.('#liveSongBar [data-action="song-live-jump"]'))lastSongChipClickAt=Date.now();
 },true);
 // On a wide window the panel covers the sidebar and preview and leaves the live copy, its scenes and Hide screen free.
+// In Live only it covers the next slide instead, for the same reason.
 function placeScenePanel(){
  if(obsScenePanel.hidden)return;
  const main=$('.main')?.getBoundingClientRect(),column=$('.live-column')?.getBoundingClientRect();if(!main||!column)return;
+ const next=liveOnly?$('.next-column').getBoundingClientRect():null,over=next&&next.left>column.left;
  const beside=column.left-main.left>200,top=Math.max(8,main.top+4);
  obsScenePanel.style.top=top+'px';
  obsScenePanel.style.maxHeight='calc(100vh - '+(top+8)+'px)';
+ obsScenePanel.style.left=over?next.left-6+'px':'';
  obsScenePanel.style.right=(beside?innerWidth-column.left+6:8)+'px';
 }
 function showScenePanel(open){

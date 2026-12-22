@@ -540,6 +540,11 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
   assert.equal(await run("document.querySelector('.obs-now strong').textContent"),'Section · 6','the scene OBS is on is named beside the live copy');
   const quickRow="[...document.querySelectorAll('#liveObsBar .obs-quick [data-obs-scene]')].map(b=>b.dataset.obsScene).join('|')";
   assert.equal(await run(quickRow),'Camera 1|Section · 6','the camera and the scene just picked stay on show');
+  // In Live only the full list opens over the next slide, so the slide on screen and Hide screen stay in reach.
+  await run("document.querySelector('#liveOnlyToggle').click()");assert.equal(await run("document.querySelector('#obsScenePanel').hidden"),true);
+  await run("document.querySelector('[data-obs-all]').click()");
+  assert.deepEqual(await run(`(()=>{const p=document.querySelector('#obsScenePanel'),r=p.getBoundingClientRect(),clear=s=>{const b=document.querySelector(s).getBoundingClientRect();return b.right<=r.left||b.top>=r.bottom;};return {shown:!p.hidden,sideways:p.scrollWidth-p.clientWidth,live:clear('#liveStage'),scenes:clear('#liveObsBar')};})()`),{shown:true,sideways:0,live:true,scenes:true});
+  await run("document.querySelector('#liveOnlyToggle').click()");await run("document.querySelector('[data-obs-all]').click()");
   // Going back and forth between the two never moves either button.
   await run("document.querySelector('#liveObsBar [data-obs-scene=\"Camera 1\"]').click()");
   await until("document.querySelector('#liveObsBar .obs-quick .active')?.dataset.obsScene==='Camera 1'",'back on the camera in one press');
