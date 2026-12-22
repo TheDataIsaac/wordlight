@@ -583,17 +583,22 @@ function renderDeck(){
  const groups=songGroups(deck);
  const cards=deck.map((s,i)=>{
   const group=groups.get(s.id);
-  return '<button class="slide-card '+(active.previewId===s.id?'active':'')+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+(group?.starts?' group-start':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+cardFace(s,i,active.theme,group)+'</button>';
+  return '<button class="slide-card'+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+(group?.starts?' group-start':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+cardFace(s,i,active.theme,group)+'</button>';
  }).join('')+(scratching?'':'<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>');
- if(drawnDecks.get(el)!==cards){
-  const left=el.scrollLeft,focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
-  drawnDecks.set(el,cards);el.innerHTML=cards;
+ // The cards are drawn again only when one of them changed; choosing a slide just moves the mark.
+ const redraw=drawnDecks.get(el)!==cards,marked=el.querySelector('.slide-card.active');
+ if(redraw||marked?.dataset.slide!==active.previewId){
+  const left=el.scrollLeft;
+  if(redraw){
+   const focused=document.activeElement?.closest?.('.slide-card')?.dataset.slide;
+   drawnDecks.set(el,cards);el.innerHTML=cards;
+   if(focused)el.querySelector('[data-slide="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
+  }else marked?.classList.remove('active');
+  const card=active.previewId?el.querySelector('[data-slide="'+CSS.escape(active.previewId)+'"]'):null;card?.classList.add('active');
   if(!el.dataset.scrollMemory){el.dataset.scrollMemory='1';el.addEventListener('scroll',()=>{if(deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);},{passive:true});}
   const key=scratching?'scratch:'+songScratch.song.id:deckKey(),saved=key===deckScrollItem&&left?left:deckScrolls.get(key);deckScrollItem=key;
-  el.scrollLeft=saved??0;
-  const card=el.querySelector('.slide-card.active');
+  if(redraw)el.scrollLeft=saved??0;
   if(card&&(card.offsetLeft<el.scrollLeft||card.offsetLeft+card.offsetWidth>el.scrollLeft+el.clientWidth))el.scrollLeft=Math.max(0,card.offsetLeft-24);
-  if(focused)el.querySelector('[data-slide="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
  }
  syncDeckLivePin();renderBulkBar();refreshActiveRow();
 }
