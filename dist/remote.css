@@ -134,6 +134,8 @@ textarea{padding:10px 12px;resize:vertical}
 .slides li{margin-bottom:8px}
 .slides button{width:100%;text-align:left;padding:10px 12px;min-height:56px;display:block}
 .slides button[aria-pressed="true"]{border-color:var(--pick);background:var(--pick-soft);box-shadow:inset 0 0 0 1px var(--pick)}
+/* Room for the bars above and below when the live slide is brought into view. */
+#screenSlides button{scroll-margin:140px 0 170px}
 .slides .title{display:block;font-weight:600}
 .slides .text{display:block;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .slides .on-air{float:right;background:var(--live);color:var(--live-text);font-size:12px;font-weight:700;letter-spacing:.08em;padding:2px 6px;border-radius:5px;margin-left:6px}

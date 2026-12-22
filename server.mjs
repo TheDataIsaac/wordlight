@@ -8,13 +8,13 @@ import {createSongStore,nativeId} from './song-store.mjs';
 import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';
 import {cleanGraphics} from './dist/graphics.mjs';
-import {cleanTimer} from './dist/timer.mjs';
+import {settleTimer} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby} from './dist/core.mjs';
+import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,noteLive,freshSince,liveOpParts,lateHide,sameDeck} from './dist/core.mjs';
 import {cleanLibrary,activeShow,backgroundAssetIds} from './dist/library.mjs';
 import {createApiBible} from './apibible.mjs';
 import {createBibleLibrary} from './bibles.mjs';
@@ -518,7 +518,7 @@ async function handleBridge(req,res,url){
    // Never replace a newer screen (for example one sent from the local studio) with an older one.
    if(!(Number(update.live.updated)>Number(state.live.updated||0))){json(res,409,{error:'The companion already has a newer screen.',liveUpdated:state.live.updated||0},cors);return;}
    // Graphics and standby belong to the local studio (they refer to images/scenes here), so a web studio screen keeps them.
-   const previous=state;state={...state,live:{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)}};
+   const previous=state;state={...state,live:noteLive(state.live,{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)})};
    try{await persistLive();}catch{state=previous;json(res,500,{error:'The companion could not save the screen.'},cors);return;}
    broadcast();json(res,200,{ok:true,liveUpdated:state.live.updated,viewers},cors);
   });return;
@@ -760,14 +760,14 @@ async function handle(req,res){
  }
  if(url.pathname==='/api/assets'||url.pathname.startsWith('/api/assets/')){await handleAssets(req,res,url);return;}
  // Output pages (OBS, the projector) ask for the screen only, so a large library is never sent to each of them.
- if(req.method==='GET'&&url.pathname==='/api/state'){await jsonFor(req,res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live}:{...state,writeId:lastWriteId});return;}
+ if(req.method==='GET'&&url.pathname==='/api/state'){await jsonFor(req,res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live,serverNow:Date.now()}:{...state,writeId:lastWriteId,serverNow:Date.now()});return;}
  if(req.method==='GET'&&url.pathname==='/api/events'){
   const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector'),isWindow=view==='output'&&!isProjector&&url.searchParams.has('window');
   const wantsDelta=url.searchParams.get('delta')==='1';
   viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   // "retry" makes a page that lost the stream try again after half a second, not the browser's usual three.
-  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,settings:settings(),build:APP_BUILD,...(view==='studio'?{obs:obsWs.status(),viewers:{...viewers},...(saveProblem?{saveProblem:true}:{})}:{})})+'\n\n');
+  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,serverNow:Date.now(),settings:settings(),build:APP_BUILD,...(view==='studio'?{obs:obsWs.status(),viewers:{...viewers},...(saveProblem?{saveProblem:true}:{})}:{})})+'\n\n');
   clients.add(res);if(wantsDelta)deltaClients.add(res);if(view==='studio')studioClients.add(res);
   scheduleViewersPush();
   syncHeartbeat();
@@ -865,28 +865,36 @@ async function handle(req,res){
    await inStateQueue(async()=>{
     // A tab that has not seen the newest library must not replace it. Its base is the save it last knew about.
     if(update.library&&Number(update.baseSavedAt)!==Number(state.library?.savedAt||0)){answer={stale:true};return;}
-    // A slide change made from an older screen, or arriving after a newer one, must not move the screen back.
-    const current=Number(state.live?.updated||0);
-    if(update.liveOp&&!update.live){
-     const incoming=Number(update.liveOp.updated);
-     if((update.base!==undefined&&Number(update.base)!==current)||(Number.isFinite(incoming)&&incoming<=current)){
-      if(!update.library&&!update.draft){answer={ok:true,superseded:true};return;}
-      delete update.liveOp;
+    // A change made from an older screen must not undo a newer one. base is the screen it was made from: it is refused
+    // if a part it touches has changed since, so a timer started meanwhile never holds up the next slide. Without a
+    // base only its own time can be compared. Hide and Blackout are never refused: they go on top of the newer screen.
+    const current=Number(state.live?.updated||0),based=update.base!==undefined,change=update.live||update.liveOp;
+    if(change){
+     const parts=update.live?(Array.isArray(update.live.slides)&&sameDeck(update.live,state.live)?['screen','look']:['screen']):liveOpParts(change);
+     if(based?!freshSince(state.live,update.base,parts):Number.isFinite(Number(change.updated))&&Number(change.updated)<=current){
+      const hide=update.live?null:lateHide(state.live,change,update.base);
+      if(hide)update.liveOp=hide;
+      else if(!update.library&&!update.draft){answer={ok:true,superseded:true};return;}
+      else{delete update.live;delete update.liveOp;}
      }
     }
-    const incoming=Number(update.live?.updated);
-    if(update.live&&((update.base!==undefined&&Number(update.base)!==current)||(Number.isFinite(incoming)&&incoming<=current))){
-     if(!update.library&&!update.draft){answer={ok:true,superseded:true};return;}
-     delete update.live;
-    }
+    // This computer's clock numbers the screens. A laptop's own time is used only when it gave no base, and never more
+    // than a minute ahead, so a fast clock cannot number the screens far into the future.
+    const ownTime=based?NaN:Number(change?.updated),stamp=Math.max(Number.isFinite(ownTime)?Math.min(ownTime,Date.now()+60000):Date.now(),current+1);
     let nextLibrary=state.library,nextDraft=state.draft,nextLive=state.live,liveOpToSend=null;
     if(update.library){nextLibrary=cleanLibrary(update.library);nextDraft=activeShow(nextLibrary).draft;}
     else if(update.draft){nextDraft=cleanDraft(update.draft);nextLibrary=cleanLibrary(state.library);activeShow(nextLibrary).draft=nextDraft;}
-    if(update.live){if(!validLive(update.live))throw new Error('Invalid live slide data.');nextLive={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)};}
+    if(update.live){
+     if(!validLive(update.live))throw new Error('Invalid live slide data.');
+     nextLive={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack),updated:stamp};
+     if(nextLive.timer!==undefined)nextLive.timer=settleTimer(state.live.timer,nextLive.timer,update.clientNow);
+     // A timer, lower third, graphic or standby screen changed since the base stays as it is now.
+     if(based)for(const part of ['timer','lowerThird','graphics','standby'])if(!freshSince(state.live,update.base,[part]))nextLive[part]=state.live[part];
+    }
     else if(update.liveOp){
      const rawOp=update.liveOp;
-     const cleanOp={...rawOp,base:current,updated:Math.max(Number.isFinite(Number(rawOp.updated))?Number(rawOp.updated):Date.now(),current+1)};
-     if(cleanOp.timer!==undefined)cleanOp.timer=cleanTimer(cleanOp.timer);
+     const cleanOp={...rawOp,base:current,updated:stamp};
+     if(cleanOp.timer!==undefined)cleanOp.timer=settleTimer(state.live.timer,cleanOp.timer,update.clientNow);
      if(cleanOp.lowerThird!==undefined)cleanOp.lowerThird=cleanLowerThird(cleanOp.lowerThird);
      if(cleanOp.graphics!==undefined)cleanOp.graphics=cleanGraphics(cleanOp.graphics);
      if(cleanOp.standby!==undefined)cleanOp.standby=cleanStandby(cleanOp.standby);
@@ -896,10 +904,13 @@ async function handle(req,res){
      nextLive=applied;liveOpToSend=cleanOp;
     }
     else nextLive=wordsOnLive(state.live,state.library,nextLibrary);
+    noteLive(state.live,nextLive);
     const previous=state,previousWrite=lastWriteId;state={app:'wordlight',library:nextLibrary,draft:nextDraft,live:nextLive};if(update.library)lastWriteId=String(update.writeId||'').slice(0,64);
     // A screen change goes out first: a locked or full disk must never stop the projector. Shows are saved first,
     // because a library that could not be written must not be reported as saved.
-    if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);answer={ok:true,updated:nextLive.updated,saveFailed:!await keepScreen()};return;}
+    if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);
+     // base, and the change as it was made here, let the sender see whether another change went in just before its own.
+     answer={ok:true,updated:nextLive.updated,base:current,...(liveOpToSend?{liveOp:liveOpToSend}:{timer:nextLive.timer}),saveFailed:!await keepScreen()};return;}
     // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
     try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
     if(update.library||update.draft){remote.showsChanged?.();announceShowsSaved();}
@@ -929,7 +940,7 @@ async function handle(req,res){
 for(const file of ['remote-setup.mjs','qr.mjs'])allowed.set('/'+file,file);
 // The phone remote's screen changes: change(state) decides the new screen inside the session queue (or returns nothing
 // to leave it alone). A failed save puts the previous state back.
-function commitLive(change){return inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live};broadcast(diffLiveOp(prev,live));await keepScreen();});}
+function commitLive(change){return inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live:noteLive(prev,live)};broadcast(diffLiveOp(prev,live));await keepScreen();});}
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;

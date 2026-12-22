@@ -197,6 +197,48 @@ export function cleanStandby(v){
  return asset||obsScene||label?{id,label,assetId:asset,obsScene}:{id:'',label:'',assetId:'',obsScene:''};
 }
 const sameStandby=(a,b)=>{const x=cleanStandby(a),y=cleanStandby(b);return x.id===y.id&&x.label===y.label&&x.assetId===y.assetId&&x.obsScene===y.obsScene;};
+// When each part of the screen last changed, kept beside the live object and never sent or saved. `updated` moves on
+// with every change, so on its own it cannot tell a timer start from a new slide. A press made from an older copy of
+// the screen is still good while the parts it touches have not changed since that copy. After a restart nothing is
+// known about the parts, so all of them count as changed at `updated`, which is the strict answer.
+const sameValue=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+export const sameDeck=(a,b)=>a.slides.length===b.slides.length&&sameValue(a.slides,b.slides)&&(a.showId||'')===(b.showId||'')&&(a.sceneId||'')===(b.sceneId||'');
+const SAME_PART={
+ // What the audience reads: the slides, which one is up, and whether it is hidden.
+ screen:(a,b)=>a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&sameDeck(a,b),
+ look:(a,b)=>sameValue(a.style,b.style),
+ timer:(a,b)=>sameValue(a.timer,b.timer),
+ lowerThird:(a,b)=>sameValue(a.lowerThird,b.lowerThird),
+ graphics:(a,b)=>sameValue(a.graphics,b.graphics),
+ standby:(a,b)=>sameStandby(a.standby,b.standby)
+};
+const partTimes=new WeakMap();
+const changedAt=(live,part)=>partTimes.get(live)?.[part]??Number(live?.updated||0);
+// Call for every new live screen, with the one it replaces.
+export function noteLive(prev,next){
+ if(next!==prev)partTimes.set(next,Object.fromEntries(Object.entries(SAME_PART).map(([part,same])=>[part,same(prev,next)?changedAt(prev,part):Number(next.updated||0)])));
+ return next;
+}
+// Whether these parts are still as they were on the copy of the screen numbered `base`.
+export function freshSince(live,base,parts=['screen']){
+ return Number(base)<=Number(live?.updated||0)&&parts.every(part=>Number(base)>=changedAt(live,part));
+}
+// The parts a small change touches. Lit words belong to the slide they were lit on.
+export function liveOpParts(op){
+ const parts=['timer','lowerThird','graphics','standby'].filter(part=>op[part]!==undefined);
+ if(op.highlights!==undefined)parts.push('look');
+ if(op.highlights!==undefined||['index','blank','blankBlack'].some(key=>op[key]!==undefined))parts.push('screen');
+ return parts;
+}
+// A Hide or Blackout is never refused, however old the screen it was pressed on. This makes it a change to the screen as
+// it is now: only the hiding, with any other part nobody has touched since. A blackout stays black. Null means the
+// change does not hide, so it can be refused.
+export function lateHide(live,op,base){
+ if(op.index!==undefined||op.blank===false||(op.blank!==true&&op.blankBlack!==true))return null;
+ const hide={blank:true,blankBlack:op.blankBlack===true||!!(live.blank&&live.blankBlack)};
+ for(const part of ['timer','lowerThird','graphics','standby'])if(op[part]!==undefined&&freshSince(live,base,[part]))hide[part]=op[part];
+ return hide;
+}
 // Applies a small live screen delta (next slide, hide/show, standby, timer, lower third, graphics, lit words)
 // without cloning or resending the whole slide deck. Returns a new live object sharing unchanged slides.
 export function applyLiveOp(live,op){
@@ -237,9 +279,9 @@ export function diffLiveOp(prev,next){
  if(next.blank!==prev.blank)op.blank=!!next.blank;
  if(!!next.blankBlack!==!!prev.blankBlack)op.blankBlack=!!next.blankBlack;
  if(!sameStandby(prev.standby,next.standby))op.standby=cleanStandby(next.standby);
- if(next.timer!==prev.timer)op.timer=next.timer;
- if(next.lowerThird!==prev.lowerThird)op.lowerThird=next.lowerThird;
- if(next.graphics!==prev.graphics)op.graphics=next.graphics;
+ if(!sameValue(next.timer,prev.timer))op.timer=next.timer;
+ if(!sameValue(next.lowerThird,prev.lowerThird))op.lowerThird=next.lowerThird;
+ if(!sameValue(next.graphics,prev.graphics))op.graphics=next.graphics;
  if(highlights)op.highlights=highlights;
  return op;
 }

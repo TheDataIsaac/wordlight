@@ -2,7 +2,7 @@ import {freshPresentationFiles,refreshedOutputURL} from './refresh.mjs';
 import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
-import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
+import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle,clockDifference} from './timer.mjs';
 import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,itemForSlides,placePassageLast,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow,autoItemName as autoName,serviceOrder,sundayShow,sundayTitle} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
@@ -33,7 +33,7 @@ import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
 import {slidesPanelMarkup,applyMarkdownFormat} from './studio-slides.mjs';
 import {songViewControlsMarkup,songResultsMarkup,songSplitPreviewMarkup,songDetailMarkup,songReviewMarkup} from './studio-songs.mjs';
-import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
+import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sameDeck,cleanStandby,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -105,6 +105,10 @@ let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
 // The live song, OBS, rundown and live-bar caches. Up here because the first draw runs before the rest of this file has loaded.
 let lastLiveObsHtml='',lastScenePanelHtml='',lastRundownHtml='',lastScreenToggleKey='',lastLiveBarHtml='',lastSyncedLive=0,companionPoll=null;
 let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0;
+// Timers run on the companion's clock. On the church laptop, which drives Wordlight on another computer, clockOffset is
+// how far that clock is ahead of this one (0 on the computer Wordlight runs on).
+let clockOffset=0,clockWarned=false;
+const serverNow=()=>Date.now()+clockOffset;
 // The app's name, and the companion's version and build (from /api/health); a review copy is labelled in every render.
 const APP_NAME='Wordlight · Church Media';let appInfo=null;
 // Slide strip scroll per item (keyed by show and item, since the first item's id repeats between shows): kept while
@@ -163,7 +167,7 @@ function setOffline(lost){
  if(isOutput)return;
  if(!lost){clearTimeout(offlineTimer);offlineTimer=null;$('#offlineBanner')?.remove();document.body.classList.remove('studio-offline');return;}
  if(offlineTimer||$('#offlineBanner'))return;
- offlineTimer=setTimeout(()=>{offlineTimer=null;if($('#offlineBanner'))return;const b=document.createElement('div');b.id='offlineBanner';b.setAttribute('role','alert');document.body.classList.add('studio-offline');b.textContent='Wordlight isn’t answering. The projector and OBS keep the last slide, but sends won’t reach them. If this doesn’t clear in 30 seconds, double-click Wordlight on the Desktop.';document.body.append(b);},3000);
+ offlineTimer=setTimeout(()=>{offlineTimer=null;if($('#offlineBanner'))return;const b=document.createElement('div');b.id='offlineBanner';b.setAttribute('role','alert');document.body.classList.add('studio-offline');b.textContent='Wordlight isn’t answering. The projector and OBS keep the last slide, but sends won’t reach them. Check the connection, or restart Wordlight or the church laptop link.';document.body.append(b);},3000);
 }
 function setSaveStatus(text){saveStatusText=text;const el=$('#saveStatus');if(el)el.textContent=text;}
 // Output pages need only the screen on air, not the library.
@@ -203,11 +207,16 @@ function startListeningHooks(){
   // selected (a word study, say). A newer lookup replaces the first click's one, which then returns false.
   send:async reference=>{const base=live.updated;if(!await lookupPassage(0,{reference,fromResult:true}))return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));}});
 }
+// After a send with no answer: shows what the companion really has on screen, or says that it cannot be reached.
+async function checkScreen(){
+ if(!$('#offlineBanner'))toast('No answer from Wordlight yet. Checking what is on screen…',{sticky:true});
+ if(await reconcileWithCompanion())toast('Wordlight answered. The live view shows what is on screen now.');else setOffline(true);
+}
 async function publish(next,base){
  next.timer=cleanTimer(next.timer||live.timer);next.lowerThird=cleanLowerThird(next.lowerThird||live.lowerThird);next.graphics=cleanGraphics(next.graphics||live.graphics);next.standby=cleanStandby(next.standby!==undefined?next.standby:live.standby);next.blankBlack=next.blank?!!(next.blankBlack!==undefined?next.blankBlack:false):false;next.updated=Math.max(Date.now(),Number(live.updated||0)+1);
  // Small live changes (next slide, hide/show, timer, lower third, graphics, lit words) travel as a tiny delta op
  // instead of serializing and uploading the entire slide deck.
- const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null;
+ const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null,madeFrom=Number(live.updated||0);
  if(!liveOp){
   const size=JSON.stringify(next).length,mb=n=>(n/1e6).toFixed(1)+' MB';
   if(isLocal&&size>24e6){toast('This deck is too large to send ('+mb(size)+'; the companion accepts 24 MB). Split it into scenes. The screen is unchanged.');return false;}
@@ -219,13 +228,23 @@ async function publish(next,base){
   // A send that takes longer than usual (a busy computer) shows "sending…" by LIVE, so the operator waits for it
   // instead of pressing again.
   let answer;const slow=setTimeout(()=>document.body.classList.add('live-sending'),400);
-  try{answer=await apiWrite(liveOp?{liveOp,base}:{live:next,...(base!==undefined?{base}:{})});localReachable=true;}catch(err){
+  try{answer=await apiWrite({...(liveOp?{liveOp}:{live:next}),...(base!==undefined?{base}:{}),clientNow:serverNow()});localReachable=true;}catch(err){
    // Wordlight answered and said no: say why, not that it is disconnected.
    if(err.status){toast('Not sent: '+(err.detail?.error||'Wordlight could not take this slide.')+' The screen is unchanged.',{sticky:true});return false;}
-   localReachable=false;if(!$('#offlineBanner'))toast('The local app is disconnected. The screen has kept its last slide. Start Wordlight again from the Desktop if this stays.',{sticky:true});return false;}
+   // No answer: the slide may or may not have gone up, so the screen itself is asked before anything is said about it.
+   localReachable=false;checkScreen();return false;}
   finally{clearTimeout(slow);document.body.classList.remove('live-sending');}
   if(answer.superseded){toast('The screen just changed. Check it and press again.');reconcileWithCompanion();return false;}
   if(answer.updated)next.updated=answer.updated;
+  if(answer.liveOp?Number(live.updated||0)===answer.liveOp.base:answer.base===madeFrom){
+   // Taken as the companion made it, on its own clock.
+   if(answer.liveOp)next=applyLiveOp(live,answer.liveOp)||next;else if(answer.timer)next.timer=answer.timer;
+  }else if(answer.base!==undefined){
+   // Another change went in just before this one, such as a timer from the phone. The companion has them together; the
+   // live stream may have brought that here already.
+   if(Number(live.updated||0)<Number(answer.updated))await reconcileWithCompanion();
+   next=live;
+  }
   if(answer.saveFailed)showSaveProblem(true);
  }
  // The live stream may already have delivered something newer, such as a phone tap made in the same moment.
@@ -779,10 +798,16 @@ function refreshActiveRow(){
  const name=$('#itemName');if(name&&document.activeElement!==name&&name.value!==scene.name)name.value=scene.name;
 }
 const drawnDecks=new WeakMap();
-function toggleBlank(){publishChange({...live,blank:!live.blank,blankBlack:false});}
-function toggleBlackout(){
+// Hiding goes at once, even with a Next still on its way, and drops the presses waiting behind it. Wordlight never
+// refuses it. Showing the slide again waits for that Next, so it brings back the right one.
+async function toggleBlank(){
+ const blank=!live.blank;if(blank)movesWaiting=0;else await stopMoves();
+ publishChange({...live,blank,blankBlack:false});
+}
+async function toggleBlackout(){
+ const show=live.blank&&live.blankBlack;if(show)await stopMoves();else movesWaiting=0;
  const hasStandby=!!(live.standby?.assetId||live.standby?.obsScene);
- if(live.blank&&live.blankBlack)publishChange({...live,blank:hasStandby,blankBlack:false});
+ if(show)publishChange({...live,blank:hasStandby,blankBlack:false});
  else publishChange({...live,blank:true,blankBlack:true});
 }
 async function selectStandby(preset,{hideNow=false,quiet=false}={}){
@@ -1618,7 +1643,7 @@ document.addEventListener('click',async ev=>{
  else if(a==='send'){
   // While a passage is still loading, the preview holds the one before it, which must not go up in its place.
   if(!songScratch&&lookupBusy&&!verseStepping&&draft.previewId.startsWith('passage'))return toast('Still finding that passage. Press again in a moment.');
-  const next=currentSnapshot(),sent=await publish(next);
+  const next=currentSnapshot(),sent=await publish(next,live.updated);
   if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(songScratch?songScratch.song.title:'Your preview',sent));}
  }
  else if(a==='present')present();
@@ -1643,7 +1668,28 @@ document.addEventListener('click',async ev=>{
  else if(a==='live-only-toggle')setLiveOnly(!liveOnly);
  else if(a==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast('Use your browser’s full-screen shortcut instead.');}}
 });
-function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
+// Next and Previous go one at a time. Presses made while one is on its way wait (at most 20) and then go together, from
+// the slide that one reached. They are dropped if it was refused, or if anything else has moved or hidden the screen.
+let moving=null,movesWaiting=0;
+function moveLive(delta,reveal=false){
+ if(!live.slides.length)return;
+ if(moving){movesWaiting=Math.max(-20,Math.min(20,movesWaiting+delta));return;}
+ moving=runMoves(delta,reveal).finally(()=>{moving=null;movesWaiting=0;});
+}
+async function runMoves(delta,reveal){
+ if(live.blank)toast('The screen is hidden. Press B to bring it back.');
+ for(let step=delta;step;step=movesWaiting,movesWaiting=0){
+  const from=live,index=Math.max(0,Math.min(live.slides.length-1,live.index+step));
+  if(!await publishChange({...live,index}))return;
+  if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  if(live.index!==index||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+ }
+}
+// Showing the slide again waits for the step in front of it, but never long: a link may have gone quiet.
+async function stopMoves(){
+ if(!moving)return;
+ movesWaiting=0;await Promise.race([moving.catch(()=>{}),new Promise(r=>setTimeout(r,1500))]);
+}
 $('#importFile').addEventListener('change',async ev=>{
  const file=ev.target.files[0];if(!file)return;
  try{if(file.size>EXPORT_LIMIT)throw new Error('That file is too large (maximum 250 MB).');const raw=JSON.parse(await file.text());
@@ -1675,13 +1721,15 @@ document.addEventListener('keydown',ev=>{
  if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else togglePalette();return;}
  if(document.querySelector(MODAL_LOCK_DIALOGS))return;
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
- if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else sendPreview();return;}
+ if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(ev.repeat)return;if(liveOnly)toast(PREVIEW_HIDDEN);else sendPreview();return;}
  // A clicker sends Page Up and Page Down, so they work from any box or list, except where text is being edited.
- if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();moveLive(ev.key==='PageDown'?1:-1,true);return;}
+ if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='PageDown'?1:-1,true);return;}
  if(ev.target.closest('input,textarea,select,[contenteditable=true]'))return;
  if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
  if(ev.key==='?'&&!document.querySelector('dialog[open]')){ev.preventDefault();openSettings();return;}
  if(ev.target.closest('dialog[open]'))return;
+ // A key held down (or a stuck clicker) counts once: it never runs through the slides or flashes the screen.
+ if(ev.repeat&&/^(arrowright|arrowleft|pagedown|pageup| |b|[1-9]|[cpgte])$/i.test(ev.key)){ev.preventDefault();return;}
  if(jumpToSongSection(ev.key)){ev.preventDefault();return;}
  // Space steps the screen forward, as in other presentation apps, whatever button was last clicked.
  if(ev.key===' '&&!ev.target.closest('summary')){ev.preventDefault();moveLive(1,true);return;}
@@ -1975,7 +2023,7 @@ function paintTimers(includeClosed=false){
  const allDialogs=includeClosed===true;
  // An output page with no timer showing has nothing to tick.
  if(isOutput&&!live.timer?.visible&&!document.querySelector('.timer-overlay,[data-graphics-timer]'))return;
- const timer=cleanTimer(live.timer),now=Date.now(),value=timerValue(timer,now),state=timerState(timer,now),formatted=formatTimer(timerSigned(timer,now));
+ const timer=cleanTimer(live.timer),now=serverNow(),value=timerValue(timer,now),state=timerState(timer,now),formatted=formatTimer(timerSigned(timer,now));
  const appearance=cleanTimerAppearance(timer),appearanceJson=JSON.stringify(appearance);
  // warning near zero, expired at zero, over once a timer set to overrun is past zero (see timerState). The audience
  // outputs only turn red at and past zero; the amber warning is for the operator and the stage display.
@@ -2017,7 +2065,7 @@ function paintTimers(includeClosed=false){
 }
 function showTimer(){
  const timer=cleanTimer(live.timer);
- $('#timerDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">TIMER</span><button class="icon-button" data-action="timer-close" aria-label="Close timer">×</button></div><h2 id="timerTitle">Timer</h2><div class="timer-appearance-preview"><div id="timerReadout" class="timer-readout"></div></div><p class="small-note">Appearance preview at 60% size</p><p id="timerStatus" class="small-note"></p><div class="field-row"><div>'+label('Mode','timerMode')+'<select id="timerMode"><option value="countdown" '+(timer.mode==='countdown'?'selected':'')+'>Countdown</option><option value="until" '+(timer.mode==='until'?'selected':'')+'>Count down to a time of day</option><option value="stopwatch" '+(timer.mode==='stopwatch'?'selected':'')+'>Stopwatch</option></select></div><div id="timerMinutesField">'+label('Duration (minutes)','timerMinutes')+input('timerMinutes',timer.durationMs/60000,'type="number" min="0.016667" max="1440" step="any"')+'</div><div id="timerUntilField">'+label('Time of day (this computer\'s clock)','timerUntil')+input('timerUntil',timer.untilTime,'type="time"')+'</div></div>'+
+ $('#timerDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">TIMER</span><button class="icon-button" data-action="timer-close" aria-label="Close timer">×</button></div><h2 id="timerTitle">Timer</h2><div class="timer-appearance-preview"><div id="timerReadout" class="timer-readout"></div></div><p class="small-note">Appearance preview at 60% size</p><p id="timerStatus" class="small-note"></p><p id="timerClockNote" class="small-note status-error" hidden></p><div class="field-row"><div>'+label('Mode','timerMode')+'<select id="timerMode"><option value="countdown" '+(timer.mode==='countdown'?'selected':'')+'>Countdown</option><option value="until" '+(timer.mode==='until'?'selected':'')+'>Count down to a time of day</option><option value="stopwatch" '+(timer.mode==='stopwatch'?'selected':'')+'>Stopwatch</option></select></div><div id="timerMinutesField">'+label('Duration (minutes)','timerMinutes')+input('timerMinutes',timer.durationMs/60000,'type="number" min="0.016667" max="1440" step="any"')+'</div><div id="timerUntilField">'+label('Time of day (this computer\'s clock)','timerUntil')+input('timerUntil',timer.untilTime,'type="time"')+'</div></div>'+
  '<fieldset class="timer-places"><legend>Show the timer on</legend>'+settingRow('timerOnScreen','Projector/TV (everyone in the room can see it)',timer.onScreen)+settingRow('timerOnObs','OBS (the livestream and recording, through Wordlight’s OBS sources)',timer.onObs)+'</fieldset><p class="small-note">Untick OBS to keep the timer off the livestream. These boxes and the position below change it at once, even while it runs. For a timer only the preacher sees, use the Stage display on a screen facing the pulpit (Stage button): it shows the timer whenever it is running.</p>'+
  '<div class="timer-actions">'+button('Start and show','timer-start','','primary')+button('Pause','timer-pause')+button('Reset','timer-reset')+button(timer.visible?'Hide overlay':'Show overlay',timer.visible?'timer-hide':'timer-show')+'</div><p class="small-note" id="timerStartNote"></p>'+
  '<fieldset class="timer-places" data-saved-section hidden><legend>Graphics</legend><div data-saved-graphics="use"></div><p class="small-note">One press puts it on or takes it off. Tick where it shows: on the projector, in OBS, or both. A saved countdown uses this same clock. Set these up in Graphics.</p></fieldset>'+
@@ -2033,28 +2081,44 @@ function showTimer(){
  for(const id of ['timerOnScreen','timerOnObs','timerPosition'])$('#'+id).addEventListener('change',()=>handleTimerAction('timer-places'));
  for(const id of ['timerWarn','timerOverrun',...Object.values(timerAppearanceFields)])$('#'+id)?.addEventListener('change',()=>handleTimerAction('timer-look'));
  for(const id of Object.values(timerAppearanceFields))$('#'+id).addEventListener('input',paintTimers);
- if(!$('#timerDialog').open)$('#timerDialog').showModal();paintTimers();
+ if(!$('#timerDialog').open)$('#timerDialog').showModal();paintTimers();paintClockNote();checkClock();
+}
+// Notes the companion's clock from one of its answers. sentAt is when it was asked.
+function noteClock(at,sentAt){
+ clockOffset=clockDifference(at,sentAt);paintClockNote();
+ if(Math.abs(clockOffset)>3000&&!clockWarned&&!isOutput){clockWarned=true;toast(clockNote());}
+}
+function clockNote(){
+ const off=Math.round(Math.abs(clockOffset)/1000),m=Math.floor(off/60),s=off%60;
+ return 'This laptop’s clock is '+[m?m+' min':'',s||!m?s+' s':''].filter(Boolean).join(' ')+(clockOffset<0?' ahead of':' behind')+' the computer running Wordlight. Timers follow that computer.';
+}
+function paintClockNote(){const el=$('#timerClockNote');if(el){el.hidden=Math.abs(clockOffset)<=3000;el.textContent=el.hidden?'':clockNote();}}
+// Asked again whenever the Timer opens, because a laptop's clock can be put right in the middle of a service.
+async function checkClock(){
+ if(!isLocal)return;
+ const asked=Date.now();
+ try{noteClock((await (await fetch('/api/state?only=live',{cache:'no-store',signal:AbortSignal.timeout(4000)})).json()).serverNow,asked);paintTimers();}catch{}
 }
 async function handleTimerAction(action){
  if(action==='timer'){showTimer();return;}if(action==='timer-close'){$('#timerDialog').close();return;}
- let timer=cleanTimer(live.timer);
+ const now=serverNow();let timer=cleanTimer(live.timer);
  if(action==='timer-apply'||action==='timer-start'||action==='timer-reset'){
   const duration=Number($('#timerMinutes').value),mode=$('#timerMode').value,untilTime=$('#timerUntil').value,warn=Number($('#timerWarn').value);
   if(!Number.isFinite(warn)||warn<0||warn>3600){toast('Enter a warning time from 0 to 3,600 seconds.');return;}
   const options={overrun:$('#timerOverrun').checked,warnMs:Math.round(warn*1000)};
   if(mode==='until'){
    if(!/^\d\d:\d\d$/.test(untilTime)){toast('Enter the time of day, for example 10:00.');return;}
-   if(mode!==timer.mode||untilTime!==timer.untilTime)timer={...timer,mode,untilTime,targetAt:nextOccurrence(untilTime)};
+   if(mode!==timer.mode||untilTime!==timer.untilTime)timer={...timer,mode,untilTime,targetAt:nextOccurrence(untilTime,now)};
   }else{
    if(!Number.isFinite(duration)||duration<1/60||duration>1440){toast('Enter a duration from 1 second to 1,440 minutes.');return;}
    const durationMs=Math.round(duration*60000);
-   if(mode!==timer.mode||durationMs!==timer.durationMs)timer=changeTimer({...timer,mode,durationMs,...options},'reset');
+   if(mode!==timer.mode||durationMs!==timer.durationMs)timer=changeTimer({...timer,mode,durationMs,...options},'reset',now);
   }
   timer=cleanTimer({...timer,...options,...timerFormAppearance(),position:$('#timerPosition').value,onScreen:$('#timerOnScreen').checked,onObs:$('#timerOnObs').checked});
   // Start uses what is in the boxes, so a duration typed and then Start gives that duration.
-  if(action==='timer-apply')timer=changeTimer(timer,'reset'); // the button says it resets, so it always does
-  if(action==='timer-start')timer=cleanTimer({...changeTimer(timer,'start'),visible:true});
-  if(action==='timer-reset')timer=changeTimer(timer,'reset');
+  if(action==='timer-apply')timer=changeTimer(timer,'reset',now); // the button says it resets, so it always does
+  if(action==='timer-start')timer=cleanTimer({...changeTimer(timer,'start',now),visible:true});
+  if(action==='timer-reset')timer=changeTimer(timer,'reset',now);
  }else if(action==='timer-look'){
   const warn=Number($('#timerWarn').value);if(!Number.isFinite(warn)||warn<0||warn>3600)return;
   timer=cleanTimer({...timer,overrun:$('#timerOverrun').checked,warnMs:Math.round(warn*1000),...timerFormAppearance()});
@@ -2063,11 +2127,11 @@ async function handleTimerAction(action){
   if(!onScreen&&!onObs){$('#timerOnScreen').checked=timer.onScreen;$('#timerOnObs').checked=timer.onObs;toast(timer.visible?'Keep one place ticked. To take the timer off everywhere, use Hide overlay'+(cleanGraphics(live.graphics).timer.visible?' and Graphics > Hide timer.':'.'):'Keep at least one place ticked.');return;}
   timer=cleanTimer({...timer,onScreen,onObs,position:$('#timerPosition').value});
  }
- else timer=changeTimer(timer,action.slice(6));
+ else timer=changeTimer(timer,action.slice(6),now);
  if(!await publishChange({...live,timer}))return;
  if(action==='timer-apply'){showTimer();return;}
  const toggle=$('#timerDialog [data-action=timer-show],#timerDialog [data-action=timer-hide]');
- if(action==='timer-hide'&&graphicsTimerShown(live.graphics,timer,timerValue(timer),'obs'))toast('The overlay is hidden. The Graphics timer is still showing in OBS: Graphics > Hide timer takes it off.',{sticky:true});
+ if(action==='timer-hide'&&graphicsTimerShown(live.graphics,timer,timerValue(timer,serverNow()),'obs'))toast('The overlay is hidden. The Graphics timer is still showing in OBS: Graphics > Hide timer takes it off.',{sticky:true});
  if(toggle){const shown=cleanTimer(live.timer).visible;toggle.dataset.action=shown?'timer-hide':'timer-show';toggle.textContent=shown?'Hide overlay':'Show overlay';}
  paintTimers();if($('#graphicsDialog')?.open)renderGraphicsPanel();
 }
@@ -2078,7 +2142,7 @@ function scheduleTimerTick(timer){
  if(!timer.running||document.visibilityState==='hidden')return;
  const hasVisible=timer.visible||cleanGraphics(live.graphics).timer.visible||$('#timerDialog')?.open||$('#graphicsDialog')?.open;
  if(!hasVisible)return;
- const signed=timerSigned(timer,Date.now());
+ const signed=timerSigned(timer,serverNow());
  const delay=signed>0&&timer.mode!=='stopwatch'?((signed%1000)||1000)+15:(1000-(Math.abs(signed)%1000))+15;
  timerTickHandle=setTimeout(paintTimers,Math.max(40,Math.min(1020,delay)));
 }
@@ -2202,10 +2266,10 @@ async function followOtherStudio(saved){
 }
 // afterOutage: the companion restarted or the link came back, so a newer browser copy is the one to keep and save.
 async function reconcileWithCompanion(afterOutage=false){
- // A slide that arrives while this answer is on its way is newer than the answer, so the answer must not replace it.
- const liveBefore=live;
+ // A slide that arrives while this answer is on its way may be newer than the answer, which then must not replace it.
+ const liveBefore=live,asked=Date.now();
  try{
-  const r=await fetch(stateUrl(),{cache:'no-store',signal:AbortSignal.timeout(4000)});if(!r.ok)throw new Error();const s=await r.json();
+  const r=await fetch(stateUrl(),{cache:'no-store',signal:AbortSignal.timeout(4000)});if(!r.ok)throw new Error();const s=await r.json();noteClock(s.serverNow,asked);
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(serverLibrary.savedAt||0),arrived=sentSaves.get(s.writeId);
    // A save from this tab arrived and only its answer was lost.
@@ -2217,20 +2281,24 @@ async function reconcileWithCompanion(afterOutage=false){
    // The companion is level or went back, for example after a restart from an older save. This tab's copy is the one to keep.
    else{if(server<serverSavedAt)serverSavedAt=server;if(afterOutage&&server<Number(library.savedAt))saveRevision++;if(unsaved())await flushLocalSave();else setSaveStatus('Saved on this computer');}
   }
-  if(validLive(s.live)&&live===liveBefore){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}}
- }catch{setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');}
+  if(validLive(s.live)&&(live===liveBefore||Number(s.live.updated||0)>Number(live.updated||0))){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}}
+  return true;
+ }catch{setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');return false;}
 }
 let lastEventAt=0,eventWatchdog=null,streamHooksBound=false;
+// Wordlight sends something every 15 seconds, so 25 seconds of silence means the link is down (the church laptop's tunnel
+// can die without the browser noticing).
 function reviveLocalStream(){
  if(!isLocal||!events||events.readyState===EventSource.CLOSED||!lastEventAt)return;
  if(!isOutput&&document.visibilityState==='hidden')return;
- if(Date.now()-lastEventAt>60000){events.close();events=null;localReachable=false;setOffline(true);connectLocal();}
+ if(Date.now()-lastEventAt>25000){events.close();events=null;localReachable=false;setOffline(true);connectLocal();}
 }
 async function connectLocal(){
  if(!['localhost','127.0.0.1'].includes(location.hostname))return;
+ const asked=Date.now();
  try{
   const r=await fetch(stateUrl(),{signal:AbortSignal.timeout(2500)});if(!r.ok)throw new Error('not ready');const s=await r.json();if(s.app!=='wordlight')return;
-  connectTry=0;isLocal=true;localReachable=true;
+  connectTry=0;isLocal=true;localReachable=true;noteClock(s.serverNow,asked);
   if(companionPoll){clearInterval(companionPoll);companionPoll=null;}
   if(!isOutput){paintSavedGraphics();showAppInfo();refreshUpdates();startListeningHooks();loadNotices();startGettingStarted();}
   if(!isOutput&&(s.library||s.draft)){
@@ -2255,7 +2323,7 @@ async function connectLocal(){
   stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
   let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
-  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,10000);
+  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,5000);
   if(!streamHooksBound){streamHooksBound=true;document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
  }catch{
   // The companion may still be starting: retry with backoff (1 s, 2 s, 4 s … up to 30 s), and stop once connected.
@@ -2323,7 +2391,7 @@ function sendSlideToScreen(id){
  active.previewId=id;
  if(!songScratch)remember();
  renderPreview();renderDeck();
- publish(currentSnapshot(id)).then(sent=>{
+ publish(currentSnapshot(id),live.updated).then(sent=>{
   if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(slide.title||'Slide',sent));}
  });
 }
@@ -2980,12 +3048,12 @@ async function captureSend(text){
   remember();
   if(entry){renderPreview();renderDeck();paintCapture();}else{render();$('#captureLine')?.focus();}
   const where={showId:show.id,sceneId:show.activeSceneId,entryId:capture.entryId};
-  await publish(currentSnapshot());saveCapture(where);
+  await publish(currentSnapshot(),live.updated);saveCapture(where);
  }catch(err){toast(err.message);}
 }
 async function captureAgain(index){
  const slide=deckFor(draft).find(x=>x.song?.entryId===capture.entryId&&x.song.position===index);if(!slide)return;
- draft.previewId=slide.id;remember();renderPreview();renderDeck();await publish(currentSnapshot());
+ draft.previewId=slide.id;remember();renderPreview();renderDeck();await publish(currentSnapshot(),live.updated);
 }
 // The song is safe in the show at once. The library copy follows, one save at a time, and the first save gives it its id.
 function saveCapture(where){
@@ -3670,7 +3738,7 @@ function paintSavedGraphics(){
 function paintSavedGraphicStates(includeClosed=false){
  for(const root of document.querySelectorAll('[data-saved-graphics]')){
   const dlg=root.closest('dialog');if(!includeClosed&&dlg&&!dlg.open)continue;
-  paintSavedStates(root,settings().savedGraphics||[],live);
+  paintSavedStates(root,settings().savedGraphics||[],live,serverNow());
  }
 }
 // A saved graphic with what its tile shows now, which may not have been saved yet.
@@ -3683,7 +3751,7 @@ function savedWithWords(id,root){
 let savedPresses=Promise.resolve();
 function switchSavedGraphic(item,on){
  return savedPresses=savedPresses.then(async()=>{
-  try{await publishChange({...live,...switchSaved(item,live,on??!savedIsOn(item,live))});}catch(err){toast(err.message);}
+  try{await publishChange({...live,...switchSaved(item,live,on??!savedIsOn(item,live,serverNow()),serverNow())});}catch(err){toast(err.message);}
   paintSavedGraphicStates();
  });
 }
@@ -3693,7 +3761,7 @@ document.addEventListener('change',ev=>{
  if(!ev.target.matches?.('[data-saved-text],[data-saved-set]'))return;
  const el=ev.target.closest('[data-saved-id]'),item=savedWithWords(el.dataset.savedId,el);if(!item)return;
  if(!item.look.onScreen&&!item.look.onObs){ev.target.checked=true;toast('It has to show somewhere. Press “'+item.name+'” to switch it off.');return;}
- if(savedIsOn(item,live))switchSavedGraphic(item,hasWords(item));
+ if(savedIsOn(item,live,serverNow()))switchSavedGraphic(item,hasWords(item));
  // One after the other, so changing two quickly keeps both.
  savedEdits=savedEdits.then(()=>changeSettings({savedGraphics:(settings().savedGraphics||[]).map(g=>g.id===item.id?item:g)}));
 });
@@ -3754,7 +3822,7 @@ async function handleGraphicsAction(action,t){
   if(action==='graphics-saved-cancel'){savedEditing='';savedForm={kind:'logo',name:''};renderGraphicsPanel();return;}
   if(action==='graphics-saved-remove'){
    const item=saved.find(g=>g.id===savedId);if(!item)return;
-   if(savedIsOn(item,live))throw new Error('Switch “'+item.name+'” off first.');
+   if(savedIsOn(item,live,serverNow()))throw new Error('Switch “'+item.name+'” off first.');
    if(savedEditing===savedId){savedEditing='';savedForm={kind:'logo',name:''};}
    if(await changeSettings({savedGraphics:saved.filter(g=>g.id!==savedId)})){renderGraphicsPanel();toast('“'+item.name+'” removed from the list.',{action:{label:'Undo',run:async()=>{await changeSettings({savedGraphics:saved});if($('#graphicsDialog').open)renderGraphicsPanel();}}});}return;
   }
@@ -3765,10 +3833,10 @@ async function handleGraphicsAction(action,t){
    const item=cleanSavedGraphics([{id:editing?.id||'g-'+Date.now().toString(36),name,kind,look:graphicsForm()[kind]}])[0];
    if(!item)throw new Error('Choose an image first.');
    if(!await changeSettings({savedGraphics:editing?saved.map(g=>g.id===item.id?item:g):[...saved,item]}))throw new Error('It was not saved. Try again.');
-   if(editing&&savedIsOn(item,live))await switchSavedGraphic(item,hasWords(item));
+   if(editing&&savedIsOn(item,live,serverNow()))await switchSavedGraphic(item,hasWords(item));
    savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=false;renderGraphicsPanel();toast('“'+name+'” saved.');return;
   }
-  if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...live,timer:changeTimer(cleanTimer(live.timer),action.slice(15))}))renderGraphicsPanel();return;}
+  if(action==='graphics-timer-start'||action==='graphics-timer-pause'||action==='graphics-timer-reset'){if(await publishChange({...live,timer:changeTimer(cleanTimer(live.timer),action.slice(15),serverNow())}))renderGraphicsPanel();return;}
   if(action==='graphics-clean'){
    const g=graphicsForm(),used=new Set([g.logo.assetId,g.background.assetId,cleanGraphics(live.graphics).logo.assetId,cleanGraphics(live.graphics).background.assetId,live.style?.backgroundAssetId,live.standby?.assetId,...(settings().standbyPresets||[]).map(p=>p.assetId),...live.slides.map(s=>s.format?.image),...backgroundAssetIds(library)].filter(Boolean));
    if(graphicsAssetError)throw new Error('The image list could not be loaded, so nothing was removed.');
@@ -3890,7 +3958,7 @@ if(!isOutput)setupPalette({
  getObsStatus:()=>isLocal?getObsStatus():null,
  switchObsScene,
  getActions:()=>[
-  ...(isLocal?settings().savedGraphics||[]:[]).map(item=>{const on=savedIsOn(item,live);return {title:(on?'Take off: ':'Show: ')+item.name,detail:on?'On the livestream now':'Puts it on the livestream',keywords:'graphics logo h2r '+KIND_NAMES[item.kind],run:()=>switchSavedGraphic(item)};}),
+  ...(isLocal?settings().savedGraphics||[]:[]).map(item=>{const on=savedIsOn(item,live,serverNow());return {title:(on?'Take off: ':'Show: ')+item.name,detail:on?'On the livestream now':'Puts it on the livestream',keywords:'graphics logo h2r '+KIND_NAMES[item.kind],run:()=>switchSavedGraphic(item)};}),
   {title:'Present',detail:'Open the projector or presentation window',keywords:'projector screen window',run:present},
   {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Hide / standby screen (B)',keywords:'blank hide show standby',run:toggleBlank},
   ...(isLocal&&(live.standby?.assetId||live.standby?.obsScene)?[{title:'Blackout (solid black)',detail:'Clear to solid black instead of standby (Shift+B)',keywords:'blackout black blank',run:toggleBlackout}]:[]),

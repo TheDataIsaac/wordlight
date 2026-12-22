@@ -22,7 +22,7 @@ import path from 'node:path';
 import {readFile,writeFile,rename,mkdir,unlink,stat} from 'node:fs/promises';
 import {brotliCompressSync,gzipSync,constants as zc} from 'node:zlib';
 import {scrypt,randomBytes,timingSafeEqual,createHash} from 'node:crypto';
-import {snapshot,deckFor,validLive,THEMES,cleanStandby} from './dist/core.mjs';
+import {snapshot,deckFor,validLive,THEMES,cleanStandby,freshSince} from './dist/core.mjs';
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
 import {cleanTimer,changeTimer,timerSummary,nextOccurrence} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
@@ -35,9 +35,11 @@ import {stripMarkdown,markdownBlocksPlain} from './dist/markdown.mjs';
 import {phoneReference,bibleBooks,bibleScreen,songScreen,textScreen,slideVersion,toggleWord,clearWords} from './remote-content.mjs';
 
 export const REMOTE_PORT=18766;
-// Three days, so a phone signed in at a Friday rehearsal is still signed in through Sunday's service, and a session
-// cookie picked up on a shared network stops working soon after.
-const SECOND_WAIT_MS=2000,SESSION_MS=3*24*60*60*1000,MAX_SESSIONS=20,MAX_STREAMS=10,MAX_QUEUE=4,MAX_BACK=10,PAGE=100,LOOKUP_LIMIT_MS=15000;
+// Thirty days from the last use: a phone used every Sunday, or left open through a long service, is never asked for the
+// password again, and one that is put away signs itself out. Each use moves the end on; the file is written at most
+// every ten minutes for that, and the phone's cookie is given its new date once a day.
+const SESSION_MS=30*24*60*60*1000,RENEW_SAVE_MS=10*60*1000,COOKIE_RENEW_MS=24*60*60*1000;
+const SECOND_WAIT_MS=2000,MAX_SESSIONS=20,MAX_STREAMS=10,MAX_QUEUE=4,MAX_BACK=10,PAGE=100,LOOKUP_LIMIT_MS=15000;
 const SCRYPT={N:16384,r:8,p:1,keylen:32};
 const COOKIE='wordlight_remote';
 
@@ -164,20 +166,30 @@ function graphicsSummary(raw,timer){
 }
 // Identifies a slide by its id and its words: pasted text reuses ids such as passage-0 from one passage to the next.
 const slideTag=s=>s?s.id+':'+createHash('sha256').update(String(s.text)).digest('hex').slice(0,12):'';
+// Tells one deck from another by every slide in it, so an edit in the middle is noticed too. Worked out once per deck.
+const deckTags=new WeakMap();
+function deckTag(slides){
+ let tag=deckTags.get(slides);
+ if(!tag){
+  const hash=createHash('sha256');for(const s of slides)hash.update(JSON.stringify([s?.id,plainTitle(s),plainText(s)]));
+  tag=hash.digest('hex');deckTags.set(slides,tag);
+ }
+ return tag;
+}
 export function liveSummary(live){
  const slides=Array.isArray(live?.slides)?live.slides:[],index=Number.isInteger(live?.index)?live.index:0,t=cleanTimer(live?.timer);
  const slide=slides[index],version=slide?.versePoint?slideVersion(live,slide):'';
  const rawTheme=slide?.format?.theme||live?.style?.theme||'';
  const sb=cleanStandby(live?.standby);
  return {
-  updated:Number(live?.updated)||0,deck:slideTag(slides[0])+'|'+slideTag(slides.at(-1)),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),
+  updated:Number(live?.updated)||0,deck:deckTag(slides),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),
   standby:{id:sb.id,label:clip(sb.label,60),hasGraphic:!!sb.assetId,hasObs:!!sb.obsScene},
   showId:live?.showId||'',showTitle:clip(live?.showTitle,100),
   sceneId:live?.showId?live.sceneId||MAIN_SCENE:'',sceneName:clip(live?.sceneName,80),index,count:slides.length,
   current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
   theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
   timer:timerSummary(t),
-  version,verseSteps:!!version,lowerThird:cleanLowerThird(live?.lowerThird).visible,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
+  version,verseSteps:!!version,versePoint:slide?.versePoint||null,lowerThird:cleanLowerThird(live?.lowerThird).visible,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
   serverNow:Date.now()
  };
 }
@@ -201,7 +213,7 @@ async function renameRetry(from,to){
 }
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,onStageConnect=null,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  let server=null,error='',configProblem='',generation=0;
@@ -223,14 +235,14 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   config={version:1,enabled:saved.enabled===true&&!!saved.password,password:saved.password||null};
   // Phones stay signed in across a restart. Only a hash of each token is kept, so the file cannot be used to sign in.
   // Older files hold only the expiry time; newer ones also the device and address shown in the studio.
-  try{const now=Date.now();for(const [key,saved] of Object.entries(JSON.parse(await readFile(sessionFile,'utf8')))){const s=typeof saved==='object'&&saved?saved:{expires:saved};if(/^[a-f0-9]{64}$/.test(key)&&Number(s.expires)>now&&config.password)sessions.set(key,{expires:Number(s.expires),device:clip(s.device,40),address:clip(s.address,60),signedInAt:Number(s.signedInAt)||0,lastSeen:Number(s.lastSeen)||0});}}catch{}
+  try{const now=Date.now();for(const [key,saved] of Object.entries(JSON.parse(await readFile(sessionFile,'utf8')))){const s=typeof saved==='object'&&saved?saved:{expires:saved};if(/^[a-f0-9]{64}$/.test(key)&&Number(s.expires)>now&&config.password)sessions.set(key,{expires:Number(s.expires),savedExpires:Number(s.expires),device:clip(s.device,40),address:clip(s.address,60),signedInAt:Number(s.signedInAt)||0,cookieAt:Number(s.cookieAt)||Number(s.signedInAt)||0,lastSeen:Number(s.lastSeen)||0});}}catch{}
  }
  // Saves run one at a time and each writes a temporary file that then replaces the old one, so two phones signing in
  // or out at once can never leave a half-written or mixed file. Each save writes the sessions as they are on its turn.
  let sessionSaves=Promise.resolve();
  function saveSessions(){
   sessionSaves=sessionSaves.then(async()=>{
-   const text=JSON.stringify(Object.fromEntries([...sessions].map(([key,s])=>[key,{expires:s.expires,device:s.device,address:s.address,signedInAt:s.signedInAt,lastSeen:s.lastSeen}])));
+   const text=JSON.stringify(Object.fromEntries([...sessions].map(([key,s])=>[key,{expires:s.expires,device:s.device,address:s.address,signedInAt:s.signedInAt,cookieAt:s.cookieAt,lastSeen:s.lastSeen}])));
    const tmp=sessionFile+'.'+process.pid+'.'+Date.now()+'.'+randomBytes(4).toString('hex')+'.tmp';
    try{await writeFile(tmp,text,'utf8');await renameRetry(tmp,sessionFile);}catch(err){await unlink(tmp).catch(()=>{});throw err;}
   }).catch(()=>{});
@@ -248,6 +260,17 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  // An open live stream stays only while its session exists, has not expired and was made after the last revoke.
  function streamValid(stream){const s=sessions.get(stream.key);return !!s&&s.expires>=Date.now()&&stream.generation===generation;}
  function endStream(stream){streams.delete(stream);stream.res.end();}
+ // Each use of a session starts its thirty days again.
+ function renew(session,now=Date.now()){
+  session.lastSeen=now;session.expires=now+SESSION_MS;
+  if(session.expires-session.savedExpires>=RENEW_SAVE_MS){session.savedExpires=session.expires;saveSessions();}
+ }
+ // The heartbeat of an open stream. A connected phone or stage screen counts as in use, so it is never signed out in
+ // the middle of a service; one that was signed out answers false.
+ function keepAlive(stream){
+  if(!streamValid(stream))return false;
+  renew(sessions.get(stream.key));stream.res.write('event: ping\ndata: 1\n\n');return true;
+ }
  // A phone that reconnects on flaky Wi-Fi replaces its own old stream, which may be dead but not yet noticed, so
  // reconnects never use up the places other phones need. Its browser is told to wait 30 s before trying the old
  // stream again, so two tabs open on one phone take turns slowly instead of every 3 s.
@@ -256,19 +279,23 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
 
  const tokenKey=token=>createHash('sha256').update(token).digest('hex');
- function sessionFor(req){
+ const cookieFor=(token,seconds)=>COOKIE+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+seconds;
+ function sessionFor(req,res){
   const cookie=String(req.headers.cookie||'').split(';').map(c=>c.trim()).find(c=>c.startsWith(COOKIE+'='));
   if(!cookie)return null;
-  const key=tokenKey(cookie.slice(COOKIE.length+1)),session=sessions.get(key);
+  const token=cookie.slice(COOKIE.length+1),key=tokenKey(token),session=sessions.get(key),now=Date.now();
   if(!session)return null;
-  if(session.expires<Date.now()){sessions.delete(key);return null;}
-  session.lastSeen=Date.now();
+  if(session.expires<now){sessions.delete(key);return null;}
+  renew(session,now);
+  // The browser drops the cookie on the date it was given, so the phone's own token goes back to it with a new date.
+  if(now-session.cookieAt>=COOKIE_RENEW_MS){session.cookieAt=now;res.setHeader('Set-Cookie',cookieFor(token,SESSION_MS/1000));saveSessions();}
   return {key,...session};
  }
  function newSession(req){
   const token=randomBytes(32).toString('base64url'),now=Date.now();
-  if(sessions.size>=MAX_SESSIONS)sessions.delete(sessions.keys().next().value);
-  sessions.set(tokenKey(token),{expires:now+SESSION_MS,device:deviceName(req.headers['user-agent']),address:String(req.socket.remoteAddress||'').replace(/^::ffff:/,''),signedInAt:now,lastSeen:now});saveSessions();
+  // With every place taken, the phone unused for longest makes room, never one that is in use.
+  if(sessions.size>=MAX_SESSIONS)sessions.delete([...sessions].reduce((a,b)=>b[1].lastSeen<a[1].lastSeen?b:a)[0]);
+  sessions.set(tokenKey(token),{expires:now+SESSION_MS,savedExpires:now+SESSION_MS,cookieAt:now,device:deviceName(req.headers['user-agent']),address:String(req.socket.remoteAddress||'').replace(/^::ffff:/,''),signedInAt:now,lastSeen:now});saveSessions();
   return token;
  }
  // A short name for a phone in the studio's list, from its browser's description of itself.
@@ -342,16 +369,26 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
  // Slow work happens here, before a command joins the line: the Bible text, a song, or the neighbouring verse when
  // Next or Previous runs off the end of the verses on screen. decide() then only builds the screen.
+ // The verse the phone had on its screen when "16" was typed there ({bookId,chapter,verse}), so a short reference means
+ // that passage even if another one has come up since. Null means the phone showed no verse, so a book name is needed.
+ // Only a phone page from before this was sent leaves it out; there it means the verse on screen now.
+ function phoneContext(raw,live){
+  if(raw===undefined)return live.slides[live.index]?.versePoint;
+  if(raw===null)return null;
+  const number=v=>Number.isInteger(v)&&v>0&&v<=200;
+  if(!bibleBooks().some(b=>b.id===raw.bookId)||!number(raw.chapter)||!number(raw.verse))throw Object.assign(new Error('Add the book name, such as John 3:16.'),{status:400});
+  return {bookId:raw.bookId,chapter:raw.chapter,verse:raw.verse};
+ }
  async function prepare(body,started=Date.now()){
   const live=getState().live,slide=live.slides[live.index],waited=value=>({...value,screen:screenNow(live)});
   if(body.action==='bible'){
    const version=String(body.version||'');
-   return waited({version,data:await withSecond(version,aoDetails(version,await bible.passage(version,phoneReference(body.reference,slide?.versePoint))),started)});
+   return waited({version,data:await withSecond(version,aoDetails(version,await bible.passage(version,phoneReference(body.reference,phoneContext(body.context,live)))),started)});
   }
-  if(body.action==='song')return waited({song:(await readSong(String(body.songId||''))).song});
+  if(body.action==='song'){const {song,modified}=await readSong(String(body.songId||''));return waited({song,modified});}
   if(body.action==='next'||body.action==='previous'){
    const delta=body.action==='next'?1:-1,edge=delta>0?live.index>=live.slides.length-1:live.index===0,version=slideVersion(live,slide);
-   if(edge&&slide?.versePoint&&version&&Number(body.base)===Number(live.updated||0)){
+   if(edge&&slide?.versePoint&&version&&freshSince(live,body.base)){
     // No verse before Genesis 1:1 or after Revelation 22:21 (in this translation): the phone is told, not left guessing.
     const verse=aoDetails(version,await bible.adjacent(version,slide.versePoint,delta));
     return verse?{version,verse:await withSecond(version,verse,started)}:{endOfBible:true};
@@ -363,18 +400,29 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  const screenNow=live=>JSON.stringify([!!live.blank,!!(live.blank&&live.blankBlack),live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
  // New content keeps the timer, lower third, graphics and standby graphic that are on air.
  function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics,standby:cleanStandby(live.standby),blankBlack:false};}
+ // Whether the part the phone chose is still at that place in the song. Parts that share a name ("Verse", with no
+ // number) but not their words cannot be told apart by it, so in an edited song those are chosen again.
+ function sameSongPart(song,body,modified){
+  const parts=songSlides(song,'phone').filter(s=>s.page===0),part=parts.find(s=>s.position===body.position);
+  // The phone was given the name cut to 60 letters, or to 40 in a search result.
+  if(!part||![60,40].some(n=>clip(part.section,n)===body.section))return false;
+  const edited=body.modified!==undefined&&modified!==undefined&&Number(body.modified)!==Number(modified);
+  return !edited||!parts.some(s=>s.section===part.section&&s.text!==part.text);
+ }
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
  function decide(body,state,ready){
   const live=state.live,now=Date.now();let next,remember=false;
   // Anything put on or taken off the screen while the text was loading wins, such as Hide or a send from the studio,
   // however short the wait. A timer change or a lit word leaves the same content on screen, so the send goes ahead.
   if(ready.screen!==undefined&&screenNow(live)!==ready.screen)return conflict('The screen changed while that was loading. Check it and send again.',live);
-  // A send the phone had to repeat after losing the network says which screen it saw at the tap. If the screen has
-  // moved on since, the late send is refused rather than put over the newer one.
-  if(body.seen!==undefined&&Number(body.seen)!==Number(live.updated||0))return conflict('The screen changed while the phone was reconnecting. Check it and send again.',live);
+  // A send says which screen the phone saw at the tap. If other slides or a Hide have come since, the late send is
+  // refused rather than put over them. Hiding the screen is never refused, whatever the phone saw.
+  const hiding=body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true;
+  if(body.seen!==undefined&&!hiding&&!freshSince(live,body.seen))return conflict('The screen changed first, perhaps while the phone was reconnecting. Check it and send again.',live);
   if(body.action==='next'||body.action==='previous'){
-   // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere.
-   if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
+   // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere. A timer or
+   // lower third changed since does not count: the slides are the same.
+   if(!freshSince(live,body.base))return conflict('The screen changed. Check it and tap again.',live);
    if(!live.slides.length)return conflict('Nothing is on screen yet.',live);
    if(ready.endOfBible)return conflict('You are at the '+(body.action==='next'?'last':'first')+' verse in this translation.',live);
    const index=Math.max(0,Math.min(live.slides.length-1,live.index+(body.action==='next'?1:-1)));
@@ -384,7 +432,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
     remember=!live.bibleVersion;
    }else next={...live,index};
   }else if(body.action==='goto'){
-   if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
+   if(!freshSince(live,body.base))return conflict('The screen changed. Check it and tap again.',live);
    if(!Number.isInteger(body.index)||!live.slides[body.index]||(body.slideId&&slideTag(live.slides[body.index])!==body.slideId))return conflict('That slide is no longer on screen.',live);
    next={...live,index:body.index,blank:false,blankBlack:false};
   }else if(body.action==='word'){
@@ -405,6 +453,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
     if(typeof body.arrangement!=='string'||!song.arrangements?.some(a=>a.id===body.arrangement))return {status:400,body:{error:'That arrangement is no longer in this song.'}};
     song={...song,arrangementId:body.arrangement};
    }
+   if(body.section!==undefined&&!sameSongPart(song,body,ready.modified))return conflict('This song was edited. Open it again to pick the right part.',live);
    try{next=onAir(songScreen(live,song,body.position,typeof body.line==='string'?body.line.slice(0,300):''),live);}catch(err){return {status:err.status||400,body:{error:err.message}};}
    remember=true;
   }else if(body.action==='text'){
@@ -412,7 +461,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(!heading&&!text)return {status:400,body:{error:'Type something to put on screen.'}};
    next=onAir(textScreen(live,heading,text),live);remember=true;
   }else if(body.action==='back'){
-   if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
+   if(!freshSince(live,body.base))return conflict('The screen changed. Check it and tap again.',live);
    const screen=screensBefore.at(-1);if(!screen)return conflict('There is no earlier screen to go back to.',live);
    next={...onAir(screen,live),blank:false};
   }else if(body.action==='blank'){
@@ -576,14 +625,14 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(started!==generation||config.password!==stored||!server){send(res,401,{error:'The password changed. Try again.'});return;}
    limiter.succeed(ip);
    const token=newSession(req);
-   send(res,200,{ok:true},{'Set-Cookie':COOKIE+'='+token+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+SESSION_MS/1000});return;
+   send(res,200,{ok:true},{'Set-Cookie':cookieFor(token,SESSION_MS/1000)});return;
   }
-  const session=sessionFor(req);
+  const session=sessionFor(req,res);
   if(!session){send(res,401,{error:'Sign in first.'});return;}
   if(p==='/remote/api/logout'){
    const problem=mutationProblem(req);if(problem){send(res,problem[0],{error:problem[1]});return;}
    sessions.delete(session.key);saveSessions();for(const set of [streams,stageStreams])for(const s of set)if(s.key===session.key){s.res.end();set.delete(s);}
-   send(res,200,{ok:true},{'Set-Cookie':COOKIE+'=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});return;
+   send(res,200,{ok:true},{'Set-Cookie':cookieFor('',0)});return;
   }
   if(p==='/remote/api/command'){
    const problem=mutationProblem(req);if(problem){send(res,problem[0],{error:problem[1]});return;}
@@ -622,7 +671,9 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
     send(res,200,{searched:found.searched,results:found.results.slice(0,12).map(r=>({reference:r.reference,translation:r.translation,text:clip(r.text,200),exact:r.exact}))});return;
    }
    if(p==='/remote/api/bible/look'){
-    const version=url.searchParams.get('version')||'',found=phoneReference(url.searchParams.get('q'),state.live.slides[state.live.index]?.versePoint),data=await bible.passage(version,found);
+    // context is the verse on the phone's screen, as JHN.3.16, or empty when it shows no verse.
+    const sent=url.searchParams.get('context'),[bookId,chapter,verse]=(sent||'').split('.'),context=sent===null?undefined:sent?{bookId,chapter:Number(chapter),verse:Number(verse)}:null;
+    const version=url.searchParams.get('version')||'',found=phoneReference(url.searchParams.get('q'),phoneContext(context,state.live)),data=await bible.passage(version,found);
     send(res,200,{reference:found.reference,version:version.replace(/^ao:/,'').toUpperCase(),total:data.verses.length,verses:data.verses.slice(0,20).map(v=>({chapter:v.chapter,verse:v.verse,text:clip(v.text,300)}))});return;
    }
    if(p==='/remote/api/songs'){
@@ -633,12 +684,12 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
      ...(s.preview?{preview:songPreview(s.preview)}:{})}))});return;
    }
    if(p==='/remote/api/song'){
-    const {song:saved}=await readSong(url.searchParams.get('id')||''),arrangement=url.searchParams.get('arrangement');
+    const {song:saved,modified}=await readSong(url.searchParams.get('id')||''),arrangement=url.searchParams.get('arrangement');
     if(arrangement!==null&&!saved.arrangements?.some(a=>a.id===arrangement)){send(res,400,{error:'That arrangement is no longer in this song.'});return;}
     const song=arrangement===null?saved:{...saved,arrangementId:arrangement},list=song.arrangements||[];
     // The first two lines of each part, so the operator can tell the parts apart before sending one.
     const firstLines=text=>String(text||'').split('\n').slice(0,2).join('\n');
-    send(res,200,{title:clip(song.title,100),parts:songSlides(song,'phone').filter(s=>s.page===0).map(s=>({position:s.position,section:clip(s.section,60),text:clip(firstLines(s.text),140)})),
+    send(res,200,{title:clip(song.title,100),...(modified!==undefined?{modified}:{}),parts:songSlides(song,'phone').filter(s=>s.page===0).map(s=>({position:s.position,section:clip(s.section,60),text:clip(firstLines(s.text),140)})),
      ...(list.length>1?{arrangements:list.slice(0,20).map(a=>({id:clip(a.id,100),name:clip(a.name,80)})),activeArrangement:song.arrangementId||list[0].id}:{})});return;
    }
   }catch(err){send(res,err.status||400,{error:err.message||'That did not work.'});return;}
@@ -650,7 +701,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    res.write('retry: 3000\n\ndata: '+JSON.stringify(stage())+'\n\n');
    const stream={res,key:session.key,generation};stageStreams.add(stream);
    onStageConnect?.();
-   const heartbeat=stream.heartbeat=setInterval(()=>{if(!streamValid(stream)){stageStreams.delete(stream);res.end();return;}res.write('event: ping\ndata: 1\n\n');},25000);
+   const heartbeat=stream.heartbeat=setInterval(()=>{if(!keepAlive(stream)){stageStreams.delete(stream);res.end();}},heartbeatMs);
    req.on('close',()=>{clearInterval(heartbeat);stageStreams.delete(stream);});return;
   }
   if(p==='/remote/api/events'){
@@ -663,7 +714,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    const stream={res,key:session.key,generation};streams.add(stream);
    // The keepalive also ends the stream once its session has expired or been revoked.
    // It is sent as a named event so the page can tell a quiet stream from a dead one.
-   const heartbeat=stream.heartbeat=setInterval(()=>{if(!streamValid(stream)){endStream(stream);return;}res.write('event: ping\ndata: 1\n\n');},25000);
+   const heartbeat=stream.heartbeat=setInterval(()=>{if(!keepAlive(stream))endStream(stream);},heartbeatMs);
    req.on('close',()=>{clearInterval(heartbeat);streams.delete(stream);});return;
   }
   send(res,404,{error:'Not found'});

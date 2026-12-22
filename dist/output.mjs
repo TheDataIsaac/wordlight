@@ -3,7 +3,7 @@
 import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
-import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
+import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle,clockDifference} from './timer.mjs';
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,GRAPHICS_KINDS} from './graphics.mjs';
 import {freshPresentationFiles} from './refresh.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
@@ -143,6 +143,9 @@ function applyTimerAppearance(element,timer,scale=1){
 }
 const timerOnView=timer=>isObsOutput?timer.onObs:timer.onScreen;
 let timerTickHandle=null,cachedTimerSrc=null,cachedTimerApp=null,cachedTimerAppKey='',cachedGfxSrc=null,cachedGfxTimerSize=64;
+// Timers run on the companion's clock, so a window on a laptop whose own clock is out still shows the same time.
+let clockOffset=0;
+const serverNow=()=>Date.now()+clockOffset;
 function timerLookCache(rawTimer,timer){
  if(rawTimer!==cachedTimerSrc||!cachedTimerApp){
   cachedTimerSrc=rawTimer;cachedTimerApp=cleanTimerAppearance(timer);cachedTimerAppKey=JSON.stringify(cachedTimerApp);
@@ -156,11 +159,11 @@ function gfxTimerSize(rawGfx){
 function scheduleTimerTick(timer){
  clearTimeout(timerTickHandle);timerTickHandle=null;
  if(!timer.running)return;
- const gShown=(isGraphics||!isObsOutput)&&graphicsTimerShown(live.graphics,timer,timerValue(timer,Date.now()),isGraphics?'obs':'screen');
+ const gShown=(isGraphics||!isObsOutput)&&graphicsTimerShown(live.graphics,timer,timerValue(timer,serverNow()),isGraphics?'obs':'screen');
  const shown=gShown||!isGraphics&&timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer)&&!$('#outputStage')?.firstElementChild?.classList.contains('blank');
  if(!shown)return;
  // Align wakeups to exact second boundaries in both countdown and stopwatch/overrun modes.
- const signed=timerSigned(timer,Date.now());
+ const signed=timerSigned(timer,serverNow());
  const delay=signed>0&&timer.mode!=='stopwatch'?((signed%1000)||1000)+15:(1000-(Math.abs(signed)%1000))+15;
  timerTickHandle=setTimeout(paintTimers,Math.max(40,Math.min(1020,delay)));
 }
@@ -169,7 +172,7 @@ function paintTimers(){
  const timer=cleanTimer(live.timer);
  const hasDom=!!document.querySelector('.timer-overlay,[data-graphics-timer]');
  if(!timer.visible&&!hasDom)return;
- const now=Date.now(),signed=timerSigned(timer,now),value=Math.max(0,signed),state=timerState(timer,now),formatted=formatTimer(signed);
+ const now=serverNow(),signed=timerSigned(timer,now),value=Math.max(0,signed),state=timerState(timer,now),formatted=formatTimer(signed);
  const {appearance,key:appKey}=timerLookCache(live.timer,timer);
  const paintState=el=>{for(const name of ['warning','expired','over'])el.classList.toggle(name,state===name&&name!=='warning');};
  const stage=$('#outputStage');
@@ -210,10 +213,11 @@ function renderOutput(){
 }
 
 async function fetchLiveNow(){
+ const asked=Date.now();
  try{
   const r=await fetch('/api/state?only=live',{cache:'no-store',signal:AbortSignal.timeout(4000)});
   if(!r.ok)return;
-  const s=await r.json();
+  const s=await r.json();clockOffset=clockDifference(s.serverNow,asked);
   if(validLive(s.live)&&Number(s.live.updated||0)>=Number(live.updated||0)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
  }catch{}
 }
@@ -236,7 +240,8 @@ async function sendOp(op){
    const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({liveOp:nextOp,base}),signal:AbortSignal.timeout(5000)});
    if(!r.ok)return;
    const ans=await r.json().catch(()=>({}));
-   if(ans.superseded){fetchLiveNow();return;}
+   // Refused, or made on top of a change this window had not seen yet: the companion has the whole screen.
+   if(ans.superseded||(ans.base!==undefined&&ans.base!==base)){fetchLiveNow();return;}
    if(Number(ans.updated||updated)>=Number(live.updated||0)){live={...applied,updated:ans.updated||updated};lastSyncedLive=Number(live.updated||0);renderOutput();}
   }catch{}
  }else{
@@ -288,11 +293,12 @@ function reviveLocalStream(){
 }
 async function connectLocal(){
  if(!['localhost','127.0.0.1'].includes(location.hostname))return;
+ const asked=Date.now();
  try{
   const r=await fetch('/api/state?only=live',{signal:AbortSignal.timeout(2500)});
   if(!r.ok)throw new Error('not ready');
   const s=await r.json();if(s.app!=='wordlight')return;
-  connectTry=0;isLocal=true;
+  connectTry=0;isLocal=true;clockOffset=clockDifference(s.serverNow,asked);
   if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
   if(events)events.close();
   const stream=new EventSource('/api/events?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&delta=1');

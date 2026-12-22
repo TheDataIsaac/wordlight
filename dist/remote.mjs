@@ -94,7 +94,7 @@ function showTab(name){
  for(const t of TABS){$('panel-'+t).hidden=t!==name;$('tab-'+t).setAttribute('aria-selected',String(t===name));}
  if(name==='bible')loadBible();
  if(name==='shows')loadShows();
- if(name==='screen')loadScreen(0);
+ if(name==='screen'){scrolledTo='';loadScreen(0);}
  if(name==='songs'){paintRecentSongs();if(!$('songResults').children.length)searchSongs();}
  if(name==='more')loadSettings();
 }
@@ -222,12 +222,14 @@ async function command(body){
  if(busy&&!urgent)return false;
  if(!urgent){busy=true;updateButtons();}
  body.id=commandId();
- // A send repeated after a network gap carries the screen seen at the tap, so the companion can refuse it if the
- // screen has moved on since. Next, Previous and Back already say so with base. Hide is never held back.
- const seen=live?.updated;
+ // Anything that puts words on the screen, or shows a hidden one, carries the screen seen at the tap, so the companion
+ // can refuse it if another slide or a Hide came first. So does any other command repeated after a network gap. Next,
+ // Previous and Back say it with base. Hide and Blackout never carry it: they must always work.
+ const reveals=['bible','song','text','send'].includes(body.action)||body.action==='blank'&&!body.blank||body.action==='blackout'&&!body.black;
+ const seen=body.seen??live?.updated;
  try{
   for(let attempt=0;;attempt++){
-   if(attempt&&!urgent&&body.base===undefined&&seen!==undefined)body.seen=seen;
+   if((reveals||attempt&&!urgent)&&body.base===undefined&&seen!==undefined)body.seen=seen;
    try{
     const r=await request('/remote/api/command',body);
     if(r.data.live)applyLive(r.data.live,r.status===409);
@@ -257,12 +259,13 @@ $('back').addEventListener('click',()=>live&&command({action:'back',base:live.up
 function pick(title,send){picked={title,send};$('sendWhat').textContent=title;$('sendBar').hidden=false;}
 function clearPicked(){picked=null;$('sendBar').hidden=true;markPicked();}
 // One tap picks. A second tap on the same thing sends, or the first does when the setting says so (then the second
-// tap does nothing more). Songs that have not been checked always wait for the Send button, so the words get read first.
-function tapped(key,title,send,unchecked=false){
+// tap does nothing more). That setting is for song parts and show slides, so verses found by their words pass
+// oneTap=false. Songs that have not been checked always wait for the Send button, so the words get read first.
+function tapped(key,title,send,{unchecked=false,oneTap=true}={}){
  pick(title,send);
  const twice=doubleTap(key);
  if(unchecked&&songSettings.checkFirst){if(twice)say('Read the words first, then tap Send to live.');return;}
- if(songSettings.phoneTap==='send'){if(!twice)$('send').click();return;}
+ if(oneTap&&songSettings.phoneTap==='send'){if(!twice)$('send').click();return;}
  if(twice)$('send').click();
 }
 $('send').addEventListener('click',async()=>{
@@ -273,7 +276,8 @@ $('send').addEventListener('click',async()=>{
 });
 
 // ---- Bible ----
-function bibleCommand(){return {action:'bible',reference:$('reference').value,version:$('version').value};}
+// context is the verse on this phone's screen, so "16" means that chapter even if the screen has just moved on.
+function bibleCommand(){return {action:'bible',reference:$('reference').value,version:$('version').value,context:live?.versePoint||null};}
 async function loadBible(){
  if(versionsLoaded)return;
  try{
@@ -327,15 +331,15 @@ async function searchWords(text,pickTop=false){
  for(const hit of r.data.results){
   const li=element('li'),b=listButton(hit.reference+(hit.exact?' · exact words':''),hit.text);li.append(b);
   const send={action:'bible',reference:hit.reference,version};
-  b.addEventListener('click',()=>{tapped('verse:'+hit.reference+'|'+version,hit.reference+' · '+versionLabel(version),send);for(const other of list.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===b));});
+  b.addEventListener('click',()=>{tapped('verse:'+hit.reference+'|'+version,hit.reference+' · '+versionLabel(version),send,{oneTap:false});for(const other of list.querySelectorAll('button'))other.setAttribute('aria-pressed',String(other===b));});
   list.append(li);
  }
  $('preview').replaceChildren(element('h3','','Verses with these words'),list);
  if(pickTop){const first=list.querySelector('button');first.setAttribute('aria-pressed','true');pick(r.data.results[0].reference+' · '+versionLabel(version),{action:'bible',reference:r.data.results[0].reference,version});say('Check the verse, then tap Send to live.');}
 }
 async function look(text){
- const mine=++lookRequest;
- let r;try{r=await request('/remote/api/bible/look?q='+encodeURIComponent(text)+'&version='+encodeURIComponent($('version').value),undefined,14000);}catch{if(mine===lookRequest){note('Could not reach Wordlight, or the lookup took too long.');offerInstalled(text);}return;}
+ const mine=++lookRequest,at=live?.versePoint;
+ let r;try{r=await request('/remote/api/bible/look?q='+encodeURIComponent(text)+'&version='+encodeURIComponent($('version').value)+'&context='+(at?[at.bookId,at.chapter,at.verse].join('.'):''),undefined,14000);}catch{if(mine===lookRequest){note('Could not reach Wordlight, or the lookup took too long.');offerInstalled(text);}return;}
  if(mine!==lookRequest)return;
  if(r.status!==200){note(r.data.error||'That passage was not found.');offerInstalled(text);return;}
  const shown=r.data.verses.map(v=>element('p','',v.verse+'  '+v.text));
@@ -463,7 +467,7 @@ function songSendButton(s){
 async function sendSongNow(s){
  if(s.status==='reserve'&&songSettings.checkFirst){say('Read the words first, then tap Send to live.');openSong(s);return;}
  rememberSong({id:s.id,name:s.name,category:s.category||'',status:s.status||''});
- const send={action:'song',songId:s.id,position:Number.isInteger(s.position)?s.position:0,...(s.fullLine?{line:s.fullLine}:{})};
+ const send={action:'song',songId:s.id,position:Number.isInteger(s.position)?s.position:0,...(s.section?{section:s.section}:{}),...(s.fullLine?{line:s.fullLine}:{})};
  if(await command(send)){say('Sent: '+s.name+(s.section?' · '+s.section:''));clearPicked();}
 }
 // A song still on its way is dropped when the operator moves on (another song, a new search, another tab).
@@ -486,11 +490,12 @@ async function openSong(s,arrangement=''){
  }));
  $('songParts').replaceChildren(...r.data.parts.map(part=>{
   const li=element('li'),b=listButton(part.section,part.text);b.dataset.id=String(part.position);li.append(b);
+  // section and modified let the companion notice that the song was edited after this list was drawn.
   // The part the search matched is scrolled to, so the operator lands on the words being sung.
   if(part.position===matched)setTimeout(()=>b.scrollIntoView({block:'center'}),0);
-  const send={action:'song',songId:id,position:part.position,...(arrangement?{arrangement}:{}),...(part.position===matched&&fullLine?{line:fullLine}:{})};
+  const send={action:'song',songId:id,position:part.position,section:part.section,...(r.data.modified!==undefined?{modified:r.data.modified}:{}),...(arrangement?{arrangement}:{}),...(part.position===matched&&fullLine?{line:fullLine}:{})};
   // The parts replace the list under the finger, so the second tap of a quick double tap must not pick one of them.
-  b.addEventListener('click',()=>{if(Date.now()-songOpenedAt<TAP_WINDOW_MS)return;for(const o of $('songParts').querySelectorAll('button'))o.setAttribute('aria-pressed',String(o===b));tapped('part:'+id+'|'+arrangement+'|'+part.position,r.data.title+' · '+part.section,send,status==='reserve');});
+  b.addEventListener('click',()=>{if(Date.now()-songOpenedAt<TAP_WINDOW_MS)return;for(const o of $('songParts').querySelectorAll('button'))o.setAttribute('aria-pressed',String(o===b));tapped('part:'+id+'|'+arrangement+'|'+part.position,r.data.title+' · '+part.section,send,{unchecked:status==='reserve'});});
   return li;
  }));
 }
@@ -512,7 +517,7 @@ $('songBack').addEventListener('click',()=>{clearPicked();stopOpeningSong();$('s
 
 // ---- Slides on screen: a tap goes straight to that slide ----
 const deckKey=()=>live?live.count+'|'+live.deck+'|'+live.showTitle+'|'+live.sceneName:'';
-let screenRequest=0,screenOffset=0;
+let screenRequest=0,screenOffset=0,scrolledTo='';
 async function loadScreen(offset){
  const mine=++screenRequest;
  let r;try{r=await request('/remote/api/screen?offset='+offset);}catch{return;}
@@ -544,6 +549,9 @@ function markScreen(){
   const on=!!live&&Number(b.dataset.index)===live.index;let badge=b.querySelector('.on-air');
   if(on&&!badge){badge=element('span','on-air');b.prepend(badge);}
   if(on)badge.textContent=live.blank?'HIDDEN':'LIVE';else badge?.remove();
+  // Brought into view once for each slide that goes live, and when the tab is opened. Otherwise the list stays where
+  // the operator scrolled it.
+  if(on&&tab==='screen'&&scrolledTo!==deckShown+'|'+live.index){scrolledTo=deckShown+'|'+live.index;b.scrollIntoView({block:'nearest',behavior:'smooth'});}
  }
 }
 $('screenMore').addEventListener('click',()=>loadScreen(screenOffset+100));
@@ -580,11 +588,12 @@ function paintItems(show){
  markItems();
 }
 async function sendFirstSlide(showId,sceneId,name){
+ const seen=live?.updated;
  let r;try{r=await request('/remote/api/slides?show='+encodeURIComponent(showId)+'&scene='+encodeURIComponent(sceneId)+'&offset=0');}catch{say('Could not reach Wordlight. Try again.');return;}
  if(r.status!==200){say(r.data.error||'Could not load that item.');return;}
  const first=r.data.slides[0];
  if(!first){say('This item has no slides.');return;}
- if(await command({action:'send',showId,sceneId,slideId:first.id}))say('Sent: '+name+' · '+first.title);
+ if(await command({action:'send',showId,sceneId,slideId:first.id,...(seen!==undefined?{seen}:{})}))say('Sent: '+name+' · '+first.title);
 }
 function markItems(){
  for(const b of $('items').querySelectorAll('button')){
@@ -633,16 +642,13 @@ async function sendText(){
  if(await command({action:'text',heading:$('textHeading').value,body:$('textBody').value})){say('Sent to live.');$('textHeading').value='';$('textBody').value='';}
 }
 $('textForm').addEventListener('submit',ev=>{ev.preventDefault();sendText();});
-// Saved texts from the studio's Settings. A tap fills the form, ready to send; a double tap, or one tap when the
-// one-tap setting is on, sends it.
+// Saved texts from the studio's Settings. A tap fills the form, ready to send; a double tap sends it.
 function paintQuickTexts(list){
  $('quickTexts').replaceChildren(...list.filter(t=>typeof t?.label==='string'&&t.label).map(t=>gridButton(t.label,()=>quickText(t))));
 }
 function quickText(t){
  $('textHeading').value=t.heading||'';$('textBody').value=t.body||'';
- const twice=doubleTap('quick:'+t.label);
- if(songSettings.phoneTap==='send'){if(!twice)sendText();return;}
- if(twice)sendText();
+ if(doubleTap('quick:'+t.label))sendText();
  else say('Ready in Text on screen. Double-tap to send, or tap Send to live.');
 }
 
@@ -749,6 +755,10 @@ $('login').addEventListener('submit',async ev=>{
  }catch{$('loginError').textContent='Could not reach Wordlight on this network.';}
  finally{button.disabled=false;}
 });
-$('signOut').addEventListener('click',async()=>{try{await request('/remote/api/logout',{});}catch{}showLogin();});
+$('signOut').addEventListener('click',async()=>{
+ if(!confirm('Sign out this phone? It will need the password to connect again.'))return;
+ try{await request('/remote/api/logout',{});}catch{}
+ showLogin();
+});
 tab=saved('wordlight-remote-tab','bible');
 checkSession().then(()=>{if($('remote').hidden&&$('login').hidden)showLogin();});

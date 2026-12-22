@@ -161,10 +161,15 @@ function rowParams(song,modified,uses=0){
  };
 }
 
+// Another program (a backup, an antivirus scan, a second Wordlight) holding the file for a moment, as against a file that
+// cannot be read. SQLite: 3 PERM, 5 BUSY, 6 LOCKED, 8 READONLY, 10 IOERR, 14 CANTOPEN.
+const fileInUse=err=>['EBUSY','EPERM','EACCES','SQLITE_BUSY','SQLITE_LOCKED'].includes(err?.code)||[3,5,6,8,10,14].includes(Number(err?.errcode)&0xff)||/database (table |schema )?is locked/i.test(err?.message||'');
+const busyError=()=>Object.assign(new Error('The song library is temporarily busy. Try again in a moment.'),{status:503,temporary:true});
 function initDatabase(file){
  const db=new DatabaseSync(file);
  try{
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;');
+  // Waiting on a lock stops the whole companion, slides included, so opening waits only briefly (ensureOpen tries again).
+  db.exec('PRAGMA busy_timeout=250; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;');
   db.exec(SCHEMA);
   const cols=db.prepare('PRAGMA table_info(songs)').all().map(c=>c.name);
   if(!cols.includes('preview')){
@@ -227,6 +232,7 @@ function initDatabase(file){
     }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
    }
   }
+  db.exec('PRAGMA busy_timeout=5000');
   return db;
  }catch(err){try{db.close();}catch{}throw err;}
 }
@@ -345,22 +351,31 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  async function ensureOpen(){
   if(db)return db;
   // Back off briefly after a failed open/migration so repeated search requests do not rescan thousands of files.
+  // A library that was only in use is tried again at the next request.
   if(openFailed&&Date.now()-openFailed.at<30000)throw openFailed.err;
   opening??=(async()=>{
    const hasDb=existsSync(dbFile);
    if(!hasDb&&existsSync(legacyIndexFile))await migrateLegacy();
    await mkdir(songDir,{recursive:true});
    let conn=null;
-   try{
+   for(let attempt=0;!conn;attempt++)try{
     conn=initDatabase(dbFile);
     conn.prepare('SELECT seq FROM songs LIMIT 1').get();
    }catch(err){
     try{conn?.close();}catch{}
+    conn=null;
+    if(fileInUse(err)){
+     if(attempt>=3)throw busyError();
+     await new Promise(r=>setTimeout(r,200*(attempt+1)));continue;
+    }
     if(existsSync(dbFile))await copyFile(dbFile,dbFile+'.damaged').catch(()=>{});
     throw libraryError('The song library database (songs/songs.db) is damaged. A copy was kept as songs.db.damaged; restore it from a backup or move it away to start a new one.');
    }
    openFailed=null;db=conn;stmts=prepareStatements(conn);return db;
-  })().catch(err=>{opening=null;openFailed={err,at:Date.now()};throw err;});
+  })().catch(err=>{
+   opening=null;if(fileInUse(err))err=busyError();
+   openFailed=err.temporary?null:{err,at:Date.now()};throw err;
+  });
   return opening;
  }
 

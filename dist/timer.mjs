@@ -56,6 +56,26 @@ export function changeTimer(raw,action,now=Date.now()){
  if(action==='hide')t.visible=false;
  return cleanTimer(t);
 }
+// A timer set on another laptop, put on this computer's clock, which every screen counts by. A start keeps only the short
+// time it took to arrive (clientNow is that laptop's clock as it sent the change), and a time of day is found again
+// here. A timer that was already going is left alone, so changing its colour never moves it.
+export function settleTimer(prev,raw,clientNow,now=Date.now()){
+ const was=cleanTimer(prev),t=cleanTimer(raw);
+ if(t.mode==='until'){
+  if(t.targetAt&&(was.mode!==t.mode||was.untilTime!==t.untilTime||was.targetAt!==t.targetAt))t.targetAt=nextOccurrence(t.untilTime,now);
+ }else if(t.running&&(!was.running||was.startedAt!==t.startedAt)){
+  const waited=(Number.isFinite(clientNow)?clientNow:now)-t.startedAt;
+  t.startedAt=Number.isFinite(clientNow)?now-Math.max(0,Math.min(5000,waited)):waited<0||waited>5000?now:t.startedAt;
+ }
+ return t;
+}
+// How far the companion's clock is ahead of this one. Its answer (serverNow) was written somewhere between the request
+// and now, so the difference is only known to that range; a clock that could be right counts as right.
+export function clockDifference(serverNow,sentAt,now=Date.now()){
+ if(!Number.isFinite(serverNow))return 0;
+ const least=serverNow-now,most=serverNow-sentAt;
+ return least>0?least:most<0?most:0;
+}
 // The timer fields a stage screen or phone needs to show and tick the timer by itself.
 export function timerSummary(raw){
  const t=cleanTimer(raw);

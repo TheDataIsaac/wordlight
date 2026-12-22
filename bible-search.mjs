@@ -80,6 +80,13 @@ function packedIndex(parts){
 // The saved index: "WLSI3", the length of a JSON header, the header ({installedAt, keys, sizes}), then the number
 // arrays and the text bytes, each starting on a 4-byte boundary so they can be read in place.
 const SECTIONS=['numbers','starts','positions','textStarts'];
+// Windows refuses to replace a file while another program, such as a virus scan, has it open for a moment.
+async function renameRetry(from,to){
+ for(let attempt=0;;attempt++){
+  try{return await rename(from,to);}
+  catch(err){if(attempt>=4||!['EPERM','EBUSY','EACCES'].includes(err.code))throw err;await new Promise(r=>setTimeout(r,150*(attempt+1)));}
+ }
+}
 async function saveIndex(file,index,keys,installedAt){
  const sizes=Object.fromEntries(SECTIONS.map(name=>[name,index[name].length]));
  let header=Buffer.from(JSON.stringify({installedAt,keys,sizes,textBytes:index.textBytes.length}));
@@ -87,7 +94,7 @@ async function saveIndex(file,index,keys,installedAt){
  const lead=Buffer.alloc(9);lead.write(CACHE_MAGIC,0,'latin1');lead.writeUInt32LE(header.length,5);
  const parts=[lead,header,...SECTIONS.map(name=>Buffer.from(index[name].buffer,index[name].byteOffset,index[name].byteLength)),index.textBytes];
  const temp=file+'.'+process.pid+'.tmp';
- await writeFile(temp,Buffer.concat(parts));await rename(temp,file).catch(async err=>{await rm(temp,{force:true});throw err;});
+ await writeFile(temp,Buffer.concat(parts));await renameRetry(temp,file).catch(async err=>{await rm(temp,{force:true});throw err;});
 }
 async function hasValidCache(file,installedAt){
  let fh;
@@ -222,9 +229,12 @@ export function createBibleSearch({root,listInstalled}){
   const bibles=skip?allInstalled.filter(b=>!skip.has(b.id)):allInstalled;
   if(!words.length||!bibles.length)return {results:[],searched:bibles.map(b=>b.abbreviation)};
   // The best match for each verse across all versions. On a tie the version listed first wins.
-  const best=new Map();
+  const best=new Map(),searched=[];
   for(const bible of bibles){
    let index;try{index=await indexFor(bible);}catch{continue;}
+   // Only a version that could be read, and has verses, is named as searched.
+   if(!(index.verses>0))continue;
+   searched.push(bible.abbreviation);
    for(const hit of searchIndex(index,words)){
     const number=index.numbers[hit.position];
     if((best.get(number)?.score??-1)>=hit.score)continue;
@@ -235,7 +245,7 @@ export function createBibleSearch({root,listInstalled}){
    const book=BIBLE_BOOKS[Math.floor(hit.number/1e6)],chapter=Math.floor(hit.number/1e3)%1e3,verse=hit.number%1e3;
    return {reference:book.english+' '+chapter+':'+verse,bookId:book.id,chapter,verse,text:hit.text,translation:hit.translation,exact:hit.exact,score:Math.round(hit.score*1000)/1000};
   });
-  return {results,searched:bibles.map(b=>b.abbreviation)};
+  return {results,searched};
  }
  // Ensures each installed Bible has a current search-index.bin on disk without pinning ~35 MB in RAM at idle.
  // Reading saved indexes back into memory on the first real search takes ~25 ms.

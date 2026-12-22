@@ -76,9 +76,9 @@ export function savedFromTile(item,tile){
  if(look.position!==item.look.position&&(look.margin>300||look.marginY>300))look.margin=look.marginY=48;
  return {...item,look};
 }
-export function paintSavedStates(root,items,live){
+export function paintSavedStates(root,items,live,now=Date.now()){
  for(const el of root.querySelectorAll('[data-saved-id]')){
-  const item=items.find(i=>i.id===el.dataset.savedId),on=!!item&&savedIsOn(item,live),button=el.querySelector('.saved-switch');
+  const item=items.find(i=>i.id===el.dataset.savedId),on=!!item&&savedIsOn(item,live,now),button=el.querySelector('.saved-switch');
   for(const input of el.querySelectorAll('[data-saved-text]')){const words=item?.look[input.dataset.savedText]??'';if(input.dataset.words!==words){input.dataset.words=words;if(input!==document.activeElement)input.value=words;}}
   for(const field of el.querySelectorAll('[data-saved-set]')){const value=item?.look[field.dataset.savedSet];if(field.dataset.painted!==String(value)){field.dataset.painted=value;field[field.type==='checkbox'?'checked':'value']=value;}}
   el.classList.toggle('on',on);button.setAttribute('aria-pressed',String(on));
