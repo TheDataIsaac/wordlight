@@ -7,6 +7,12 @@ const PREFIX=/^(.+?)\s+[·|–-]\s+(.+)$/u;
 const MAX_RECENT=2,QUICK_WITHOUT_CAMERAS=6;
 
 export const isDivider=name=>DIVIDER.test(name);
+// Scenes that only build other scenes (a raw camera input, an overlay, the clean feed) or that say so in their name.
+// Taking one live puts an unfinished picture on the stream, so they are never offered and never switched to.
+const BUILDING_BLOCK=/^\s*(?:(?:input|overlay)\s*[-–—]\s|clean\s*[-–—]\s*program\b)|do\s+not\s+take\s+live/i;
+export const isBlockedScene=name=>isDivider(name)||BUILDING_BLOCK.test(name);
+export const usableScenes=names=>names.filter(name=>!isBlockedScene(name));
+export const blockedSceneMessage=name=>'“'+name+'” must not go live: it is a '+(isDivider(name)?'heading':'source')+' in OBS, not a finished scene. Choose another scene.';
 // A heading in capitals is calmer to read as an ordinary phrase; any other heading is kept as typed.
 const headingText=text=>text&&text===text.toUpperCase()?text[0]+text.slice(1).toLowerCase():text;
 
@@ -35,15 +41,15 @@ export function groupScenes(names){
  if(names.some(isDivider)){
   for(const name of names){
    if(isDivider(name))groups.push({title:headingText(DIVIDER.exec(name)[1])||'More',scenes:[]});
-   else{if(!groups.length)groups.push({title:'Scenes',scenes:[]});groups.at(-1).scenes.push(name);}
+   else if(!isBlockedScene(name)){if(!groups.length)groups.push({title:'Scenes',scenes:[]});groups.at(-1).scenes.push(name);}
   }
- }else groups=groupsFromNames(names);
+ }else groups=groupsFromNames(usableScenes(names));
  return groups.filter(g=>g.scenes.length).map(g=>({title:g.title,scenes:shortLabels(g.scenes)}));
 }
 
 // The row that is always on show: every camera, because that is where a service keeps coming back to.
 export function quickScenes(names){
- const scenes=names.filter(name=>!isDivider(name)),cameras=scenes.filter(name=>CAMERA.test(name));
+ const scenes=usableScenes(names),cameras=scenes.filter(name=>CAMERA.test(name));
  return cameras.length?cameras:scenes.slice(0,QUICK_WITHOUT_CAMERAS);
 }
 
@@ -58,7 +64,7 @@ export function createRecentScenes(){
    else if(slots.length<MAX_RECENT)slots.push({name,used:now});
    else slots[slots.indexOf(slots.reduce((a,b)=>b.used<a.used?b:a))]={name,used:now};
   },
-  list:names=>slots.map(s=>s.name).filter(name=>names.includes(name))
+  list:names=>slots.map(s=>s.name).filter(name=>names.includes(name)&&!isBlockedScene(name))
  };
 }
 

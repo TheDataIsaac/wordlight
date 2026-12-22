@@ -2,7 +2,7 @@
 // sync over WebSocket, backups of the shows, and the pre-service checks with a problem report. app.js puts empty
 // containers in the Settings dialog and calls mountSettingsExtras() each time it draws the dialog; this file fills them.
 // Everything here talks only to the loopback companion.
-import {scenePanelMarkup} from './obs-scenes.mjs';
+import {scenePanelMarkup,usableScenes,isBlockedScene,blockedSceneMessage} from './obs-scenes.mjs';
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $=id=>document.getElementById(id);
 const MAX_QUICK_TEXTS=12,MAX_STANDBY_PRESETS=24;
@@ -146,6 +146,7 @@ async function saveStandbyPreset(){
  const name=standbyForm.name.trim(),assetId=standbyForm.assetId,obsScene=standbyForm.obsScene.trim(),list=hooks.settings().standbyPresets||[];
  if(!name)return hooks.toast('Give the standby screen a section name.');
  if(!assetId&&!obsScene)return hooks.toast('Choose or upload an image, or enter an OBS scene.');
+ if(isBlockedScene(obsScene))return hooks.toast(blockedSceneMessage(obsScene));
  if(editingStandbyId){
   const idx=list.findIndex(p=>p.id===editingStandbyId);
   if(idx<0){cancelStandbyEdit();return;}
@@ -227,7 +228,7 @@ function paintObsLive(){
  const line=$('obsWsStatus');
  if(line){line.textContent=obsLine(s)+(s?.lastError?' · '+s.lastError:'')+(obsNote?' · '+obsNote:'');line.dataset.state=s?.connected?'ok':s?.enabled?'warn':'off';}
  const options=$('obsSceneOptions');
- if(options)options.innerHTML=(s?.scenes||[]).map(n=>'<option value="'+e(n)+'"></option>').join('');
+ if(options)options.innerHTML=usableScenes(s?.scenes||[]).map(n=>'<option value="'+e(n)+'"></option>').join('');
  const buttons=$('obsSceneButtons');
  if(buttons)buttons.innerHTML=s?.connected&&s.scenes?.length?'<span class="small-note">Switch scene now</span>'+scenePanelMarkup(s):'';
  hooks?.onObsStatus?.(s);
@@ -257,7 +258,7 @@ async function obsAction(kind){
    const {url,password}=obsChanges(),r=await call('/api/obs/test',password?{url,password}:{url});
    obsNote='OBS answered: '+r.scenes.length+' scene'+(r.scenes.length===1?'':'s')+(r.currentScene?', showing '+r.currentScene:'')+'.';
    // The scene names are offered in the rule boxes even before sync is switched on.
-   const options=$('obsSceneOptions');if(options)options.innerHTML=r.scenes.map(n=>'<option value="'+e(n)+'"></option>').join('');
+   const options=$('obsSceneOptions');if(options)options.innerHTML=usableScenes(r.scenes).map(n=>'<option value="'+e(n)+'"></option>').join('');
   }else{
    const change=kind==='clear'?{password:''}:obsChanges();
    obsStatus=await call('/api/obs/config',change);

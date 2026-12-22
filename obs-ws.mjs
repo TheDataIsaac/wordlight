@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile,unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {renameRetry} from './tools/launcher/update.mjs';
+import {isBlockedScene,blockedSceneMessage} from './dist/obs-scenes.mjs';
 
 export const DEFAULT_OBS_URL='ws://127.0.0.1:4455';
 const CONFIG_FILE='obs-ws.json',REQUEST_MS=5000,MAX_SCENES=200,MAX_MESSAGE=1_000_000;
@@ -45,10 +46,12 @@ export function cleanObsConfig(raw){
  return {enabled:raw?.enabled===true,url,password:typeof raw?.password==='string'?raw.password.slice(0,128):'',rules};
 }
 
-// Which scene the live screen belongs in. An empty string means no rule applies, so OBS is left as it is.
+// Which scene the live screen belongs in. An empty string means no rule applies, so OBS is left as it is. A rule or a
+// standby screen that names a scene which must not go live counts as no rule.
 export function sceneForLive(live,rules){
- const pick=kind=>str(rules?.[kind],120);
- const standbyObs=live&&!live.blankBlack?str(live.standby?.obsScene,120):'';
+ const allowed=name=>isBlockedScene(name)?'':name;
+ const pick=kind=>allowed(str(rules?.[kind],120));
+ const standbyObs=live&&!live.blankBlack?allowed(str(live.standby?.obsScene,120)):'';
  if(!live||live.blank)return standbyObs||pick('blank');
  const slide=live.slides?.[live.index];
  if(!slide)return standbyObs||pick('blank');
@@ -261,6 +264,7 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    }
    if(patch.rules&&typeof patch.rules==='object')for(const kind of RULE_KINDS)if(patch.rules[kind]!==undefined)next.rules[kind]=str(patch.rules[kind],120);
    const clean=cleanObsConfig(next);
+   for(const kind of RULE_KINDS)if(isBlockedScene(clean.rules[kind]))throw fail(400,blockedSceneMessage(clean.rules[kind]));
    await save(clean);
    const relink=clean.enabled!==config.enabled||clean.url!==config.url||clean.password!==config.password;
    config=clean;
@@ -276,7 +280,7 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   liveChanged(live){
    if(!config.enabled||autoPaused||!connected||!synced||!session)return;
    const isHidden=!live||live.blank||!live.slides?.[live.index];
-   const standbyScene=isHidden&&!live?.blankBlack&&typeof live?.standby?.obsScene==='string'?live.standby.obsScene.trim():'';
+   const standbyScene=isHidden&&!live?.blankBlack&&typeof live?.standby?.obsScene==='string'&&!isBlockedScene(live.standby.obsScene)?live.standby.obsScene.trim():'';
    let target=sceneForLive(live,config.rules);
    let nextHidden=hiddenAutoScene,nextReturn=returnScene,nextBlankReturn=blankReturnScene;
    const onHiddenAuto=!!(hiddenAutoScene&&(currentScene===hiddenAutoScene||switchingTo===hiddenAutoScene));
@@ -331,6 +335,7 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   async switchScene(sceneName){
    const name=str(sceneName,200);
    if(!name)throw fail(400,'Choose an OBS scene.');
+   if(isBlockedScene(name))throw fail(400,blockedSceneMessage(name));
    if(!connected||!session)throw fail(409,'OBS is not connected.');
    const link=session,seq=autoSeq,before=currentScene;
    const entry=trackOutbound(name);

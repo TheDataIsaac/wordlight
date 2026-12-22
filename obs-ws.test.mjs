@@ -205,6 +205,18 @@ test('Manual scene switch: answers with the new scene, 400 for no name, 409 when
  await assert.rejects(link.switchScene('Nope'),err=>err.status===502&&/No source was found/.test(err.message));
 });
 
+test('A scene that must not go live is refused, by hand, as a rule and as a standby screen',async t=>{
+ const obs=await fakeObs({scenes:['INPUT - Camera 1','OVERLAY - Graphics','CLEAN - Program','──── CAMERAS ────','Camera 1','Songs']}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir});t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.start();await link.configure({enabled:true,url:obs.url,rules:{song:'Songs'}});await until(()=>link.status().connected);
+ for(const scene of ['INPUT - Camera 1','overlay - graphics','CLEAN - Program','──── CAMERAS ────','Raw (do not take live)'])
+  await assert.rejects(link.switchScene(scene),err=>err.status===400&&err.message.includes(scene)&&/must not go live/.test(err.message),scene);
+ await assert.rejects(link.configure({rules:{text:'INPUT - Camera 1'}}),/must not go live/);
+ assert.equal(link.status().rules.text,'','the refused rule was not saved');
+ link.liveChanged(live({type:'text'},{blank:true,standby:{obsScene:'CLEAN - Program'}}));
+ await link.switchScene('Camera 1');
+ assert.deepEqual(obs.switches(),['Camera 1'],'only the finished scene reached OBS');
+});
 test('Test checks an address and password without saving them',async t=>{
  const obs=await fakeObs({password:'pw'}),dir=await tempDir();
  const link=createObsWs({dataDir:dir});

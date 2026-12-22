@@ -2,6 +2,7 @@
 // scene or a studio action. Enter opens the highlighted result (a verse or song goes to the preview), Shift+Enter
 // sends it to the screen where that makes sense. app.js supplies the hooks that do the work.
 import {parseReference} from './reference.mjs';
+import {usableScenes} from './obs-scenes.mjs';
 
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SONG_DELAY_MS=150;
@@ -76,7 +77,7 @@ function refresh(typed){
  add('standby','Standby screens',(hooks.getStandbyPresets?.()||[]).filter(p=>matches(words,p.name,p.obsScene||'','standby holding section graphic')).map(p=>({title:p.name,detail:'Enter selects standby · Shift+Enter shows now'+(p.obsScene?' · OBS: '+p.obsScene:''),send:true,run:sendNow=>hooks.selectStandby(p,{hideNow:sendNow})})));
  add('quick','Quick text',(hooks.getQuickTexts?.()||[]).filter(q=>matches(words,q.label,q.heading,q.body,'quick text message announcement')).map(q=>({title:q.label,detail:'Puts it on screen · '+[q.heading,q.body].filter(Boolean).join(' · '),run:()=>hooks.sendQuickText(q)})));
  const obs=hooks.getObsStatus?.();
- if(obs?.connected)add('scene','OBS scenes',(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',run:()=>hooks.switchObsScene(n)})));
+ if(obs?.connected)add('scene','OBS scenes',usableScenes(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',run:()=>hooks.switchObsScene(n)})));
  add('action','Actions',(hooks.getActions?.()||[]).filter(a=>matches(words,a.title,a.detail||'',a.keywords||'')).map(a=>({title:a.title,detail:a.detail||'',run:()=>a.run()})));
  // Song results arrive later, so they go last and never move what the arrow keys are on.
  if(!reference&&query===songQuery)add('song','Songs',songHits.map(hit=>({title:hit.name,detail:[hit.category,hit.line||hit.preview?.first].filter(Boolean).join(' · ')||'Song',send:true,run:sendNow=>hooks.openSong(hit,sendNow)})));
