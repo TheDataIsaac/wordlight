@@ -7,9 +7,9 @@ const PREFIX=/^(.+?)\s+[·|–-]\s+(.+)$/u;
 const MAX_RECENT=2,QUICK_WITHOUT_CAMERAS=6;
 
 export const isDivider=name=>DIVIDER.test(name);
-// Scenes that only build other scenes (a raw camera input, an overlay, the clean feed) or that say so in their name.
-// Taking one live puts an unfinished picture on the stream, so they are never offered and never switched to.
-const BUILDING_BLOCK=/^\s*(?:(?:input|overlay)\s*[-–—]\s|clean\s*[-–—]\s*program\b)|do\s+not\s+take\s+live/i;
+// Scenes that only build other scenes (a raw camera input, an overlay, an engine output, the clean feed) or that say
+// so in their name. Taking one live puts an unfinished picture on the stream, so they are never offered or switched to.
+const BUILDING_BLOCK=/^\s*(?:(?:input|overlay|engine)\s*[-–—]\s|clean\s*[-–—]\s*program\b)|do\s+not\s+take\s+live/i;
 export const isBlockedScene=name=>isDivider(name)||BUILDING_BLOCK.test(name);
 export const usableScenes=names=>names.filter(name=>!isBlockedScene(name));
 export const blockedSceneMessage=name=>'“'+name+'” must not go live: it is a '+(isDivider(name)?'heading':'source')+' in OBS, not a finished scene. Choose another scene.';

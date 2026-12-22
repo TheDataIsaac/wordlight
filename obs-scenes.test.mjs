@@ -44,9 +44,9 @@ test('recent scenes keep their places while switching between them',()=>{
 });
 
 test('scenes that must not go live are never offered, whatever their case',()=>{
- const blocked=['INPUT - Camera 1','input – camera 2','OVERLAY - Wordlight Graphics','CLEAN - Program','Clean - program (iso)','──── CAMERAS ────','=== Band ===','Raw feed (Do Not Take Live)','DO  NOT  TAKE  LIVE'];
+ const blocked=['INPUT - Camera 1','input – camera 2','OVERLAY - Wordlight Graphics','ENGINE - Wordlight NDI Outputs','CLEAN - Program','Clean - program (iso)','──── CAMERAS ────','=== Band ===','Raw feed (Do Not Take Live)','DO  NOT  TAKE  LIVE'];
  for(const name of blocked)assert.equal(isBlockedScene(name),true,name);
- const usable=['Camera 1','Camera 1 + Wordlight','Input for prayer','Overlays off','Clean hands','Section · Hymn','Live at 9',''];
+ const usable=['Camera 1','Camera 1 + Wordlight','Input for prayer','Overlays off','Engine room','Clean hands','Section · Hymn','Live at 9',''];
  for(const name of usable)assert.equal(isBlockedScene(name),false,name);
  const names=[...blocked,...usable.filter(Boolean)];
  for(const list of [names,names.filter(name=>!isDivider(name))]){

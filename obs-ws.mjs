@@ -288,18 +288,19 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    if(isHidden&&target&&(standbyScene||hiddenAutoScene)){
     if(!hiddenAutoScene){
      const baseScene=blankReturnScene||switchingTo||lastManual||currentScene;
-     if(baseScene)nextReturn=baseScene;
+     if(baseScene&&!isBlockedScene(baseScene))nextReturn=baseScene;
     }
     nextBlankReturn='';
     nextHidden=target;
    }else if(isHidden&&target){
     if(!nextBlankReturn){
      const baseScene=switchingTo||lastManual||currentScene;
-     if(baseScene&&baseScene!==target)nextBlankReturn=baseScene;
+     if(baseScene&&baseScene!==target&&!isBlockedScene(baseScene))nextBlankReturn=baseScene;
     }
    }else if(!target&&returnScene&&onHiddenAuto){
     // Restore the scene before standby either on reveal (when no slide rule matches) or when leaving standby for black with no blank rule.
-    target=returnScene;nextReturn='';nextHidden='';nextBlankReturn='';
+    if(!isBlockedScene(returnScene))target=returnScene;
+    nextReturn='';nextHidden='';nextBlankReturn='';
    }else if(!isHidden){
     nextReturn='';nextHidden='';nextBlankReturn='';
    }

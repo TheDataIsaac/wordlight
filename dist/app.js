@@ -3282,18 +3282,19 @@ function paintLiveSongBar(){
 let lyricFix=null;
 async function openLyricFix(){
  const slide=live.slides[live.index],at=slide?.song;if(!at)return toast('No song is on screen.');
- // The show's own copy is what was sent. A song sent from search or the phone has none, so the library's is used.
- const showId=live.showId||'',entry=findSongEntry({showId,sceneId:live.sceneId||MAIN_SCENE,entryId:at.entryId}),songId=at.songId||(entry?.song.source.app==='wordlight'?entry.song.source.id:'');
- const song=entry?.song||(songId?(await songApi('/api/songs/item?id='+encodeURIComponent(songId))).song:null),words=song&&storedWords(song,slide);
+ // The show's own copy is what was sent. A song sent from search or the phone has none, so scratch or the library is used.
+ const showId=live.showId||'',entry=findSongEntry({showId,sceneId:live.sceneId||MAIN_SCENE,entryId:at.entryId}),scratch=songScratch?.draft.songs?.find(x=>x.entryId===at.entryId)||null;
+ const sourceSong=entry?.song||scratch?.song,songId=at.songId||(sourceSong?.source.app==='wordlight'?sourceSong.source.id:'');
+ const song=sourceSong||(songId&&companionReady()?(await songApi('/api/songs/item?id='+encodeURIComponent(songId))).song:null),words=song&&storedWords(song,slide);
  if(!words)return toast('The words on screen are different from the saved song. Open the song to edit it, then send it again.');
- lyricFix={showId,songId,song,words,entryId:at.entryId};
+ lyricFix={showId,songId,song,words,entryId:at.entryId,inShow:!!entry};
  let d=$('#lyricDialog');if(!d){
   d=document.createElement('dialog');d.id='lyricDialog';d.setAttribute('aria-labelledby','lyricTitle');document.body.append(d);
   d.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();d.querySelector('[data-action=song-fix-save]').click();}});
  }
  d.innerHTML='<div class="dialog-top"><span class="eyebrow">'+e(at.title+' · '+at.section)+'</span><button class="icon-button" data-action="song-fix-close" aria-label="Close">×</button></div><h2 id="lyricTitle">Fix live lyric</h2>'+
   '<textarea id="lyricWords" rows="'+Math.min(12,Math.max(4,words.split('\n').length+1))+'" spellcheck="false" aria-label="Words on screen">'+e(words)+'</textarea>'+
-  '<p class="small-note">Changes the screen at once, on the same slide, then this show'+(songId?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
+  '<p class="small-note">Changes the screen at once, on the same slide'+(entry?', then this show':'')+(songId&&companionReady()?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
   '<div class="timer-actions"><button class="button primary" data-action="song-fix-save" title="Ctrl+Enter">Save and update screen</button>'+button('Cancel','song-fix-close')+'</div>';
  if(!d.open)d.showModal();
  $('#lyricWords').focus();
@@ -3307,7 +3308,7 @@ async function saveLyricFix(){
  try{
   fixWords(fix.song,fix.words,words);
   if(!await fixLyricOnScreen(fix,words))return problem('The screen could not be changed. Press Save again.');
-  const saved=fix.songId?await fixLyricInLibrary(fix,words):{note:'This song is not in your library, so it is fixed in this show only.'};
+  const saved=fix.songId&&companionReady()?await fixLyricInLibrary(fix,words):{note:fix.songId?'Connect OBS to save to your song library too; fixed in this show only.':fix.inShow?'This song is not in your library, so it is fixed in this show only.':'Fixed on screen only (not in your song library).'};
   fixLyricInShow(fix,words,saved);
   $('#lyricDialog').close();lyricFix=null;toast('Lyric fixed. '+saved.note,saved.failed?{sticky:true}:{});
  }catch(err){problem(err.message||'That could not be saved.');}
@@ -3344,7 +3345,10 @@ function fixLyricInShow(fix,words,saved){
   if(saved.after&&fixed.source.modified===saved.before)fixed.source.modified=saved.after;
   entry.song=fixed;show.updated=Date.now();
  }
- if(songScratch){const fixed=songScratch.song.id===fix.songId&&fixWords(songScratch.song,fix.words,words);if(fixed){songScratch.song=fixed;refreshScratchLook();}}
+ if(songScratch&&(songScratch.draft.songs?.some(x=>x.entryId===fix.entryId)||(fix.songId&&songScratch.song.id===fix.songId))){
+  const fixed=fixWords(songScratch.song,fix.words,words);
+  if(fixed){if(saved.after&&fixed.source.modified===saved.before)fixed.source.modified=saved.after;songScratch.song=fixed;refreshScratchLook();}
+ }
  summaryCache=new WeakMap();remember();render();
  if(saved.after){forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);}
 }

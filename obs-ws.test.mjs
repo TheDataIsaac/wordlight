@@ -206,16 +206,23 @@ test('Manual scene switch: answers with the new scene, 400 for no name, 409 when
 });
 
 test('A scene that must not go live is refused, by hand, as a rule and as a standby screen',async t=>{
- const obs=await fakeObs({scenes:['INPUT - Camera 1','OVERLAY - Graphics','CLEAN - Program','──── CAMERAS ────','Camera 1','Songs']}),dir=await tempDir();
+ const obs=await fakeObs({scenes:['INPUT - Camera 1','OVERLAY - Graphics','ENGINE - Wordlight NDI Outputs','CLEAN - Program','──── CAMERAS ────','Camera 1','Songs','Standby']}),dir=await tempDir();
  const link=createObsWs({dataDir:dir});t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
  await link.start();await link.configure({enabled:true,url:obs.url,rules:{song:'Songs'}});await until(()=>link.status().connected);
- for(const scene of ['INPUT - Camera 1','overlay - graphics','CLEAN - Program','──── CAMERAS ────','Raw (do not take live)'])
+ for(const scene of ['INPUT - Camera 1','overlay - graphics','ENGINE - Wordlight NDI Outputs','CLEAN - Program','──── CAMERAS ────','Raw (do not take live)'])
   await assert.rejects(link.switchScene(scene),err=>err.status===400&&err.message.includes(scene)&&/must not go live/.test(err.message),scene);
  await assert.rejects(link.configure({rules:{text:'INPUT - Camera 1'}}),/must not go live/);
  assert.equal(link.status().rules.text,'','the refused rule was not saved');
+ // Starting on a blocked scene in OBS, going to standby, and revealing a slide never returns OBS to the blocked scene.
+ obs.pick('INPUT - Camera 1');await until(()=>link.status().currentScene==='INPUT - Camera 1');
+ link.liveChanged(live({type:'text'},{blank:true,standby:{obsScene:'Standby'}}));
+ await until(()=>obs.current==='Standby');
+ link.liveChanged(live({type:'text'},{blank:false}));
+ await new Promise(r=>setTimeout(r,50));
+ assert.equal(obs.current,'Standby','leaving standby never returns to INPUT - Camera 1');
  link.liveChanged(live({type:'text'},{blank:true,standby:{obsScene:'CLEAN - Program'}}));
  await link.switchScene('Camera 1');
- assert.deepEqual(obs.switches(),['Camera 1'],'only the finished scene reached OBS');
+ assert.deepEqual(obs.switches(),['Standby','Camera 1'],'only finished scenes reached OBS');
 });
 test('Test checks an address and password without saving them',async t=>{
  const obs=await fakeObs({password:'pw'}),dir=await tempDir();
