@@ -63,7 +63,7 @@ function applyUiTheme(){
  document.documentElement.dataset.uiTheme=uiTheme;
  const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=uiTheme==='light'?'#f3f6fa':'#0f141b';
  const btn=$('#uiThemeToggle');
- if(btn){btn.innerHTML=icon(uiTheme==='dark'?'sun':'moon')+(uiTheme==='dark'?'Light':'Dark');btn.title=uiTheme==='dark'?'Switch to light studio theme':'Switch to dark studio theme';}
+ if(btn){btn.innerHTML=setupRow(uiTheme==='dark'?'Light studio':'Dark studio','Changes this studio only, not the screen');}
 }
 function toggleUiTheme(){
  uiTheme=uiTheme==='dark'?'light':'dark';
@@ -113,6 +113,12 @@ let deckScrollItem='';const deckScrolls=new Map();
 // What the slide strip shows: this item's slides (the default) or the slides on screen now, whichever laptop or phone
 // sent them, so one laptop can step through a song while the other finds the next one. Kept per browser.
 let deckMode='item';try{if(localStorage.getItem('wordlight-deck-mode')==='live')deckMode='live';}catch{}
+// Live only: the studio shows just the screen, the next slide and the live controls. Kept for this tab, so a reload in
+// the middle of a service comes back to the same view. The slide strip then always shows what is on screen.
+let liveOnly=false;try{liveOnly=sessionStorage.getItem('wordlight-live-only')==='1';}catch{}
+const stripMode=()=>liveOnly?'live':deckMode;
+// Whether the rarely changed Bible options are open, kept while moving between tabs and items.
+let bibleOptionsOpen=false;
 let liveDeckDrawn=null,liveDeckShown='',lastDeckModeKey='';
 const deckKey=()=>{const show=activeShow(library);return show.id+':'+show.activeSceneId;};
 // Which copy of the live output the studio shows: full screen or lower third. Studio only.
@@ -274,14 +280,15 @@ function ensureStudioShell(){
   '<a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span id="brandTag">CHURCH MEDIA</span></a>'+
   '<div class="top-divider"></div>'+
   '<div class="show-controls"><select id="showSwitcher" class="show-switcher" aria-label="Current show"></select><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" maxlength="100" placeholder="Show title"></div>'+
-  '<div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Export','export','download')+'<button class="button ghost" id="uiThemeToggle" data-action="ui-theme-toggle" type="button"></button><button class="button" data-action="refresh-presentation" title="Fetch fresh app files and reload the audience window. Saved shows stay intact. The screen may briefly flash.">Reload projector</button>'+button('Present','present','screen','primary')+'</div>'+
+  '<div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Present','present','screen','primary')+'</div>'+
  '</header>'+
  '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div>'+
  '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
- '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+button('OBS & screens','help','screen')+'<span id="localTools" class="local-tools"></span></div></div>'+
+ '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
  '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Stream lower third: Off</button><button class="link-button live-lower-settings" data-action="lower-open-settings">Lower 3rd setup</button></div><div class="live-row"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section></div>'+
- '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" aria-label="Previous slide on screen" title="Previous slide on screen (←)">'+icon('left')+'Slide</button><button class="button slide-step" id="toolbarNext" data-action="live-next" aria-label="Next slide on screen" title="Next slide on screen (→ or Space)">Slide'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Stream lower third: Off</button></div><div class="live-row"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section>'+
+ '<section class="stage-column next-column" aria-label="Next slide"><div class="preview-header"><span class="preview-label">NEXT</span><span id="nextCaption" class="aspect-badge"></span></div><div id="nextStage" class="stage-frame"></div></section></div>'+
+ '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
  '<div class="deck-heading"><div class="deck-heading-main"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div><div class="seg-group deck-mode-toggle" role="group" aria-label="Slide strip shows"><button class="seg-btn" data-action="deck-mode-item" id="deckModeItem" title="Slides in the item open here">This item</button><button class="seg-btn" data-action="deck-mode-live" id="deckModeLive" title="Slides on screen now, whichever laptop or phone sent them"><span class="live-mode-dot" id="deckModeDot" hidden></span>On screen<span class="deck-mode-count" id="deckModeCount"></span></button></div></div>'+
  '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span></div>'+
@@ -298,7 +305,47 @@ function ensureStudioShell(){
   if(v.startsWith('scene:')){const name=v.slice(6);selectStandby({id:'',name,assetId:'',obsScene:name});return;}
   selectStandby(v?(settings().standbyPresets||[]).find(p=>p.id===v):null);
  });
- applyUiTheme();
+ applyUiTheme();paintLiveOnly();
+}
+// Tools set up before a service share one menu, so the bar keeps only what is used during it.
+function setupRow(name,hint){return '<strong>'+e(name)+'</strong><small>'+e(hint)+'</small>';}
+function setupButton(name,hint,action,id=''){return '<button class="setup-item" type="button"'+(id?' id="'+id+'"':'')+' data-action="'+action+'">'+setupRow(name,hint)+'</button>';}
+function setupMenu(){
+ return '<details id="setupMenu" class="setup-menu"><summary class="button">Setup</summary><div class="setup-list">'+
+  setupButton('OBS & screens','Connect OBS, the projector and other pages','help')+
+  '<div id="localTools"></div>'+
+  setupButton('Lower third','Its size, place and colours on the stream','lower-open-settings')+
+  setupButton('Reload projector','Refreshes the audience window. It may flash','refresh-presentation')+
+  setupButton('Export show file','Saves a copy of this show','export')+
+  setupButton('','','ui-theme-toggle','uiThemeToggle')+'</div></details>';
+}
+// The menu closes once something in it is chosen, on a click anywhere else, and with Escape.
+document.addEventListener('click',ev=>{const menu=$('#setupMenu');if(menu?.open&&(!menu.contains(ev.target)||ev.target.closest('.setup-item')))menu.open=false;});
+document.addEventListener('keydown',ev=>{const menu=$('#setupMenu');if(ev.key==='Escape'&&menu?.open){menu.open=false;menu.querySelector('summary').focus();}});
+// Live only rearranges the same live controls with styles (body.live-only), so every button and shortcut works the same.
+function setLiveOnly(on){
+ if(on===liveOnly)return;
+ leaveStrip();liveOnly=on;
+ try{sessionStorage.setItem('wordlight-live-only',on?'1':'');}catch{}
+ document.activeElement?.blur?.();
+ paintLiveOnly();renderDeck();renderLive();
+}
+function paintLiveOnly(){
+ document.body.classList.toggle('live-only',liveOnly);
+ // The song's sections and the output status sit under the next slide there, so the live slide gets the height.
+ const under=$(liveOnly?'.next-column':'.live-column');
+ if(under)under.append($('#companionStatus'),$('#connectObs'),$('#liveSongBar'));
+ const b=$('#liveOnlyToggle');if(!b)return;
+ b.textContent=liveOnly?'Back to full Studio':'Live only';b.classList.toggle('primary',liveOnly);
+ b.title=liveOnly?'Shows the preview, items and tools again. The screen does not change.':'A simple view for moving through the slides on screen';
+}
+// The slide after the one on screen, for Live only.
+function paintNextSlide(){
+ const frame=$('#nextStage');if(!frame||!liveOnly)return;
+ const next=live.slides[live.index+1],caption=$('#nextCaption');
+ frame.dataset.empty=next?'':live.slides.length?'This is the last slide':'Nothing on screen yet';
+ drawStage(frame,next,live.style,!next,live.style.highlights||live.style.highlightWords||[]);
+ if(caption)caption.textContent=next?[next.song?.section,next.song?.title||next.title].filter(Boolean).join(' · '):'';
 }
 function syncStudioChrome(){
  document.title=APP_NAME+(appInfo?.preview?' (preview)':'');
@@ -317,7 +364,7 @@ function syncStudioChrome(){
  if(isLocal!==lastLocalTools){
   lastLocalTools=isLocal;
   const lt=$('#localTools');
-  if(lt)lt.innerHTML=isLocal?button('Listen','listen-open')+button('Stage','stage-open')+button('Phone','phone-remote')+button('Settings','settings-open'):'';
+  if(lt)lt.innerHTML=isLocal?setupButton('Listen','Suggests Bible verses as they are read aloud','listen-open')+setupButton('Stage display','Words for the preacher and singers','stage-open')+setupButton('Phone remote','Control the screen from a phone','phone-remote')+setupButton('Settings and updates','Songs, screens, backups and new versions','settings-open'):'';
  }
  document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
 }
@@ -351,12 +398,16 @@ function bibleHistoryMarkup(){
  '</div></div>';
 }
 function renderPassage(){
- $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button primary" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select>'+button('Versions…','versions-open')+'</div>'+(isLocal?label('Second version under each verse','secondVersion')+'<select id="secondVersion">'+secondVersionOptions()+'</select>':'')+'<p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licences</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 licence</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details>';
- $('#lookupStatus').insertAdjacentHTML('beforebegin',label('Passage layout','passageLayout')+'<select id="passageLayout"><option value="verses" '+(draft.passageLayout!=='flow'?'selected':'')+'>One verse per slide</option><option value="flow" '+(draft.passageLayout==='flow'?'selected':'')+'>Flowing text (split by length)</option></select>'+tip('Choose how this show displays a range. You can switch after lookup without downloading it again.')+'');
+ $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button primary" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select></div><p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+
+  '<div id="bibleInstall"></div><div id="nkjvPastePanel" class="subtle-card" hidden></div><div id="panelVerseNav"></div>'+button('Add passage as new item','keep-passage','plus')+tip('Looks up the reference above as a separate Scripture item, for example a second reading. Look up changes the current Scripture item.')+
+  // Set once and rarely touched during a service, so it stays folded and the items above keep the room.
+  '<details id="bibleOptions" class="bible-options"'+(bibleOptionsOpen?' open':'')+'><summary>Passage text and options</summary>'+
+  '<div class="bible-version-tools">'+button('Versions…','versions-open')+'</div>'+(isLocal?label('Second version under each verse','secondVersion')+'<select id="secondVersion">'+secondVersionOptions()+'</select>':'')+
+  label('Passage layout','passageLayout')+'<select id="passageLayout"><option value="verses" '+(draft.passageLayout!=='flow'?'selected':'')+'>One verse per slide</option><option value="flow" '+(draft.passageLayout==='flow'?'selected':'')+'>Flowing text (split by length)</option></select>'+tip('Choose how this show displays a range. You can switch after lookup without downloading it again.')+
+  label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licences</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 licence</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details></details>';
+ $('#bibleOptions').addEventListener('toggle',ev=>{if(ev.target.id==='bibleOptions')bibleOptionsOpen=ev.target.open;});
  $('#passageLayout').addEventListener('change',ev=>{draft.passageLayout=ev.target.value;draft.previewId='';remember();renderPreview();renderDeck();renderVerseNavigation();updateStats();});
- $('#lookupStatus').insertAdjacentHTML('afterend','<div id="panelVerseNav"></div>'+button('Add passage as new item','keep-passage','plus')+''+tip('Looks up the reference above as a separate Scripture item, for example a second reading. Look up changes the current Scripture item.')+'');renderVerseNavigation();
- updateStats();
- $('#lookupStatus').insertAdjacentHTML('afterend','<div id="bibleInstall"></div><div id="nkjvPastePanel" class="subtle-card" hidden></div>');paintNKJV();
+ renderVerseNavigation();updateStats();paintNKJV();
  const updateTranslationMode=()=>{const nkjv=$('#lookupTranslation').value==='nkjv',nkjvLocal=installedBible('nkjv');$('#nkjvPastePanel').hidden=!nkjv;$('#lookupButton').disabled=lookupBusy;$('#lookupStatus').textContent=nkjv?(nkjvLocal?'NKJV is installed on this computer from your file. Lookups work offline.':nkjvReady()?'NKJV through your API.Bible key.':'NKJV online from bolls.life, one chapter at a time.'):bibleStatusText($('#lookupTranslation').value);paintBibleInstall($('#lookupTranslation').value);};
  $('#lookupTranslation').addEventListener('change',()=>{++lookupId;lookupBusy=false;updateTranslationMode();});$('#lookupTranslation').addEventListener('nkjv-state',updateTranslationMode);updateTranslationMode();
  if(companionReady()&&!nkjvState)refreshNKJV();
@@ -577,7 +628,7 @@ function renderDeck(){
  const active=previewDraft(),deck=deckFor(active),scratching=!!songScratch;
  const send=$('[data-action=send]');if(send)send.disabled=!deck.length;
  paintDeckMode();
- if(deckMode==='live'){renderLiveDeck();refreshActiveRow();return;}
+ if(stripMode()==='live'){renderLiveDeck();refreshActiveRow();return;}
  const head=$('#deckHeadingTitle');if(head)head.textContent=scratching?'Previewing: '+songScratch.song.title:'Slides in this item';
  const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
  const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
@@ -610,12 +661,12 @@ function cardFace(s,i,theme,group){
  const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
  const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:theme;
  const cardLabel=s.song?((group?.name||s.song.section)+((group?.page||s.page)>1?' ('+(group?.page||s.page)+')':'')+' · '+s.song.title):s.title;
- return (group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="mini-ref">'+e(s.reference)+'</div><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div>';
+ return (group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div>';
 }
 // On screen mode: the strip shows the deck on screen now, from any laptop or the phone. It is drawn again only when a
 // different deck (or theme) arrives; stepping through it only moves the mark on the cards (syncLiveDeckPin).
 function renderLiveDeck(){
- const el=$('#deck');if(!el||deckMode!=='live')return;
+ const el=$('#deck');if(!el||stripMode()!=='live')return;
  const theme=live.style?.theme||'';
  if(liveDeckDrawn?.el!==el||liveDeckDrawn.slides!==live.slides||liveDeckDrawn.theme!==theme){
   liveDeckDrawn={el,slides:live.slides,theme};
@@ -629,14 +680,14 @@ function renderLiveDeck(){
 // The strip's heading, hint, item tools and the On screen badge (a dot for the screen's state and the slide count).
 // Writes only when something it shows has changed, so stepping slides or a timer tick costs nothing here.
 function paintDeckMode(){
- const isLive=deckMode==='live',count=live.slides.length,standby=cleanStandby(live.standby);
+ const mode=stripMode(),isLive=mode==='live',count=live.slides.length,standby=cleanStandby(live.standby);
  const standbyOn=!!(live.blank&&!live.blankBlack&&(standby.assetId||standby.obsScene));
  const dot=!count?'':!live.blank?'live':standbyOn?'standby':'hidden';
  const name=live.slides[live.index]?.song?.title||live.sceneName||live.showTitle||live.slides[live.index]?.title||'';
  const title='On screen'+(count&&name?' · '+name:''),status=!count?'Nothing on screen yet':(live.index+1)+' / '+count+' · '+(!live.blank?'On screen':standbyOn?'Standby':live.blankBlack?'Black':'Hidden');
- const key=[deckMode,dot,count,isLive?title+'|'+status:''].join('|');
+ const key=[mode,dot,count,isLive?title+'|'+status:''].join('|');
  if(key===lastDeckModeKey)return;
- const modeChanged=lastDeckModeKey.split('|')[0]!==deckMode;lastDeckModeKey=key;
+ const modeChanged=lastDeckModeKey.split('|')[0]!==mode;lastDeckModeKey=key;
  for(const [id,on] of [['#deckModeItem',!isLive],['#deckModeLive',isLive]]){const b=$(id);if(b){b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));}}
  const dotEl=$('#deckModeDot');if(dotEl){dotEl.hidden=!dot;dotEl.className='live-mode-dot'+(dot?' '+dot:'');}
  const countEl=$('#deckModeCount');if(countEl)countEl.textContent=count?String(count):'';
@@ -649,12 +700,15 @@ function paintDeckMode(){
 }
 function setDeckMode(mode){
  if(mode===deckMode)return;
- const el=$('#deck');
- // The item's strip keeps its own scroll for when it comes back; the On screen strip never writes into it.
- if(mode==='live'){if(el&&deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);deckScrollItem='';deckSelecting=false;deckSelection.clear();lastCardClick=null;renderBulkBar();}
- deckMode=mode;liveDeckDrawn=null;liveDeckShown='';
+ leaveStrip();deckMode=mode;
  try{localStorage.setItem('wordlight-deck-mode',mode);}catch{}
  renderDeck();
+}
+// Before the strip changes what it shows: the item's strip keeps its own scroll for when it comes back (the On screen
+// strip never writes into it), and anything selected in it is let go.
+function leaveStrip(){
+ if(stripMode()==='item'){const el=$('#deck');if(el&&deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);deckScrollItem='';deckSelecting=false;deckSelection.clear();lastCardClick=null;renderBulkBar();}
+ liveDeckDrawn=null;liveDeckShown='';
 }
 // A card in the On screen strip puts that slide on screen, as the song section buttons and the phone do. It never
 // touches this item, its preview or the show. If a new deck arrived in the same moment, the strip is redrawn instead.
@@ -687,7 +741,7 @@ function syncLiveDeckPin(el){
 // Updates only the ON SCREEN / SENT COPY badge in place so stepping live slides never rebuilds all slide cards.
 function syncDeckLivePin(){
  const el=$('#deck');if(!el)return;
- if(deckMode==='live'){syncLiveDeckPin(el);return;}
+ if(stripMode()==='live'){syncLiveDeckPin(el);return;}
  const targetId=!songScratch&&!live.blank&&liveInCurrentScene()?live.slides[live.index]?.id||'':'';
  let label='';
  if(targetId){
@@ -797,7 +851,7 @@ function syncStandbySection(){
 }
 function renderLive(){
  paintSavedGraphicStates();
- paintDeckMode();renderLiveDeck();
+ paintDeckMode();renderLiveDeck();paintNextSlide();
  const liveFrame=$('#liveStage');
  const standby=cleanStandby(live.standby),standbyActive=!!(standby.assetId||standby.obsScene);
  const blankNow=live.blank||!live.slides[live.index];
@@ -839,21 +893,19 @@ function renderLive(){
  paintTimers();{const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select')))renderSceneBar();}const text=standbyShowing?('Standby'+(standby.label?' · '+standby.label:'')):live.blank?(live.slides[live.index]?'Screen hidden':'Screen is blank'):(live.slides[live.index]?.title||'Ready to present');
  const barTitle=[...new Set([live.showTitle,live.sceneName,text].filter(Boolean))].join(' · ');
  const barSub=(isLocal?'OBS & presentation output':companion.state==='connected'?'Presentation window and OBS companion':'Presentation window only · OBS not connected')+' · '+(live.blank?(live.slides[live.index]?'Press B or Show screen to bring it back':'Send a slide when you’re ready'):live.slides.length?(live.index+1)+' of '+live.slides.length:'Send a slide when you’re ready');
- const dotCls='live-dot'+(standbyShowing?' standby':live.blank?' hidden':''),prevDis=live.index<=0,nextDis=live.index>=live.slides.length-1;
- const barKey=dotCls+'|'+barTitle+'|'+barSub+'|'+prevDis+'|'+nextDis;
+ const dotCls='live-dot'+(standbyShowing?' standby':live.blank?' hidden':'');
+ const barKey=dotCls+'|'+barTitle+'|'+barSub;
  if(barKey!==lastLiveBarHtml){
   lastLiveBarHtml=barKey;
   let bar=el.querySelector('.live-bar');
   if(!bar){
-   el.innerHTML='<div class="live-bar"><div class="'+dotCls+'"></div><div class="live-copy"><strong></strong><br><span></span></div><div class="live-controls"><button class="icon-button" data-action="live-prev" aria-label="Previous live slide">'+icon('left')+'</button><button class="icon-button" data-action="live-next" aria-label="Next live slide">'+icon('chevron')+'</button></div></div>';
+   el.innerHTML='<div class="live-bar"><div class="'+dotCls+'"></div><div class="live-copy"><strong></strong><br><span></span></div></div>';
    bar=el.querySelector('.live-bar');
   }
   const dot=bar.querySelector('.live-dot');if(dot&&dot.className!==dotCls)dot.className=dotCls;
   const strong=bar.querySelector('.live-copy strong'),span=bar.querySelector('.live-copy span');
   if(strong&&strong.textContent!==barTitle)strong.textContent=barTitle;
   if(span&&span.textContent!==barSub)span.textContent=barSub;
-  const bp=bar.querySelector('[data-action=live-prev]'),bn=bar.querySelector('[data-action=live-next]');
-  if(bp)bp.disabled=prevDis;if(bn)bn.disabled=nextDis;
  }
 }
 function renderOutput(){
@@ -1308,7 +1360,7 @@ async function refreshPresentation(){
  let created=false;try{created=w.location.href==='about:blank';}catch{}
  presentationRefreshing=true;
  const control=$('[data-action="refresh-presentation"]');
- if(control){control.disabled=true;control.textContent='Refreshing...';}
+ if(control)control.disabled=true;
  toast('Fetching fresh presentation files...');
  try{
   await freshPresentationFiles(location.href);
@@ -1321,7 +1373,7 @@ async function refreshPresentation(){
  }finally{
   presentationRefreshing=false;
   const current=$('[data-action="refresh-presentation"]');
-  if(current){current.disabled=false;current.textContent='Reload projector';}
+  if(current)current.disabled=false;
  }
 }
 async function projectorRequest(action){
@@ -1588,9 +1640,10 @@ document.addEventListener('click',async ev=>{
  else if(a==='blank')toggleBlank();
  else if(a==='blackout')toggleBlackout();
  else if(a==='live-prev'||a==='live-next')moveLive(a==='live-prev'?-1:1);
+ else if(a==='live-only-toggle')setLiveOnly(!liveOnly);
  else if(a==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast('Use your browser’s full-screen shortcut instead.');}}
 });
-function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal&&deckMode!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
+function moveLive(delta,reveal=false){if(!live.slides.length)return;if(live.blank)toast('The screen is hidden. Press B to bring it back.');publishChange({...live,index:Math.max(0,Math.min(live.slides.length-1,live.index+delta))}).then(ok=>{if(ok&&reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});});}
 $('#importFile').addEventListener('change',async ev=>{
  const file=ev.target.files[0];if(!file)return;
  try{if(file.size>EXPORT_LIMIT)throw new Error('That file is too large (maximum 250 MB).');const raw=JSON.parse(await file.text());
@@ -1614,13 +1667,15 @@ async function sendPreview(base=live.updated){
   if(sent&&songScratch)markSongUsed(songScratch.song.id);
  }
 }
+// Quick jump and Send act on the preview, which Live only does not show, so nothing unseen can go on screen.
+const PREVIEW_HIDDEN='The preview is hidden in Live only. Press Back to full Studio to use it.';
 const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open],#reviewDialog[open],#lyricDialog[open]';
 document.addEventListener('keydown',ev=>{
  // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
- if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();togglePalette();return;}
+ if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else togglePalette();return;}
  if(document.querySelector(MODAL_LOCK_DIALOGS))return;
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
- if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();sendPreview();return;}
+ if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else sendPreview();return;}
  // A clicker sends Page Up and Page Down, so they work from any box or list, except where text is being edited.
  if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();moveLive(ev.key==='PageDown'?1:-1,true);return;}
  if(ev.target.closest('input,textarea,select,[contenteditable=true]'))return;
@@ -3129,7 +3184,7 @@ function jumpToSongSection(key){
  publishChange({...live,index:next.i,blank:false}).then(showLiveCard);
  return true;
 }
-function showLiveCard(ok){if(ok&&deckMode!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
+function showLiveCard(ok){if(ok&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
 
 function sectionKey(s){return s.kind==='verse'&&s.number>=1&&s.number<=9?String(s.number):{chorus:'C','pre-chorus':'P',bridge:'G',tag:'T',ending:'E',outro:'E'}[s.kind]||'';}
 // Settings, shared with the phone and kept by the companion.
@@ -3832,6 +3887,9 @@ if(!isOutput)setupPalette({
   {title:'Present',detail:'Open the projector or presentation window',keywords:'projector screen window',run:present},
   {title:live.blank?'Show screen':'Hide screen',detail:live.blank?'Bring the slide back on the screen':'Hide / standby screen (B)',keywords:'blank hide show standby',run:toggleBlank},
   ...(isLocal&&(live.standby?.assetId||live.standby?.obsScene)?[{title:'Blackout (solid black)',detail:'Clear to solid black instead of standby (Shift+B)',keywords:'blackout black blank',run:toggleBlackout}]:[]),
+  {title:'Live only view',detail:'Just the screen, the next slide and the live controls',keywords:'live only simple operator big next',run:()=>setLiveOnly(true)},
+  {title:'Start Sunday',detail:'A new dated show from your usual Sunday order',keywords:'sunday service new show',run:startSunday},
+  ...(live.slides[live.index]?.song?[{title:'Fix live lyric',detail:'Correct the words on screen now',keywords:'lyric typo edit spelling correct',run:openLyricFix}]:[]),
   {title:'Timer',detail:'Countdown or stopwatch on screen',keywords:'clock countdown',run:()=>handleTimerAction('timer')},
   ...(isLocal?[{title:'Stage display',detail:'Confidence screen for the preacher or singers',keywords:'stage monitor confidence',run:openStageDisplay},
    {title:'Listen for verses',detail:'Suggest verses as they are read aloud',keywords:'listen microphone',run:openListening},

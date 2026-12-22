@@ -88,7 +88,7 @@ test('Space and clicker keys step the screen forward wherever the focus was left
 test('A second tab does not lose shows: the first tab follows it instead of replacing its work',{skip},async()=>{
  const shows=await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)");
  await run("fetch('/api/state').then(r=>r.json()).then(s=>{const next=structuredClone(s.library);next.shows.push({...structuredClone(next.shows[0]),id:'second-tab-show'});next.savedAt=Date.now()+1000;return fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:next,baseSavedAt:s.library.savedAt||0})});})");
- await clickOn('[data-action=settings-open]');await run("document.querySelector('#settingsDialog').close()");
+ await clickOn('#setupMenu>summary');await clickOn('[data-action=settings-open]');await run("document.querySelector('#settingsDialog').close()");
  await run("document.querySelector('#sessionTitle').value='Edited in the old tab';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}))");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.id==='second-tab-show'))&&(document.querySelector('#toast').textContent.includes('Another Wordlight tab')||true)",'the show to stay');
  await wait(1200);

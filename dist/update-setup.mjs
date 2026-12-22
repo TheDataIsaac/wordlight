@@ -36,7 +36,8 @@ function paint(){const el=document.getElementById('updateSection');if(el)el.inne
 function markButton(){
  const button=document.querySelector('[data-action="settings-open"]');if(!button)return;
  const waiting=state&&(state.ready||state.newer&&state.isPackage);
- button.classList.toggle('has-update',!!waiting);button.title=waiting?'A Wordlight update is ready (Settings, Updates)':'';
+ // Settings sits inside the Setup menu, so the menu carries the mark too.
+ for(const el of [button,document.querySelector('#setupMenu>summary')])if(el){el.classList.toggle('has-update',!!waiting);el.title=waiting?'A Wordlight update is ready (Setup, Settings and updates)':'';}
 }
 
 async function act(action){
