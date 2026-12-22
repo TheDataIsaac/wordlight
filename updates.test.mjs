@@ -208,3 +208,26 @@ test('A folder Windows will not rename for a moment (a file in it is open) is mo
   assert.equal(await readFile(path.join(to,'server.mjs'),'utf8'),'// new');
  }finally{await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
+
+test('Only the last five backups made before an update are kept, and nothing else in backups is touched',async()=>{
+ const {top,data}=await packageFolder(),backups=path.join(data,'backups');
+ const day=24*60*60*1000,now=Date.now(),old=n=>'before-update-1.'+n+'.0-'+(now-(20-n)*day);
+ const folder=async(name,file='session.json')=>{await mkdir(path.join(backups,name),{recursive:true});await writeFile(path.join(backups,name,file),name);};
+ try{
+  // Version names sort differently from dates (1.10 before 1.2), so the time decides.
+  for(const n of [2,3,4,5,6,9,10,11])await folder(old(n));
+  await folder('my copy before Easter');await folder('before-easter-2026');
+  await writeFile(path.join(backups,'session-2026-12-13T09-00-00-000Z.json'),'{}');
+  await writeFile(path.join(backups,'before-update-1.1.0.zip'),'zip');
+  // The listening model is large and can be downloaded again, so it never goes into a backup.
+  await mkdir(path.join(data,'listen'),{recursive:true});await writeFile(path.join(data,'listen','model.bin'),'large');
+  await mkdir(path.join(top,'update','app'),{recursive:true});await writeFile(path.join(top,'update','app','package.json'),'{"version":"1.12.0"}');
+  await writeFile(path.join(top,'update','ready.json'),JSON.stringify({version:'1.12.0'}));
+  const done=await applyPending({top,dataDir:data});
+  assert.equal(done.result,'updated');
+  assert.deepEqual((await readdir(backups)).sort(),[path.basename(done.backup),old(11),old(10),old(9),old(6),
+   'my copy before Easter','before-easter-2026','session-2026-12-13T09-00-00-000Z.json','before-update-1.1.0.zip'].sort());
+  assert.deepEqual((await readdir(done.backup)).sort(),['session.json','songs'],'only the shows and songs are copied');
+  assert.equal(await readFile(path.join(data,'listen','model.bin'),'utf8'),'large','the model itself stays');
+ }finally{await rm(top,{recursive:true,force:true});}
+});

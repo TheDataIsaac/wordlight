@@ -8,13 +8,14 @@
 // which live outside app\, move it back to app\ when app\ is missing, and the next start finishes or retries the swap.
 // While Wordlight runs, its processes work inside app\, so Windows refuses the rename and nothing changes.
 // Shows and settings live in the data folder, which is never moved; a few files are copied to
-// backups\before-update-<version>\ first so they can be put back by hand.
-import {cp,mkdir,open,readFile,rename,rm,stat} from 'node:fs/promises';
+// backups\before-update-<version>-<time>\ first so they can be put back by hand. The newest five of those are kept.
+import {cp,mkdir,open,readdir,readFile,rename,rm,stat} from 'node:fs/promises';
 import path from 'node:path';
 
 const DATA_FILES=['session.json','live.json','settings.json','remote.json','songs/songs.db','songs/songs.db-wal','songs/songs.db-shm','songs/index.json'];
 // A lock older than this was left by a start that died; it no longer holds anything.
 const LOCK_STALE_MS=2*60*1000;
+const KEEP_UPDATE_BACKUPS=5;
 
 const exists=file=>stat(file).then(()=>true,()=>false);
 const readJson=file=>readFile(file,'utf8').then(JSON.parse,()=>null);
@@ -31,12 +32,26 @@ export function updatePaths(top){
   ready:path.join(top,'update','ready.json'),rollback:path.join(top,'update','rollback.json'),folder:path.join(top,'update'),lock:path.join(top,'update.lock')};
 }
 
+// Removes the oldest before-update-* folders. Everything else in backups\ (session copies, folders and zips made by
+// hand) is left alone, and a folder that cannot be removed now waits for the next update.
+async function pruneUpdateBackups(dir,newest){
+ const old=[];
+ for(const entry of await readdir(dir,{withFileTypes:true}).catch(()=>[])){
+  if(!entry.isDirectory()||!entry.name.startsWith('before-update-')||entry.name.endsWith('.zip')||entry.name===newest)continue;
+  // The name ends with the time it was made. An older name without one goes by the folder's own time.
+  const made=Number(/-(\d{13})$/.exec(entry.name)?.[1])||(await stat(path.join(dir,entry.name)).catch(()=>null))?.mtimeMs||0;
+  old.push({name:entry.name,made});
+ }
+ old.sort((a,b)=>b.made-a.made);
+ for(const {name} of old.slice(KEEP_UPDATE_BACKUPS-1))await rm(path.join(dir,name),{recursive:true,force:true}).catch(()=>{});
+}
 async function backUpData(dataDir,label){
  const target=path.join(dataDir,'backups','before-update-'+label.replace(/[^\w.+-]/g,'_')+'-'+Date.now());
  for(const name of DATA_FILES){
   const from=path.join(dataDir,name);
   if(await exists(from)){await mkdir(path.dirname(path.join(target,name)),{recursive:true});await cp(from,path.join(target,name));}
  }
+ await pruneUpdateBackups(path.dirname(target),path.basename(target));
  return target;
 }
 
