@@ -115,5 +115,5 @@ export function lowerThirdMarkup(slide,style,{blank=false,words=[],settings=null
    +(content.credit?'<div class="lower-credit">'+esc(content.credit)+(content.credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'')+'</div>':'')
   +'</div>'
   :'';
- return '<div class="stage-canvas lower-canvas'+(blank?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>';
+ return '<div class="stage-canvas lower-canvas'+(blank||!lt.visible?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>';
 }

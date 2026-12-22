@@ -157,7 +157,7 @@ function scheduleTimerTick(timer){
  clearTimeout(timerTickHandle);timerTickHandle=null;
  if(!timer.running)return;
  const gShown=(isGraphics||!isObsOutput)&&graphicsTimerShown(live.graphics,timer,timerValue(timer,Date.now()),isGraphics?'obs':'screen');
- const shown=gShown||!isGraphics&&timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer);
+ const shown=gShown||!isGraphics&&timer.visible&&!live.blank&&!!live.slides[live.index]&&timerOnView(timer)&&!$('#outputStage')?.firstElementChild?.classList.contains('blank');
  if(!shown)return;
  // Align wakeups to exact second boundaries in both countdown and stopwatch/overrun modes.
  const signed=timerSigned(timer,Date.now());

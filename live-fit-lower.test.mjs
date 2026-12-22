@@ -106,9 +106,12 @@ test('Lower third content keeps headings, verse context, explanations, reference
 test('The lower third switch takes the band off, keeps its settings, and is on for a state saved before it',()=>{
  const slide={type:'passage',text:'Jesus wept.',reference:'John 11:35',translation:'KJV'},show=settings=>lowerThirdMarkup(slide,{},{settings});
  assert.match(show({}),/lower-band.*Jesus wept/s);
+ assert.doesNotMatch(show({}),/lower-canvas blank/);
  const off=cleanLowerThird({fontSize:70,visible:false});
  assert.doesNotMatch(show(off),/lower-band|Jesus/);
+ assert.match(show(off),/lower-canvas blank/,'off marks the lower canvas blank so timers stay hidden too');
  assert.equal(off.fontSize,70);assert.match(show({...off,visible:true}),/font-size:70px/);
+ assert.doesNotMatch(show({...off,visible:true}),/lower-canvas blank/);
 });
 test('Lower-third styles never outrank the per-word highlight, underline, outline and text-color rules',async()=>{
  const {readFile}=await import('node:fs/promises');

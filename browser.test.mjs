@@ -246,6 +246,11 @@ test('The timer can show on the TV but not in OBS, and the other way round',{ski
   const r=await (await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...st.live,timer:{...st.live.timer,onScreen,onObs,visible},updated:Math.max(Date.now(),st.live.updated)+1}})})).json();assert.equal(r.ok,true);};
  await setPlaces(false,true);
  assert.equal(await overlayOn('?view=output&obs=1',true),true,'OBS shows it now');
+ assert.equal(await overlayOn('?view=lower&obs=1',true),true,'OBS lower third shows the timer while the lower third is on');
+ assert.equal((await fetch(site+'api/lower-third',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({visible:false})})).status,200);
+ await until("document.querySelector('.lower-canvas.blank')!==null&&document.querySelector('.timer-overlay')===null&&document.querySelector('.lower-band')===null",'lower third switch off hides both band and timer');
+ assert.equal((await fetch(site+'api/lower-third',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({visible:true})})).status,200);
+ await until("document.querySelector('.lower-band')!==null&&document.querySelector('.timer-overlay')!==null",'lower third switch back on brings both back');
  assert.equal(await overlayOn('?view=output&projector=1',false),false,'the projector does not');
  // Back to both, hidden, for the tests after this one.
  await setPlaces(true,true,false);
