@@ -469,6 +469,8 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await run("document.querySelector('[data-action=settings-close]').click()");
  // Connected OBS with 15 scenes + 11-verse live song keeps Live Monitor >= 180px wide at 1280x720 and 1366x768, and scrolls active verse into view (Claude U8-U10).
  const obsScenes=['Camera 1','Songs','Scripture',...Array.from({length:12},(_,i)=>'Section · '+(i+1))];
+ // OBS also holds scenes that are only building blocks; the studio must never list them (15 usable scenes stay 15).
+ const blockedScenes=['INPUT - Camera 1','OVERLAY - Timer','CLEAN - Program','Spare (do not take live)'];
  let obsCurrentScene='Camera 1';
  const wsFrame=body=>{const b=Buffer.from(body);return Buffer.concat([b.length<126?Buffer.from([0x81,b.length]):Buffer.from([0x81,126,b.length>>8,b.length&255]),b]);};
  const obsSrv=http.createServer((_,res)=>{res.writeHead(404);res.end();});
@@ -492,7 +494,7 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
     if(opcode!==1)continue;
     const {op,d}=JSON.parse(pay.toString('utf8'));
     if(op===1)send({op:2,d:{negotiatedRpcVersion:1}});
-    else if(op===6&&d.requestType==='GetSceneList')send({op:7,d:{requestType:'GetSceneList',requestId:d.requestId,requestStatus:{result:true,code:100},responseData:{currentProgramSceneName:obsCurrentScene,currentPreviewSceneName:null,scenes:obsScenes.map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))}}});
+    else if(op===6&&d.requestType==='GetSceneList')send({op:7,d:{requestType:'GetSceneList',requestId:d.requestId,requestStatus:{result:true,code:100},responseData:{currentProgramSceneName:obsCurrentScene,currentPreviewSceneName:null,scenes:[...blockedScenes,...obsScenes].map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))}}});
     else if(op===6&&d.requestType==='SetCurrentProgramScene'){
      obsCurrentScene=d.requestData?.sceneName||obsCurrentScene;
      send({op:7,d:{requestType:'SetCurrentProgramScene',requestId:d.requestId,requestStatus:{result:true,code:100}}});
@@ -517,6 +519,8 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
    assert.ok(m.w>=180,`Live Monitor width ${m.w}px >= 180px at ${w}x${h} with 15 OBS scenes connected`);
    assert.ok(m.scrollH<=m.clientH+2,`No vertical overflow at ${w}x${h} (${m.scrollH} vs ${m.clientH})`);
   }
+  const refused=await fetch(site+'api/obs/scene',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scene:'INPUT - Camera 1'})});
+  assert.equal(refused.status,400);assert.match((await refused.json()).error,/INPUT - Camera 1/);assert.equal(obsCurrentScene,'Camera 1','OBS was not asked to change');
   // Every scene is in one panel that never scrolls sideways and leaves the live copy and Hide screen free.
   await cdp('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
   await run("document.querySelector('[data-obs-all]').click()");
