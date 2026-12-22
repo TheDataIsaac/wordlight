@@ -134,3 +134,13 @@ export function songDetailMarkup({song,arrangementId,isLocal,creditLine,tip}){
   (song.skipped.length?tip('Not carried over from FreeShow: '+esc(song.skipped.join('; '))+'.'):'')+
  '</div>';
 }
+
+// Review sung songs: the Check first songs that have been sung, each with its words to read through.
+export function songReviewMarkup({total,items}){
+ const rows=items.map(s=>'<li class="review-song"><div class="review-head"><strong>'+esc(s.title)+'</strong><span class="small-note">'+[s.artist,'Sung '+(s.uses===1?'once':s.uses+' times')].filter(Boolean).map(esc).join(' · ')+'</span></div>'+
+  '<details><summary>Show the words</summary><pre class="review-words">'+esc(s.text)+'</pre></details>'+
+  '<div class="review-actions"><button type="button" class="button sm primary" data-action="song-review-check" data-review-song="'+esc(s.id)+'">Words are right</button><button type="button" class="button sm" data-action="song-review-edit" data-review-song="'+esc(s.id)+'">Open to edit</button></div></li>').join('');
+ return '<div class="dialog-top"><span class="eyebrow">SONGS</span><button class="icon-button" data-action="song-review-close" aria-label="Close">×</button></div><h2 id="reviewTitle">Review sung songs</h2>'+
+  '<p class="small-note">'+(items.length?'These songs are marked Check first and you have already sung them. Read the words, then mark each one as right or open it to fix it. The screen does not change.':'Nothing left to review. Every song you have sung has been checked.')+'</p>'+
+  (rows?'<ul class="review-list">'+rows+'</ul>':'')+(total>items.length?'<p class="small-note">'+(total-items.length)+' more after these.</p>':'');
+}

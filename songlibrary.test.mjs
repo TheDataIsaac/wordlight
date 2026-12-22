@@ -77,6 +77,31 @@ test('Line search finds a library song by a lyric line, follows changes, and cou
  await withFs('/api/songs/library/'+made.body.id,{method:'DELETE'});
  assert.equal((await withFs('/api/songs?q=new+words+now')).body.total,0);
 });
+test('Review sung songs lists only Check first songs that were sung, and marks the words the operator read as right',async()=>{
+ const make=async(title,status,times)=>{
+  const {body}=await withFs('/api/songs/library',{method:'POST',body:{song:editSong(newSong(title),{meta:{status},lyrics:'[Verse 1]\n'+title+' words',arrangement:'Verse 1'})}});
+  for(let i=0;i<times;i++)await withFs('/api/songs/library/used',{method:'POST',body:{id:body.id}});
+  return body;
+ };
+ const once=await make('Sung once','reserve',1),often=await make('Sung often','reserve',3),never=await make('Never sung','reserve',0),checked=await make('Already checked','checked',2);
+ const list=(await withFs('/api/songs/review')).body;
+ assert.deepEqual([list.total,list.items.map(s=>[s.title,s.uses])],[2,[['Sung often',3],['Sung once',1]]]);
+ assert.match(list.items[0].text,/Sung often words/);
+ assert.deepEqual((await withFs('/api/songs/review?limit=0')).body,{total:2,items:[]},'the count alone, for the button');
+ // The search thread has already read the song as Check first, so this also proves it hears about the change.
+ assert.equal((await withFs('/api/songs?q=sung+often+words')).body.items[0].status,'reserve');
+ const done=await withFs('/api/songs/review/check',{method:'POST',body:{id:often.id,modified:list.items[0].modified}});
+ assert.deepEqual([done.status,done.body.song.meta.status],[200,'checked']);
+ assert.equal((await withFs('/api/songs?q=sung+often+words')).body.items[0].status,'checked','search shows the new status at once');
+ assert.deepEqual((await withFs('/api/songs/review')).body.items.map(s=>s.id),[once.id]);
+ // Words changed after the list was opened were not the words the operator read.
+ const edited=await withFs('/api/songs/library',{method:'POST',body:{song:editSong(once.song,{lyrics:'[Verse 1]\nOther words',arrangement:'Verse 1'}),expectedModified:once.modified}});
+ assert.equal(edited.status,200);
+ assert.equal((await withFs('/api/songs/review/check',{method:'POST',body:{id:once.id,modified:once.modified}})).status,409);
+ assert.equal((await withFs('/api/songs/item?id='+once.id)).body.song.meta.status,'reserve');
+ assert.equal((await withFs('/api/songs/review/check',{method:'POST',body:{id:'nope',modified:1}})).status,404);
+ for(const s of [once,often,never,checked])await withFs('/api/songs/library/'+s.id,{method:'DELETE'});
+});
 test('Settings: saved, cleaned, kept across a restart, and refused from another site',async()=>{
  assert.equal((await withFs('/api/settings')).body.linesPerSlide,0);
  const saved=await withFs('/api/settings',{method:'POST',body:{linesPerSlide:2,allCaps:true,evil:'x'}});

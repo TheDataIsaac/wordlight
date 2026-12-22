@@ -3,7 +3,7 @@ import {brotliCompressSync,gzip,gzipSync,constants as zlibConstants} from 'node:
 import {promisify} from 'node:util';
 import {readFile,writeFile,mkdir,rename,copyFile,readdir,unlink,stat,rm,open} from 'node:fs/promises';
 import os from 'node:os';
-import {freeShowToSong,searchSongs,foldText,cleanSong,settings,applySettings,cleanSettings} from './dist/songs.mjs';
+import {freeShowToSong,searchSongs,foldText,cleanSong,songToText,settings,applySettings,cleanSettings} from './dist/songs.mjs';
 import {createSongStore,nativeId} from './song-store.mjs';
 import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';
@@ -311,6 +311,7 @@ const importNativeSongs=async rows=>{const result=await songStore.importSongs(ro
 const exportNativeSongs=()=>songStore.exportAll();
 const removeNativeSong=async id=>{const removed=await songStore.remove(id);songSearch.songsMoved();return removed;};
 const readNativeSong=id=>songStore.read(id);
+const checkNativeSong=async(id,expectedModified)=>{const result=await songStore.markChecked(id,expectedModified);if(result.code<300)songSearch.songsMoved();return result;};
 const markSongUsed=async id=>{await songStore.markUsed(id);songSearch.songsMoved();};
 // The FreeShow catalogue is optional: a missing or unreadable FreeShow library never stops the native library.
 async function freeShowCatalogue(){
@@ -393,6 +394,15 @@ async function handleSongs(req,res,url,trusted=false){
    let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:'Invalid JSON.'});return;}
    if(!nativeId(body?.id)||!await songStore.has(body.id)){json(res,404,{error:'That song is not in the library.'});return;}
    await markSongUsed(body.id);json(res,200,{ok:true});return;
+  }
+  // Songs marked Check first that have been sung, to read through and mark as right.
+  if(url.pathname==='/api/songs/review'&&req.method==='GET'){
+   const {total,items}=await songStore.toReview(Math.min(100,Math.max(0,Number(q.get('limit')??100)||0)));
+   await jsonFor(req,res,200,{total,items:items.map(({song,uses,modified})=>({id:song.id,title:song.title,artist:song.meta.author||song.meta.artist||'',uses,modified,text:songToText(song)}))});return;
+  }
+  if(url.pathname==='/api/songs/review/check'&&req.method==='POST'){
+   let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:'Invalid JSON.'});return;}
+   const result=await checkNativeSong(body?.id,body?.modified);json(res,result.code,result.body);return;
   }
   if(url.pathname==='/api/songs/library/export'&&req.method==='GET'){await jsonFor(req,res,200,await exportNativeSongs());return;}
   if(url.pathname.startsWith('/api/songs/library/')&&req.method==='DELETE'){

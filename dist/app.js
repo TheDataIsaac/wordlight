@@ -30,7 +30,7 @@ import {setupPalette,openPalette,togglePalette} from './palette.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
 import {slidesPanelMarkup,applyMarkdownFormat} from './studio-slides.mjs';
-import {songViewControlsMarkup,songResultsMarkup,songSplitPreviewMarkup,songDetailMarkup} from './studio-songs.mjs';
+import {songViewControlsMarkup,songResultsMarkup,songSplitPreviewMarkup,songDetailMarkup,songReviewMarkup} from './studio-songs.mjs';
 import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1606,7 +1606,7 @@ async function sendPreview(base=live.updated){
   if(sent&&songScratch)markSongUsed(songScratch.song.id);
  }
 }
-const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open]';
+const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open],#reviewDialog[open]';
 document.addEventListener('keydown',ev=>{
  // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
  if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();togglePalette();return;}
@@ -2640,7 +2640,7 @@ function renderSongs(){
   '<div class="lookup-row song-search-wrap">'+input('songQuery',songState.query,'placeholder="Search title, lyrics, or type what you hear…" maxlength="100" autocomplete="off" aria-label="Search songs by title, lyrics or what you hear"')+'<button type="button" id="songClear" class="song-clear" aria-label="Clear search" title="Clear search (Esc)"'+(songState.query?'':' hidden')+'>×</button></div>'+
   '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow']].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
   '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div>'+
-  '<div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
+  '<div id="songReviewBar"></div><div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
  const syncSongClear=()=>{const btn=$('#songClear');if(btn)btn.hidden=!songState.query;};
  const clearSongQuery=()=>{songState.query='';songState.highlight=0;clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
  $('#songClear').addEventListener('click',clearSongQuery);
@@ -2662,7 +2662,7 @@ function renderSongs(){
  bindCaptureTools();
  $('#songCategory').addEventListener('change',ev=>{songState.category=ev.target.value;songState.highlight=0;searchSongLibrary(false);});
  $('#songSource').addEventListener('change',ev=>{songState.source=ev.target.value;songState.category='';songState.highlight=0;searchSongLibrary(false);});
- bindSongEntries();paintSongResults();paintSongSplit();paintSongDetail();
+ bindSongEntries();paintSongResults();paintSongSplit();paintSongDetail();paintSongReviewCount();loadSongReviewCount();
  if(!songState.categories)songApi('/api/songs/categories').then(d=>{songState.categories=d.categories;songState.library=d.library;const list=$('#songCategory');if(list)list.innerHTML=songCategoryOptions();}).catch(err=>{songState.error=err.message;paintSongResults();});
  if(!songState.items.length&&!songState.error)searchSongLibrary(false);
 }
@@ -2708,7 +2708,7 @@ function paintSongSplit(){
  el.innerHTML=songSplitPreviewMarkup({song:activeSong,hit:songState.hit,loading:songState.splitLoading,creditLine:activeSong?songCreditLine(activeSong):'',query:songState.query});
 }
 function songHit(t){return songState.items[Number(t.dataset.songIndex)];}
-function markSongUsed(id){if(/^wl-/.test(id))localFetch('/api/songs/library/used',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).catch(()=>{});}
+function markSongUsed(id){if(/^wl-/.test(id))localFetch('/api/songs/library/used',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).then(()=>loadSongReviewCount()).catch(()=>{});}
 // Jumps previewDraft to the matched lyric line, a requested section label, or an explicit section position.
 function showMatch(targetDraft,entryId,hit,opts={}){
  const own=deckFor(targetDraft).filter(x=>x.song?.entryId===entryId);
@@ -2905,8 +2905,49 @@ function paintSongDetail(){
   paintSongSplit();paintSongDetail();
  });
 }
+// Review sung songs (this computer only): Check first songs that have been sung are the ones worth reading through.
+let songReview={total:0,items:[]};
+function paintSongReviewCount(){
+ const bar=$('#songReviewBar');if(!bar)return;
+ bar.innerHTML=isLocal&&songReview.total?'<button type="button" class="button sm review-open" data-action="song-review-open">Review sung songs <b class="count-badge">'+songReview.total+'</b></button>':'';
+}
+async function loadSongReviewCount(){
+ if(!isLocal||tab!=='songs')return;
+ try{songReview.total=(await songApi('/api/songs/review?limit=0')).total;}catch{return;}
+ paintSongReviewCount();
+}
+async function openSongReview(){
+ songReview=await songApi('/api/songs/review');paintSongReviewCount();
+ let d=$('#reviewDialog');if(!d){d=document.createElement('dialog');d.id='reviewDialog';d.setAttribute('aria-labelledby','reviewTitle');document.body.append(d);}
+ d.innerHTML=songReviewMarkup(songReview);
+ if(!d.open)d.showModal();
+}
+// Marking a song leaves its words alone, so copies already in the shows stay in step with the library: a later edit from
+// one of them must not be refused as out of date.
+function markCopiesChecked(id,before,song){
+ for(const show of library.shows)for(const scene of show.scenes)for(const entry of sceneDraft(show,scene.id)?.songs||[]){
+  if(entry.song.source.app==='wordlight'&&entry.song.source.id===id&&entry.song.source.modified===before){entry.song.source.modified=song.source.modified;entry.song.meta.status=song.meta.status;}
+ }
+ remember();
+}
+async function markSongChecked(id){
+ const item=songReview.items.find(s=>s.id===id);if(!item)return;
+ const r=await localFetch('/api/songs/review/check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,modified:item.modified})});
+ const data=await r.json().catch(()=>({}));
+ if(!r.ok){if(r.status===409||r.status===404)await openSongReview();throw new Error(data.error||'That song could not be marked.');}
+ markCopiesChecked(id,item.modified,data.song);
+ forgetCompanionSongs();searchSongLibrary(false);await openSongReview();
+ toast('“'+item.title+'” is marked as checked.');
+}
 async function handleSongAction(action,t,ev){
  try{
+  if(action==='song-review-open'){await openSongReview();return;}
+  if(action==='song-review-close'){$('#reviewDialog')?.close();return;}
+  if(action==='song-review-check'){await markSongChecked(t.dataset.reviewSong);return;}
+  if(action==='song-review-edit'){
+   const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(t.dataset.reviewSong));
+   libraryEdit={...song,meta:{...song.meta,status:'checked'}};openSongEditor('__library__');return;
+  }
   if(action==='song-view'){
    const next=t.dataset.view;if(!['cards','compact','split'].includes(next)||next===songState.view)return;
    songState.view=next;try{localStorage.setItem('wordlight-song-view',next);}catch{}
@@ -3121,7 +3162,9 @@ function paintLiveSongBar(){
 
 // A song started with New song stays out of the rundown until saved, so cancelling leaves nothing behind.
 let pendingNewSong=null,songSaving=false;
-document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open)pendingNewSong=null;else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();else if(ev.target?.id==='timerDialog'&&$('#graphicsDialog')?.open)renderGraphicsPanel();},true);
+// A library song opened on its own (Review sung songs): saving it changes the library and nothing in the show.
+let libraryEdit=null;
+document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open){pendingNewSong=null;libraryEdit=null;}else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();else if(ev.target?.id==='timerDialog'&&$('#graphicsDialog')?.open)renderGraphicsPanel();},true);
 // A click outside an open box closes it, as its × does. The press and the release must both be outside, so selecting text
 // and letting go past the edge closes nothing. Lyrics typed in the song editor are kept until Save or ×.
 const outsideBox=ev=>{
@@ -3210,16 +3253,16 @@ $('#songFile')?.addEventListener('change',async ev=>{
 const notInLibrary=song=>/^native-/.test(song.id)&&companionReady();
 // Song editor: Save writes the library and this show. Only for this show leaves the library alone. FreeShow files are never written.
 function openSongEditor(entryId){
- const isNew=entryId==='__new__'&&!!pendingNewSong;
- const entry=isNew?null:(draft.songs||[]).find(x=>x.entryId===entryId);if(!isNew&&!entry)return;
- const song=isNew?pendingNewSong.song:entry.song;
+ const isNew=entryId==='__new__'&&!!pendingNewSong,isLibrary=entryId==='__library__'&&!!libraryEdit;
+ const entry=isNew||isLibrary?null:(draft.songs||[]).find(x=>x.entryId===entryId);if(!isNew&&!isLibrary&&!entry)return;
+ const song=isNew?pendingNewSong.song:isLibrary?libraryEdit:entry.song;
  const arrangement=song.arrangements.find(a=>a.id===song.arrangementId)||song.arrangements[0],hiddenPages=Object.keys(arrangement.hidden||{}).length;
  const fresh=isNew||(song.title==='New song'&&!(song.sections||[]).some(s=>(s.slides||[]).some(t=>String(t).trim())));
  const show=activeShow(library),curKind=itemSummary(draft,deckFor(draft)).kind,existingOne=curKind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
  const replacesInPlace=isNew&&(curKind==='Empty'||!!existingOne),isLiveNow=liveItemId(show)===show.activeSceneId;
  const newNote=existingOne?(isLiveNow?'This item is LIVE (screen stays unchanged until you send). Save song replaces “'+e(existingOne.song.title)+'” in this item with Undo, or choose Save to library only.':'Saves to your song library and replaces “'+e(existingOne.song.title)+'” in this item (no extra item added), or choose Save to library only.'):replacesInPlace?'Saves to your song library and loads into this empty item (no extra item added).':'Saves to your song library and adds to this show, or choose Save to library only.';
  $('#songDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SONG</span><button class="icon-button" data-action="song-editor-close" aria-label="Close song editor">×</button></div><h2 id="songDialogTitle">'+(fresh?'New song':'Edit song')+'</h2>'+
-  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
+  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isLibrary?'Fix the words and press Save. It changes your song library and marks the song as checked; songs already in a show keep their copy.':isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
   '<div class="field-row"><div>'+label('Title','songTitle')+input('songTitle',fresh?'':song.title,'maxlength="200" placeholder="The song\'s title"')+'</div><div>'+label('Author','songAuthor')+input('songAuthor',song.meta.author||song.meta.artist||'','maxlength="300"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Copyright','songCopyright')+input('songCopyright',song.meta.copyright||'','maxlength="300"')+'</div><div>'+label('CCLI song number','songCcli')+input('songCcli',song.meta.ccli||'','maxlength="30"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Other names or spellings','songAliases')+input('songAliases',song.meta.aliases||'','maxlength="500"')+'</div><div>'+label('Status','songStatus')+'<select id="songStatus">'+[['','Not set'],['checked','Checked'],['book','From a songbook'],['draft','Draft'],['reserve','Check first']].map(([v,n])=>'<option value="'+v+'" '+(v===(song.meta.status||'')?'selected':'')+'>'+n+'</option>').join('')+'</select></div></div>'+
@@ -3228,7 +3271,7 @@ function openSongEditor(entryId){
   label('Arrangement'+(song.arrangements.length>1?' · '+e(arrangement.name):''),'songArrangementText')+input('songArrangementText',arrangementText(song),'maxlength="4000"')+
   tip('Section labels in the order they are sung, separated by commas. Repeats are fine: Verse 1, Chorus, Verse 2, Chorus.')+
   (hiddenPages?'<p class="small-note">This arrangement hides some slides for single repeats (from FreeShow). Changing the order shows all slides of each section.</p>':'')+
-  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':companionReady()?'Save':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(companionReady()&&!notInLibrary(song)?'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" title="Change this show and leave your song library as it is">Only for this show</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Only for this show</button>')+button('Cancel','song-editor-close')+'</div>';
+  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':companionReady()?'Save':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(isLibrary?'<button class="button" data-action="song-editor-library-new" data-song-entry="__library__" hidden>Save as new song</button>':companionReady()&&!notInLibrary(song)?'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" title="Change this show and leave your song library as it is">Only for this show</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Only for this show</button>')+button('Cancel','song-editor-close')+'</div>';
  songEdited=false;
  if(!$('#songDialog').open)$('#songDialog').showModal();
 }
@@ -3236,9 +3279,9 @@ document.addEventListener('click',async ev=>{
  const t=ev.target.closest('[data-action^="song-editor-"]');if(!t)return;
  if(t.dataset.action==='song-editor-close'){$('#songDialog').close();return;}
  if(songSaving)return;
- const isNew=t.dataset.songEntry==='__new__'&&!!pendingNewSong;
- const entry=isNew?null:(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!isNew&&!entry)return;
- const baseSong=isNew?pendingNewSong.song:entry.song;
+ const isNew=t.dataset.songEntry==='__new__'&&!!pendingNewSong,isLibrary=t.dataset.songEntry==='__library__'&&!!libraryEdit;
+ const entry=isNew||isLibrary?null:(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!isNew&&!isLibrary&&!entry)return;
+ const baseSong=isNew?pendingNewSong.song:isLibrary?libraryEdit:entry.song;
  songSaving=true;
  try{
   if(!$('#songTitle').value.trim()){$('#songEditError').textContent='Type the song’s title first.';$('#songTitle').focus();return;}
@@ -3250,6 +3293,16 @@ document.addEventListener('click',async ev=>{
    toast(song.title+' saved to your song library. Show items unchanged.');
    forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
    return;
+  }
+  if(isLibrary){
+   const asNew=t.dataset.action==='song-editor-library-new';
+   const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:{...song,id:asNew?undefined:song.id},expectedModified:asNew?null:song.source.modified})});
+   const data=await r.json();
+   if(r.status===409&&data.modified){$('#songEditError').textContent=data.error;$('[data-action=song-editor-library-new]').hidden=false;return;}
+   if(!r.ok)throw new Error(data.error);
+   $('#songDialog').close();forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
+   if($('#reviewDialog')?.open)await openSongReview();else loadSongReviewCount();
+   toast(data.song.title+' saved to your song library.');return;
   }
   if(isNew)cleanDraft({...draft,songs:[{entryId:'check',song}]});
   else cleanDraft({...draft,songs:draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x)});

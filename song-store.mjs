@@ -280,6 +280,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     phonetic_head=$phonetic_head,phonetic_lyrics=$phonetic_lyrics,phonetic_squeezed=$phonetic_squeezed,
     phonetic_stamp=$phonetic_stamp,song_json=$song_json WHERE id=$id`),
    markUsed:conn.prepare('UPDATE songs SET uses=uses+1, base_rank=CASE WHEN uses+1>=20 THEN 100 ELSE (uses+1)*5 END + (CASE status WHEN \'checked\' THEN 30 WHEN \'book\' THEN 20 WHEN \'draft\' THEN 10 WHEN \'reserve\' THEN 0 ELSE 20 END) WHERE id=?'),
+   toReview:conn.prepare("SELECT uses,modified,song_json FROM songs WHERE status='reserve' AND uses>0 ORDER BY uses DESC, title COLLATE NOCASE ASC LIMIT ?"),
+   countToReview:conn.prepare("SELECT COUNT(*) AS n FROM songs WHERE status='reserve' AND uses>0"),
    copyToRemoved:conn.prepare('INSERT OR REPLACE INTO removed_songs (id,title,removed_at,song_json) SELECT id,title,?,song_json FROM songs WHERE id=?'),
    deleteSong:conn.prepare('DELETE FROM songs WHERE id=?'),
    allVocabTerms:conn.prepare('SELECT term FROM songs_vocab WHERE length(term)>=4'),
@@ -818,6 +820,40 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   });
  }
 
+ // Songs marked Check first that have been sung: the only ones worth reading through, the most used first.
+ async function toReview(limit=100){
+  await ensureOpen();
+  const items=[];
+  for(const row of stmts.toReview.all(limit)){
+   try{items.push({song:cleanSong(JSON.parse(row.song_json)),uses:row.uses,modified:row.modified});}catch{}
+  }
+  return {total:stmts.countToReview.get().n,items};
+ }
+
+ // Someone read the words and they are right. Only the words they read count, so a song changed since is not marked.
+ // The modified time moves on, as it does for every change, so searches read the new status.
+ function markChecked(id,expectedModified){
+  return inQueue(async()=>{
+   await ensureOpen();
+   const existing=nativeId(id)?stmts.metaById.get(id):null;
+   if(!existing)return {code:404,body:{error:'That song is not in the library.'}};
+   if(Number(expectedModified)!==existing.modified)return {code:409,body:{error:'This song changed since the list was opened. Read its words again.',modified:existing.modified}};
+   const modified=Math.max(Date.now(),existing.modified+1);
+   const raw=JSON.parse(stmts.readById.get(id).song_json);
+   const song=librarySong({...raw,meta:{...raw.meta,status:'checked'}},id,modified);
+   try{
+    db.exec('BEGIN IMMEDIATE');
+    stmts.updateSong.run(rowParams(song,modified,existing.uses));
+    db.exec('COMMIT');
+   }catch{
+    try{db.exec('ROLLBACK');}catch{}
+    throw libraryError('The song library could not be written, so the song was not marked.');
+   }
+   bump();
+   return {code:200,body:{id,modified,song}};
+  });
+ }
+
  function remove(id){
   return inQueue(async()=>{
    await ensureOpen();
@@ -859,5 +895,5 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   db=null;stmts=null;opening=null;fuzzy=null;phFuzzy=null;list=null;details.clear();dataVersion=null;queryCache.clear();
  }
 
- return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,remove,exportAll,search,warm,prepare,invalidate,close,dbFile,songDir};
+ return {ensureOpen,count,has,categories,read,save,importSongs,markUsed,toReview,markChecked,remove,exportAll,search,warm,prepare,invalidate,close,dbFile,songDir};
 }

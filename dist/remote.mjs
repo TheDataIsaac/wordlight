@@ -1,8 +1,8 @@
 // Phone remote page. It is a controller: it sends what was typed or tapped, and Wordlight on the laptop finds the text,
 // builds the screen and sends it out. Live updates arrive over one event stream that reconnects on its own; closing the
 // phone or losing Wi-Fi never changes the screen. Browsing never changes the screen; only Send, Go, a tap in Slides and
-// the controls at the bottom do. Everywhere else one tap previews (picks) and a double tap sends at once: verses, song
-// parts and song results, show items and slides, and saved texts.
+// the controls at the bottom do. A song result opens with one tap and has its own Send button. Everywhere else one tap
+// previews (picks) and a double tap sends at once: verses, song parts, show items and slides, and saved texts.
 import {timerSigned,timerState,formatTimer} from './remote/timer.mjs';
 import {highlightRanges} from './remote/phonetic.mjs';
 const $=id=>document.getElementById(id);
@@ -61,7 +61,7 @@ async function request(path,body,waitMs=6000){
 
 // ---- Views ----
 function showLogin(){
- clearTimeout(songOpenTimer);events?.close();events=null;live=null;
+ stopOpeningSong();events?.close();events=null;live=null;
  $('remote').hidden=true;$('signOut').hidden=true;$('sendBar').hidden=true;$('controls').hidden=true;$('login').hidden=false;
  setConnection(false,'Signed out');
 }
@@ -90,7 +90,7 @@ $('setCaps').addEventListener('change',ev=>changeSettings({allCaps:ev.target.che
 $('setFooter').addEventListener('change',ev=>changeSettings({songFooter:ev.target.checked}));
 $('setTap').addEventListener('change',ev=>changeSettings({phoneTap:ev.target.checked?'send':'select'}));
 function showTab(name){
- clearTimeout(songOpenTimer);tab=name;save('wordlight-remote-tab',name);clearPicked();
+ stopOpeningSong();tab=name;save('wordlight-remote-tab',name);clearPicked();
  for(const t of TABS){$('panel-'+t).hidden=t!==name;$('tab-'+t).setAttribute('aria-selected',String(t===name));}
  if(name==='bible')loadBible();
  if(name==='shows')loadShows();
@@ -401,7 +401,7 @@ $('pickUp').addEventListener('click',()=>{if(pickState.chapter)pickState.chapter
 $('pickToggle').addEventListener('click',()=>{const open=$('picker').hidden;$('picker').hidden=!open;$('pickToggle').setAttribute('aria-expanded',String(open));$('pickToggle').textContent=open?'Close the picker':'Pick book, chapter and verse';});
 
 // ---- Songs ----
-let songRequest=0,songTimer;
+let songRequest=0,songTimer,songsShownFor=null;
 function appendHighlighted(parent,text,query){
  const raw=String(text||'');
  if(!query||!raw){parent.append(raw);return;}
@@ -416,18 +416,17 @@ function appendHighlighted(parent,text,query){
  if(pos<raw.length)parent.append(raw.slice(pos));
 }
 async function searchSongs(){
- clearTimeout(songOpenTimer);const mine=++songRequest;
+ stopOpeningSong();const mine=++songRequest;
  const q=$('songSearch').value.trim();
  let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent(q));}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
  if(mine!==songRequest)return;
  if(r.status!==200){say(r.data.error||'The song library could not be read.');return;}
- $('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
- const rows=r.data.songs.map(s=>{const li=element('li');li.append(songCard(s,q));return li;});
+ songsShownFor=q;$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
+ const rows=r.data.songs.map(s=>{const li=element('li');li.className='song-row';li.append(songCard(s,q),songSendButton(s));return li;});
  $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted','No songs found.')]));
 }
 // A song result: its title (and Check first for songs still to be checked), the singer, then the lyric line that
 // matched, or the opening line and chorus when browsing, and the order of its sections.
-let songOpenTimer;
 function songCard(s,query=''){
  const b=element('button','song-card');b.type='button';b.setAttribute('aria-pressed','false');
  const title=element('span','title');
@@ -449,13 +448,17 @@ function songCard(s,query=''){
  b.addEventListener('click',()=>songCardTap(b,s));
  return b;
 }
-// One tap opens the song's parts. It waits for the double-tap window first, so a second tap lands on this card and
-// not on the parts that replace the list. A double tap sends the part that matched, or the first part.
+// Tapping the card opens the song's parts at once.
 function songCardTap(button,s){
- for(const o of $('songResults').querySelectorAll('button'))o.setAttribute('aria-pressed',String(o===button));
- clearTimeout(songOpenTimer);
- if(doubleTap('song:'+s.id)){sendSongNow(s);return;}
- songOpenTimer=setTimeout(()=>openSong(s),TAP_WINDOW_MS);
+ for(const o of $('songResults').querySelectorAll('.song-card'))o.setAttribute('aria-pressed',String(o===button));
+ openSong(s);
+}
+// Send beside the card puts the part that matched, or the first part, on the screen straight away.
+function songSendButton(s){
+ const b=element('button','song-send','Send');b.type='button';
+ b.setAttribute('aria-label','Send '+s.name+(s.section?', '+s.section:'')+' to the screen');
+ b.addEventListener('click',()=>{stopOpeningSong();sendSongNow(s);});
+ return b;
 }
 async function sendSongNow(s){
  if(s.status==='reserve'&&songSettings.checkFirst){say('Read the words first, then tap Send to live.');openSong(s);return;}
@@ -463,11 +466,18 @@ async function sendSongNow(s){
  const send={action:'song',songId:s.id,position:Number.isInteger(s.position)?s.position:0,...(s.fullLine?{line:s.fullLine}:{})};
  if(await command(send)){say('Sent: '+s.name+(s.section?' · '+s.section:''));clearPicked();}
 }
+// A song still on its way is dropped when the operator moves on (another song, a new search, another tab).
+let songOpening=0,songOpenedAt=0;
+function stopOpeningSong(){songOpening++;}
 // arrangement is set only when the operator chose one of the song's other arrangements on the phone.
 async function openSong(s,arrangement=''){
+ // A search still on its way must not close the song again; Back runs it if its answer is still wanted.
+ const mine=++songOpening;songRequest++;clearTimeout(songTimer);
  const {id,name,category,fullLine,status}=s,matched=arrangement?-1:s.position;
- let r;try{r=await request('/remote/api/song?id='+encodeURIComponent(id)+(arrangement?'&arrangement='+encodeURIComponent(arrangement):''));}catch{say('Could not open the song. Try again.');return;}
+ let r;try{r=await request('/remote/api/song?id='+encodeURIComponent(id)+(arrangement?'&arrangement='+encodeURIComponent(arrangement):''));}catch{if(mine===songOpening)say('Could not open the song. Try again.');return;}
+ if(mine!==songOpening)return;
  if(r.status!==200){say(r.data.error||'Could not open the song.');return;}
+ songOpenedAt=Date.now();
  rememberSong({id,name:name||r.data.title,category:category||'',status:status||''});
  $('songTitle').textContent=r.data.title;$('songResults').hidden=true;$('recentSongs').hidden=true;$('songDetail').hidden=false;
  const active=r.data.activeArrangement||'';
@@ -479,7 +489,8 @@ async function openSong(s,arrangement=''){
   // The part the search matched is scrolled to, so the operator lands on the words being sung.
   if(part.position===matched)setTimeout(()=>b.scrollIntoView({block:'center'}),0);
   const send={action:'song',songId:id,position:part.position,...(arrangement?{arrangement}:{}),...(part.position===matched&&fullLine?{line:fullLine}:{})};
-  b.addEventListener('click',()=>{for(const o of $('songParts').querySelectorAll('button'))o.setAttribute('aria-pressed',String(o===b));tapped('part:'+id+'|'+arrangement+'|'+part.position,r.data.title+' · '+part.section,send,status==='reserve');});
+  // The parts replace the list under the finger, so the second tap of a quick double tap must not pick one of them.
+  b.addEventListener('click',()=>{if(Date.now()-songOpenedAt<TAP_WINDOW_MS)return;for(const o of $('songParts').querySelectorAll('button'))o.setAttribute('aria-pressed',String(o===b));tapped('part:'+id+'|'+arrangement+'|'+part.position,r.data.title+' · '+part.section,send,status==='reserve');});
   return li;
  }));
 }
@@ -494,10 +505,10 @@ function recentSongs(){const list=saved(RECENT_SONGS,[]);return Array.isArray(li
 function rememberSong(song){save(RECENT_SONGS,[song,...recentSongs().filter(s=>s.id!==song.id)].slice(0,8));}
 function paintRecentSongs(){
  const list=$('songSearch').value.trim()?[]:recentSongs();
- $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>{clearTimeout(songOpenTimer);openSong(s);})));
+ $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>openSong(s))));
 }
 $('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,40);});
-$('songBack').addEventListener('click',()=>{clearPicked();clearTimeout(songOpenTimer);$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();});
+$('songBack').addEventListener('click',()=>{clearPicked();stopOpeningSong();$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();if(songsShownFor!==$('songSearch').value.trim())searchSongs();});
 
 // ---- Slides on screen: a tap goes straight to that slide ----
 const deckKey=()=>live?live.count+'|'+live.deck+'|'+live.showTitle+'|'+live.sceneName:'';
