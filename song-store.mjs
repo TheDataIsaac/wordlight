@@ -35,7 +35,7 @@ const ftsTerm=(word,index,total)=>allowsPrefix(word,index,total)?ftsQuotePrefix(
 const isShort=word=>word.length<=2;
 const trigramQuote=text=>'"'+text.replaceAll('"','')+'"';
 const packLines=lines=>JSON.stringify(lines.map(l=>[l.text,l.words,l.section,l.position,l.page]));
-const unpackLines=json=>JSON.parse(json).map(([text,words,section,position,page])=>({text,words,section,position,page}));
+const unpackLines=json=>JSON.parse(json).map(([text,words,section,position,page],index)=>({text,words,section,position,page,index}));
 const titleOrder=new Intl.Collator();
 // Best score first, then by title. Each song's place in title order is worked out once, when the search list is made.
 const compareScored=(a,b)=>b.score-a.score||a.row.order-b.row.order;
@@ -409,6 +409,8 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
     const chunk=changed.slice(i,i+500);
     for(const r of db.prepare('SELECT '+LIST_COLS+' FROM songs WHERE seq IN ('+chunk.map(()=>'?').join(',')+')').all(...chunk)){list.bySeq.set(r.seq,listRow(r));details.delete(r.seq);retitled=true;}
    }
+   // Songs came, went or were rewritten: the spelling lists are read again when they are next needed.
+   if(retitled){fuzzy=null;phFuzzy=null;}
   }
   if(retitled)[...list.bySeq.values()].sort((a,b)=>titleOrder.compare(a.title,b.title)||a.seq-b.seq).forEach((row,i)=>{row.order=i;});
   list.version=version;return list.bySeq;
@@ -508,7 +510,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   const page=scored.slice(offset,offset+size),shown=loadDetails(page.map(it=>it.row.seq));
   return page.map(({row,match})=>{
    const det=shown.get(row.seq),lines=det?.lines||[];
-   const line=match?.line?.index===undefined?match?.line:lines[match.line.index];
+   const line=lines[match?.line?.index];
    return formatHit({...row,preview:det?.preview},{...match,line},nextContextLine(lines,line));
   });
  }

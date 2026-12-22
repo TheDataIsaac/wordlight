@@ -52,7 +52,7 @@ test('The thread is let go when nobody searches, and the next search starts it a
 test('A library that keeps changing gives the same answers as one opened fresh',async()=>{
  const words=['glory','mercy','river','holy','ayo','oluwa','light','grace','morning','baba'],pick=(n,k)=>Array.from({length:k},(_,i)=>words[(n*7+i*3)%words.length]).join(' ');
  const dir=await mkdtemp(path.join(tmpdir(),'wordlight-list-')),kept=createSongStore({dataDir:dir}),other=createSongStore({dataDir:dir});
- const queries=['g','o','glory','glory mercy','river h','mercy river holy','glori','holi ayo','oluwa o','new name','zebra crossing'];
+ const queries=['g','o','glory','glory mercy','river h','mercy river holy','glori','holi ayo','oluwa o','new name','zebra crossing','telemcope'];
  try{
   await kept.importSongs(Array.from({length:60},(_,i)=>song('Song '+pick(i,2)+' '+i,pick(i,5)+'\n'+pick(i+4,4))));
   const check=async step=>{
@@ -66,6 +66,20 @@ test('A library that keeps changing gives the same answers as one opened fresh',
   await other.markUsed(third.id);await check('used');
   const {song:edited,modified}=await other.read(first.id);await other.save({...edited,title:'Aaa New Name'},modified);await check('renamed');
   await kept.remove(second.id);await check('removed');
-  await other.save(song('Zebra','Zebra crossing over glory'));await check('added');
+  await other.save(song('Zebra','Zebra crossing telescope over glory'));await check('added');
+  // The spelling lists follow a song added elsewhere, and forget the words of one that is gone.
+  assert.equal((await kept.search({query:'telemcope'})).items[0]?.name,'Zebra');
+  await kept.remove((await kept.search({query:'zebra'})).items[0].id);
+  assert.equal((await kept.search({query:'telemcope'})).total,0);await check('removed again');
  }finally{kept.close();other.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+test('The line sung next is still shown after hundreds of other songs have been looked at',async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-next-')),big=createSongStore({dataDir:dir});
+ try{
+  await big.importSongs([song('Kept','Wonderful redeemer calling\nThe line after it'),...Array.from({length:700},(_,i)=>song('Other '+i,'Common words number '+i+'\nSecond line'))]);
+  const typo={query:'wonderfull redeemar'},before=await big.search(typo);
+  assert.equal(before.items[0].nextLine,'The line after it');
+  for(let offset=0;offset<700;offset+=100)await big.search({query:'common words',offset,limit:100});
+  assert.deepEqual(await big.search(typo),before);
+ }finally{big.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });
