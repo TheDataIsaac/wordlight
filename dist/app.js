@@ -2639,7 +2639,7 @@ function renderSongs(){
  const syncSongClear=()=>{const btn=$('#songClear');if(btn)btn.hidden=!songState.query;};
  const clearSongQuery=()=>{songState.query='';songState.highlight=0;clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
  $('#songClear').addEventListener('click',clearSongQuery);
- $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),85);});
+ $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),25);});
  $('#songQuery').addEventListener('keydown',ev=>{
   if(ev.key==='Escape'&&songState.query){ev.preventDefault();ev.stopPropagation();clearSongQuery();return;}
   if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){

@@ -496,7 +496,7 @@ function paintRecentSongs(){
  const list=$('songSearch').value.trim()?[]:recentSongs();
  $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>{clearTimeout(songOpenTimer);openSong(s);})));
 }
-$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,100);});
+$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,40);});
 $('songBack').addEventListener('click',()=>{clearPicked();clearTimeout(songOpenTimer);$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();});
 
 // ---- Slides on screen: a tap goes straight to that slide ----

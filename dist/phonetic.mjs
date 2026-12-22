@@ -36,7 +36,7 @@ export const SMALL_WORDS=new Set([
 ]);
 
 const CONSONANT_SPAM=/^([bcdfghjklmnpqrstvwxyz])\1{2,}$/;
-const WORD_CACHE=new Map(),WORD_CACHE_MAX=4096;
+const WORD_CACHE=new Map(),WORD_CACHE_MAX=16384;
 
 export function expandTokens(words){
  const out=[];

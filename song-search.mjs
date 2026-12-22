@@ -113,6 +113,10 @@ export function editDistance(a,b,limit){
 }
 export function closeEnough(a,b,limit){return editDistance(a,b,limit)<=limit;}
 
+// Which letters a word has, one bit each. A typo changes at most two of them, so words that differ in more are skipped
+// without working out the edit distance.
+const letterBits=w=>{let bits=0;for(let i=0;i<w.length;i++)bits|=1<<(w.charCodeAt(i)&31);return bits;};
+const bitCount=n=>{n-=(n>>>1)&0x55555555;n=(n&0x33333333)+((n>>>2)&0x33333333);return Math.imul((n+(n>>>4))&0x0f0f0f0f,0x01010101)>>>24;};
 // Lightweight length-bucketed vocabulary for fast edit-distance-1/2 typo and phonetic recovery with minimal RAM.
 // Built lazily from SQLite fts5vocab and updated incrementally on song save.
 export function createFuzzyIndex({minLen=4}={}){
@@ -120,25 +124,26 @@ export function createFuzzyIndex({minLen=4}={}){
  function addWord(w){
   if(w.length<minLen||words.has(w))return;
   words.add(w);
-  let bucket=byLen.get(w.length);if(!bucket){bucket=[];byLen.set(w.length,bucket);}
-  bucket.push(w);
+  let bucket=byLen.get(w.length);if(!bucket){bucket={words:[],bits:[]};byLen.set(w.length,bucket);}
+  bucket.words.push(w);bucket.bits.push(letterBits(w));
  }
  function addText(text){for(const w of text.split(' '))if(w.length>=minLen)addWord(w);}
  function hasPrefix(word){
   if(words.has(word))return true;
   for(const [len,bucket] of byLen){
    if(len<word.length)continue;
-   for(let i=0;i<bucket.length;i++)if(bucket[i].startsWith(word))return true;
+   for(const w of bucket.words)if(w.startsWith(word))return true;
   }
   return false;
  }
  function findClose(word,max=16){
   const limit=word.length>=8?2:1,d1=[],d2=[];
-  const first=word.charCodeAt(0);
+  const first=word.charCodeAt(0),bits=letterBits(word);
   for(let len=Math.max(minLen,word.length-limit);len<=word.length+limit;len++){
    const bucket=byLen.get(len);if(!bucket)continue;
-   for(let i=0;i<bucket.length;i++){
-    const cand=bucket[i];
+   for(let i=0;i<bucket.words.length;i++){
+    if(bitCount(bits^bucket.bits[i])>2*limit)continue;
+    const cand=bucket.words[i];
     if(cand===word)continue;
     const d=editDistance(word,cand,limit);
     if(d>limit)continue;
@@ -200,6 +205,12 @@ export function allowsPrefix(word,index,total){
 }
 export function hasWordAt(text,word,index,total){
  return allowsPrefix(word,index,total)?text.includes(' '+word):hasWholeWord(text,word);
+}
+// The same check for all the query's words at once, made ready once for the many lines it looks at. The longest word is
+// looked for first, as it rules out the most.
+export function wordChecker(words){
+ const checks=words.map((word,i)=>({word,start:' '+word,prefix:allowsPrefix(word,i,words.length)})).sort((a,b)=>b.word.length-a.word.length);
+ return text=>{for(const c of checks)if(!(c.prefix?text.includes(c.start):hasWholeWord(text,c.word)))return false;return true;};
 }
 export function hasWholePhrase(text,phrase){
  let i=text.indexOf(phrase);
@@ -278,19 +289,21 @@ export function closeSqueezed(haystack,needle){
  return closeSqueezedMatch(haystack.split(' '),needle)!==null;
 }
 
-export function bestLine(lines,words,phrase,squeezed){
+// "all" is every line's words joined: what is nowhere in the song is not looked for again in each of its lines.
+export function bestLine(lines,words,phrase,squeezed,all=lines.map(l=>l.words).join('')){
  let best=null,score=0;
- const n=words.length;
+ const n=words.length,phraseInSong=all.includes(phrase),squeezedInSong=squeezed.length>=5&&all.replaceAll(' ','').includes(squeezed);
+ const hasWords=wordChecker(words);
  for(let i=0;i<lines.length;i++){
   const line=lines[i];
   let s=0;
-  if(line.words.startsWith(phrase)){
+  if(phraseInSong&&line.words.startsWith(phrase)){
    s=hasWholePhrase(line.words,phrase)?890:860;
-  }else if(line.words.includes(phrase)){
+  }else if(phraseInSong&&line.words.includes(phrase)){
    s=hasWholePhrase(line.words,phrase)?840:815;
-  }else if(squeezed.length>=5&&line.words.replaceAll(' ','').includes(squeezed)){
+  }else if(squeezedInSong&&line.words.replaceAll(' ','').includes(squeezed)){
    s=760;
-  }else if(words.every((w,idx)=>hasWordAt(line.words,w,idx,n))){
+  }else if(hasWords(line.words)){
    const whole=words.every(w=>hasWholeWord(line.words,w));
    s=(whole?680:645)+orderProximityBonus(line.words,words);
   }
@@ -303,9 +316,9 @@ export function bestLine(lines,words,phrase,squeezed){
    if(a.position!==b.position)continue;
    const pair=a.words+b.words;
    let s=0;
-   if(pair.includes(phrase))s=hasWholePhrase(pair,phrase)?800:775;
-   else if(squeezed.length>=6&&pair.replaceAll(' ','').includes(squeezed))s=710;
-   else if(n>=2&&words.every((w,idx)=>hasWordAt(pair,w,idx,n)))s=620;
+   if(phraseInSong&&pair.includes(phrase))s=hasWholePhrase(pair,phrase)?800:775;
+   else if(squeezedInSong&&squeezed.length>=6&&pair.replaceAll(' ','').includes(squeezed))s=710;
+   else if(n>=2&&hasWords(pair))s=620;
    if(s>score){score=s;best=a;}
   }
  }
@@ -319,7 +332,7 @@ export function scoreExactSong(head,lines,all,squeezedAll,words,phrase,squeezed,
  const sqHas=squeezed.length>=5&&squeezedAll.includes(squeezed);
  // Most songs fail this one check, which is what keeps a search over every line fast.
  if(!allHas&&!headHas&&!sqHas)return null;
- const {line,score}=bestLine(lines,words,phrase,squeezed);
+ const {line,score}=bestLine(lines,words,phrase,squeezed,all);
  let title=0;
  if(titleFolded&&titleFolded===words.join(' '))title=980;
  else if(head.startsWith(phrase))title=hasWholePhrase(head,phrase)?940:910;
@@ -344,7 +357,7 @@ function linePhoneticData(line){
 const linePhonetic=line=>linePhoneticData(line).ph;
 export function bestPhoneticLine(lines,phWords,phPhrase,phSq){
  let best=null,score=0;
- const n=phWords.length;
+ const n=phWords.length,hasWords=wordChecker(phWords);
  for(let i=0;i<lines.length;i++){
   const line=lines[i],{ph,sq}=linePhoneticData(line);
   if(!ph)continue;
@@ -352,7 +365,7 @@ export function bestPhoneticLine(lines,phWords,phPhrase,phSq){
   if(ph.startsWith(phPhrase))s=hasWholePhrase(ph,phPhrase)?670:645;
   else if(ph.includes(phPhrase))s=hasWholePhrase(ph,phPhrase)?635:610;
   else if(phSq.length>=5&&sq.includes(phSq))s=575;
-  else if(n&&phWords.every((w,idx)=>hasWordAt(ph,w,idx,n))){
+  else if(n&&hasWords(ph)){
    const whole=phWords.every(w=>hasWholeWord(ph,w));
    s=(whole?525:500)+Math.min(25,orderProximityBonus(ph,phWords));
   }
@@ -368,7 +381,7 @@ export function bestPhoneticLine(lines,phWords,phPhrase,phSq){
    let s=0;
    if(pair.includes(phPhrase))s=605;
    else if(phSq.length>=5&&(da.sq+db.sq).replace(/(.)\1+/g,'$1').includes(phSq))s=560;
-   else if(n>=2&&phWords.every((w,idx)=>hasWordAt(pair,w,idx,n)))s=495;
+   else if(n>=2&&hasWords(pair))s=495;
    if(s>score){score=s;best=a;}
   }
  }

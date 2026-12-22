@@ -44,3 +44,28 @@ test('If the thread cannot run, or stops in the middle of a search, the search i
   assert.ok(errors.length>=2&&errors.length<=6,'each stop is logged, and it gives up after three: '+errors.length);
  }finally{console.error=real;}
 });
+test('The thread is let go when nobody searches, and the next search starts it again',async()=>{
+ const resting=createSongSearch({dataDir,store,restAfter:50}),answer=await resting.search({query:'way maker'});
+ await new Promise(r=>setTimeout(r,300));
+ assert.deepEqual(await resting.search({query:'way maker'}),answer);await resting.close();
+});
+test('A library that keeps changing gives the same answers as one opened fresh',async()=>{
+ const words=['glory','mercy','river','holy','ayo','oluwa','light','grace','morning','baba'],pick=(n,k)=>Array.from({length:k},(_,i)=>words[(n*7+i*3)%words.length]).join(' ');
+ const dir=await mkdtemp(path.join(tmpdir(),'wordlight-list-')),kept=createSongStore({dataDir:dir}),other=createSongStore({dataDir:dir});
+ const queries=['g','o','glory','glory mercy','river h','mercy river holy','glori','holi ayo','oluwa o','new name','zebra crossing'];
+ try{
+  await kept.importSongs(Array.from({length:60},(_,i)=>song('Song '+pick(i,2)+' '+i,pick(i,5)+'\n'+pick(i+4,4))));
+  const check=async step=>{
+   const fresh=createSongStore({dataDir:dir});
+   try{for(const query of queries)for(const page of [{offset:0,limit:10},{offset:10,limit:30}])assert.deepEqual(await kept.search({query,...page}),await fresh.search({query,...page}),step+': '+query);}
+   finally{fresh.close();}
+  };
+  await check('start');
+  const [first,second,third]=(await kept.search({query:'glory'})).items;
+  // Changes come from the store itself and from another connection, as they do when the thread and the server share it.
+  await other.markUsed(third.id);await check('used');
+  const {song:edited,modified}=await other.read(first.id);await other.save({...edited,title:'Aaa New Name'},modified);await check('renamed');
+  await kept.remove(second.id);await check('removed');
+  await other.save(song('Zebra','Zebra crossing over glory'));await check('added');
+ }finally{kept.close();other.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});

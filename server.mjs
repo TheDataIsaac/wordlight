@@ -309,9 +309,9 @@ const songSearch=createSongSearch({dataDir,store:songStore});
 const saveNativeSong=async(raw,expectedModified)=>{const result=await songStore.save(raw,expectedModified);if(result.code<300)songSearch.songsChanged();return result;};
 const importNativeSongs=async rows=>{const result=await songStore.importSongs(rows);if(result.body.added)songSearch.songsChanged();return result;};
 const exportNativeSongs=()=>songStore.exportAll();
-const removeNativeSong=id=>songStore.remove(id);
+const removeNativeSong=async id=>{const removed=await songStore.remove(id);songSearch.songsMoved();return removed;};
 const readNativeSong=id=>songStore.read(id);
-const markSongUsed=id=>songStore.markUsed(id);
+const markSongUsed=async id=>{await songStore.markUsed(id);songSearch.songsMoved();};
 // The FreeShow catalogue is optional: a missing or unreadable FreeShow library never stops the native library.
 async function freeShowCatalogue(){
  try{return {library:await loadSongLibrary(),error:''};}

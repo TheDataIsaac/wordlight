@@ -5,7 +5,7 @@ import {newSong,editSong,cleanSong,foldWords,foldText,captureSong,addCapturedLin
 import {makeDeck,deckFor,DEFAULT,cleanDraft} from './dist/core.mjs';
 import {songScreen} from './remote-content.mjs';
 import {parseReference} from './dist/reference.mjs';
-import {searchEntry,entryForCache,entryFromCache,findInSongbook,vocabulary} from './song-search.mjs';
+import {searchEntry,entryForCache,entryFromCache,findInSongbook,vocabulary,createFuzzyIndex,editDistance} from './song-search.mjs';
 import {cleanLine,isSiteLine,pageLines,sectionsFromBlocks,buildSongbook} from './tools/build-songbook.mjs';
 
 const song=(id,title,lyrics,arrangement,meta={})=>({...editSong(newSong(title),{meta,lyrics,arrangement}),id});
@@ -446,4 +446,12 @@ test('Review regressions: phonetic-neighbor decoys, 1-letter final typing, stabl
   const verifyDb=new DatabaseSync(dbPath,{readOnly:true});
   try{assert.equal(verifyDb.prepare('PRAGMA integrity_check').get().integrity_check,'ok');}finally{verifyDb.close();}
  }finally{store.close();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});}
+});
+test('Skipping words by their letters never loses a close word',()=>{
+ let seed=7;const next=n=>(seed=(seed*48271)%2147483647)%n,word=()=>Array.from({length:3+next(9)},()=>'aeiourstnlmky'[next(13)]).join('');
+ const words=[...new Set(Array.from({length:3000},word))],index=createFuzzyIndex({minLen:3});for(const w of words)index.addWord(w);
+ for(let i=0;i<150;i++){
+  const typed=word(),limit=typed.length>=8?2:1,close=words.filter(w=>w!==typed&&editDistance(typed,w,limit)<=limit);
+  assert.deepEqual(new Set(index.neighbors(typed,1000).slice(1)),new Set(close),typed);
+ }
 });
