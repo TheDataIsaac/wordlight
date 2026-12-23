@@ -164,6 +164,7 @@ function rowParams(song,modified,uses=0){
 // Another program (a backup, an antivirus scan, a second Wordlight) holding the file for a moment, as against a file that
 // cannot be read. SQLite: 3 PERM, 5 BUSY, 6 LOCKED, 8 READONLY, 10 IOERR, 14 CANTOPEN.
 const fileInUse=err=>['EBUSY','EPERM','EACCES','SQLITE_BUSY','SQLITE_LOCKED'].includes(err?.code)||[3,5,6,8,10,14].includes(Number(err?.errcode)&0xff)||/database (table |schema )?is locked/i.test(err?.message||'');
+const WRITE_TRIES=12,WRITE_RETRY_MS=100;
 const busyError=()=>Object.assign(new Error('The song library is temporarily busy. Try again in a moment.'),{status:503,temporary:true});
 function initDatabase(file){
  const db=new DatabaseSync(file);
@@ -232,7 +233,9 @@ function initDatabase(file){
     }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
    }
   }
-  db.exec('PRAGMA busy_timeout=5000');
+  // node:sqlite waits on the main thread, so slides, Hide and the phone wait with it: never more than 50 ms.
+  // Writes try again without blocking (writeTx) when another program holds the library.
+  db.exec('PRAGMA busy_timeout=50');
   return db;
  }catch(err){try{db.close();}catch{}throw err;}
 }
@@ -256,6 +259,21 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  const queryCache=new Map();
 
  const inQueue=task=>{const run=queue.then(task,task);queue=run.catch(()=>{});return run;};
+ // One write in a transaction. If another program holds the library (a second Wordlight, a database browser, an
+ // import), it tries again for about 2 s without blocking the server, then answers 503 busy. Never marks it damaged.
+ async function writeTx(work,message){
+  for(let attempt=0;;attempt++){
+   try{
+    db.exec('BEGIN IMMEDIATE');
+    try{work();db.exec('COMMIT');}catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
+    return;
+   }catch(err){
+    if(!fileInUse(err))throw libraryError(message);
+    if(attempt>=WRITE_TRIES)throw busyError();
+    await new Promise(r=>setTimeout(r,WRITE_RETRY_MS));
+   }
+  }
+ }
  function bump(){version++;queryCache.clear();}
  // Another connection (the server, when this store is the search thread's) may have changed the songs since the last search.
  let dataVersion=null;
@@ -776,14 +794,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    const modified=Math.max(Date.now(),(existing?.modified||0)+1);
    const song=librarySong(raw,id,modified);
    const params=rowParams(song,modified,existing?.uses||0);
-   try{
-    db.exec('BEGIN IMMEDIATE');
-    if(existing)stmts.updateSong.run(params);else stmts.insertSong.run(params);
-    db.exec('COMMIT');
-   }catch{
-    try{db.exec('ROLLBACK');}catch{}
-    throw libraryError('The song library could not be written, so the song was not saved.');
-   }
+   await writeTx(()=>{if(existing)stmts.updateSong.run(params);else stmts.insertSong.run(params);},'The song library could not be written, so the song was not saved.');
    addFuzzy(params);bump();
    return {code:existing?200:201,body:{id,modified,song}};
   });
@@ -809,14 +820,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    if(existingRows.length+added.length>limit)return {code:409,body:{...counts,added:0,error:'This import would bring the library to '+(existingRows.length+added.length)+' songs; it holds '+limit+'. Nothing was imported.'}};
    if(!added.length)return {code:200,body:counts};
    const prepared=added.map(song=>rowParams(song,modified,0));
-   try{
-    db.exec('BEGIN IMMEDIATE');
-    for(const params of prepared)stmts.insertSong.run(params);
-    db.exec('COMMIT');
-   }catch{
-    try{db.exec('ROLLBACK');}catch{}
-    throw libraryError('The song library could not be written, so nothing was imported.');
-   }
+   await writeTx(()=>{for(const params of prepared)stmts.insertSong.run(params);},'The song library could not be written, so nothing was imported.');
    for(const params of prepared)addFuzzy(params);
    bump();
    return {code:200,body:counts};
@@ -826,11 +830,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  function markUsed(id){
   return inQueue(async()=>{
    await ensureOpen();
-   try{
-    db.exec('BEGIN IMMEDIATE');
-    stmts.markUsed.run(id);
-    db.exec('COMMIT');
-   }catch{try{db.exec('ROLLBACK');}catch{}throw libraryError('The song usage could not be saved.');}
+   await writeTx(()=>stmts.markUsed.run(id),'The song usage could not be saved.');
    bump();
   });
  }
@@ -856,14 +856,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    const modified=Math.max(Date.now(),existing.modified+1);
    const raw=JSON.parse(stmts.readById.get(id).song_json);
    const song=librarySong({...raw,meta:{...raw.meta,status:'checked'}},id,modified);
-   try{
-    db.exec('BEGIN IMMEDIATE');
-    stmts.updateSong.run(rowParams(song,modified,existing.uses));
-    db.exec('COMMIT');
-   }catch{
-    try{db.exec('ROLLBACK');}catch{}
-    throw libraryError('The song library could not be written, so the song was not marked.');
-   }
+   await writeTx(()=>stmts.updateSong.run(rowParams(song,modified,existing.uses)),'The song library could not be written, so the song was not marked.');
    bump();
    return {code:200,body:{id,modified,song}};
   });
@@ -873,15 +866,7 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   return inQueue(async()=>{
    await ensureOpen();
    if(!stmts.has.get(id))return false;
-   try{
-    db.exec('BEGIN IMMEDIATE');
-    stmts.copyToRemoved.run(Date.now(),id);
-    stmts.deleteSong.run(id);
-    db.exec('COMMIT');
-   }catch{
-    try{db.exec('ROLLBACK');}catch{}
-    throw libraryError('The song library could not be written, so the song was kept.');
-   }
+   await writeTx(()=>{stmts.copyToRemoved.run(Date.now(),id);stmts.deleteSong.run(id);},'The song library could not be written, so the song was kept.');
    bump();
    return true;
   });
