@@ -126,6 +126,10 @@ async function backup(force=false){
 // Changes to the session (studio saves, sends from the web studio and the phone remote) run one at a time, so each
 // starts from the last saved state and a failed save can simply put the previous state back.
 let stateQueue=Promise.resolve();
+// The newest screen the paired web studio has been given or has sent, so its Sends can be checked against it. A screen
+// brought back from the last run may be a Hide the web studio never saw, so it counts as unseen until the web studio has
+// read it. The new hidden screen of a first start counts as seen, so its first Send is taken.
+let bridgeSaw=liveFromDisk?-1:Number(state.live.updated||0);
 // The id of the last library save, so a tab whose answer was lost can tell that save was its own.
 let lastWriteId='';
 const inStateQueue=task=>{const run=stateQueue.then(task,task);stateQueue=run.catch(()=>{});return run;};
@@ -509,19 +513,29 @@ async function handleBridge(req,res,url){
  if(hosted&&!sameCode((req.headers.authorization||'').replace(/^Bearer\s+/i,''))){json(res,401,{error:'Pairing code does not match. Copy it again from the local studio.'},cors);return;}
  if(req.method==='GET'&&url.pathname==='/api/bridge/status'){json(res,200,{app:'wordlight',paired:true,viewers,liveUpdated:state.live.updated||0},cors);return;}
  // Read-only copy of the screen, so a newly paired or reloaded web studio shows what is on air without changing it.
- if(req.method==='GET'&&url.pathname==='/api/bridge/live'){await jsonFor(req,res,200,{live:state.live},cors);return;}
+ if(req.method==='GET'&&url.pathname==='/api/bridge/live'){bridgeSaw=Number(state.live.updated||0);await jsonFor(req,res,200,{live:state.live},cors);return;}
  if(req.method==='POST'&&url.pathname==='/api/bridge/live'){
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'},cors);return;}
   let update;try{update=await readJSON(req,10_000_000);}catch(err){json(res,err.status||400,{error:err.status?'Live state is too large.':'Invalid JSON.'},cors);return;}
   if(!validLive(update?.live)){json(res,400,{error:'Invalid live slide data.'},cors);return;}
+  let sent=null;
   await inStateQueue(async()=>{
    // Never replace a newer screen (for example one sent from the local studio) with an older one.
    if(!(Number(update.live.updated)>Number(state.live.updated||0))){json(res,409,{error:'The companion already has a newer screen.',liveUpdated:state.live.updated||0},cors);return;}
+   // The web studio numbers its screens with its own clock and sends no base. A Hide or Blackout made here since it
+   // last saw the screen must not be undone by a Send it made from the older screen: it is refused, and its next
+   // status check shows it the hidden screen, so a Show pressed after that goes through. A Blackout is not turned into
+   // a plain Hide either. Only the screen counts: a timer or lower third changed while it was hidden does not make the
+   // web studio's view old.
+   const undoesHide=state.live.blank&&(!update.live.blank||(state.live.blankBlack&&!update.live.blankBlack));
+   if(undoesHide&&!freshSince(state.live,bridgeSaw,['screen'])){json(res,409,{error:'The screen was hidden from another studio. Check it, then send again.',liveUpdated:state.live.updated||0},cors);return;}
    // Graphics and standby belong to the local studio (they refer to images/scenes here), so a web studio screen keeps them.
-   const previous=state;state={...state,live:noteLive(state.live,{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)})};
-   try{await persistLive();}catch{state=previous;json(res,500,{error:'The companion could not save the screen.'},cors);return;}
-   broadcast();json(res,200,{ok:true,liveUpdated:state.live.updated,viewers},cors);
-  });return;
+   state={...state,live:noteLive(state.live,{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)})};
+   // The screen goes up at once. Its save is waited for after the queue, so a slow disk never holds up a Hide.
+   bridgeSaw=Number(state.live.updated||0);broadcast();sent={liveUpdated:state.live.updated,saved:keepScreen()};
+  });
+  if(sent){const saved=await sent.saved;json(res,200,{ok:true,liveUpdated:sent.liveUpdated,viewers,...(saved?{}:{saveFailed:true})},cors);}
+  return;
  }
  // A paired web studio may also search and open songs, save one to the song library, read installed Bibles, look up
  // NKJV, and list and upload images. Only these routes pass; they run the local handlers with this site's CORS headers.
@@ -861,7 +875,7 @@ async function handle(req,res){
   try{
    let body;try{body=await readBytes(req,25_000_000);}catch(err){if(err.status!==413)throw err;json(res,413,{error:'Session is too large.'});return;}
    const update=JSON.parse(body);
-   let answer={ok:true};
+   let answer={ok:true},screenSaved=null;
    await inStateQueue(async()=>{
     // A tab that has not seen the newest library must not replace it. Its base is the save it last knew about.
     if(update.library&&Number(update.baseSavedAt)!==Number(state.library?.savedAt||0)){answer={stale:true};return;}
@@ -910,12 +924,14 @@ async function handle(req,res){
     // because a library that could not be written must not be reported as saved.
     if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);
      // base, and the change as it was made here, let the sender see whether another change went in just before its own.
-     answer={ok:true,updated:nextLive.updated,base:current,...(liveOpToSend?{liveOp:liveOpToSend}:{timer:nextLive.timer}),saveFailed:!await keepScreen()};return;}
+     // The save is waited for outside the queue, so a Hide or Blackout pressed meanwhile is never held up by it.
+     answer={ok:true,updated:nextLive.updated,base:current,...(liveOpToSend?{liveOp:liveOpToSend}:{timer:nextLive.timer})};screenSaved=keepScreen();return;}
     // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
     try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
     if(update.library||update.draft){remote.showsChanged?.();announceShowsSaved();}
     if(nextLive!==previous.live)broadcast(liveOpToSend||diffLiveOp(previous.live,nextLive));
    });
+   if(screenSaved)answer.saveFailed=!await screenSaved;
    if(answer.stale){json(res,409,{error:'Another tab saved newer changes.',stale:true,savedAt:Number(state.library?.savedAt||0),writeId:lastWriteId});return;}
    json(res,200,answer);return;
   }catch(err){json(res,err.status||400,{error:err.message||'Invalid session.'});return;}
@@ -940,7 +956,9 @@ async function handle(req,res){
 for(const file of ['remote-setup.mjs','qr.mjs'])allowed.set('/'+file,file);
 // The phone remote's screen changes: change(state) decides the new screen inside the session queue (or returns nothing
 // to leave it alone). A failed save puts the previous state back.
-function commitLive(change){return inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live:noteLive(prev,live)};broadcast(diffLiveOp(prev,live));await keepScreen();});}
+// The phone is answered once the screen is saved, but the save is waited for outside the queue, so a Hide or Blackout
+// from a studio is never held up by it.
+async function commitLive(change){let saved=null;await inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live:noteLive(prev,live)};broadcast(diffLiveOp(prev,live));saved=keepScreen();});if(saved)await saved;}
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;

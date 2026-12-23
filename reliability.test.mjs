@@ -303,6 +303,39 @@ test('A song library another program is holding is busy for a moment, not damage
   assert.equal(existsSync(file+'.damaged'),true);await broken.close();
  }finally{await remove(home);}
 });
+test('A Blackout reaches the screen at once while the slide before it is still waiting to be saved',async()=>{
+ const shown=await freshScreen();
+ // Another program (antivirus, a backup) has the saved screen open, so saving the next slide has to keep trying.
+ const held=await open(path.join(dir,'live.json'),'r');
+ try{
+  const next=post({liveOp:{index:1},base:shown.updated});
+  await until(async()=>(await live()).index===1,'the next slide');
+  const started=Date.now(),black=post({liveOp:{blank:true,blankBlack:true},base:shown.updated});
+  await until(async()=>(await live()).blankBlack===true,'the blackout');
+  assert.ok(Date.now()-started<400,'Blackout on screen after '+(Date.now()-started)+' ms');
+  await Promise.all([next,black]);
+ }finally{await held.close();}
+ await until(async()=>JSON.parse(await readFile(path.join(dir,'live.json'),'utf8')).live.blankBlack===true,'the blackout saved');
+});
+test('A song save while another program holds the library answers busy within seconds, and the server never freezes',{timeout:60000},async()=>{
+ const home=await folder(),file=path.join(home,'songs','songs.db'),song=editSong(newSong('Held Song'),{lyrics:'[Verse 1]\nLine one',arrangement:'Verse 1'});
+ let holder,tick,store;
+ try{
+  store=createSongStore({dataDir:home});assert.equal(await store.count(),0);
+  holder=new DatabaseSync(file);holder.exec('BEGIN IMMEDIATE');
+  // The slides, Hide and the phone run on the same thread: it must keep running while the save waits (before, it
+  // stood still for 5 seconds; a busy test machine can add a few hundred milliseconds).
+  let longest=0,last=Date.now();tick=setInterval(()=>{const now=Date.now();longest=Math.max(longest,now-last);last=now;},10);
+  const started=Date.now();
+  await assert.rejects(store.save(song),err=>err.status===503&&/temporarily busy/.test(err.message));
+  clearInterval(tick);
+  assert.ok(Date.now()-started<4000,'answered in '+(Date.now()-started)+' ms');
+  assert.ok(longest<1000,'longest pause '+longest+' ms');
+  holder.exec('ROLLBACK');holder.close();holder=null;
+  assert.equal((await store.save(song)).code,201,'saved once the other program lets go');
+  assert.equal(existsSync(file+'.damaged'),false);
+ }finally{clearInterval(tick);holder?.close();await store?.close();await remove(home);}
+});
 test('A search index is saved even if another program has the old one open for a moment',async()=>{
  const root=await folder(),file=path.join(root,'kjv','search-index.bin');let holder;
  try{

@@ -2,7 +2,7 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtemp,rm,readFile,readdir} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,readdir,open} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -23,10 +23,15 @@ function request(method,pathname,{headers={},body}={}){
  });
 }
 const live=(updated,text='Bridge slide')=>({...snapshot({...structuredClone(DEFAULT),passage:text}),blank:false,updated});
+// Starts the server on the data folder and waits until it answers with the pairing code.
+async function startServer(){
+ server=spawn(process.execPath,['server.mjs'],{cwd:path.dirname(fileURLToPath(import.meta.url)),env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_DATA_DIR:dataDir,WORDLIGHT_BRIDGE_ORIGINS:hosted,WORDLIGHT_BIBLE_SEEDS:path.join(dataDir,'none'),WORDLIGHT_FREESHOW_DATA:path.join(dataDir,'none'),WORDLIGHT_FREESHOW_INDEX:path.join(dataDir,'none','index.json'),WORDLIGHT_FREESHOW_SHOWS:path.join(dataDir,'none')},stdio:'ignore'});
+ code=undefined;
+ for(let i=0;i<50;i++){try{const r=await request('GET','/api/bridge/code');if(r.status===200){code=r.body.code;break;}}catch{}await new Promise(r=>setTimeout(r,100));}
+}
 before(async()=>{
  dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-bridge-test-'));
- server=spawn(process.execPath,['server.mjs'],{cwd:path.dirname(fileURLToPath(import.meta.url)),env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_DATA_DIR:dataDir,WORDLIGHT_BRIDGE_ORIGINS:hosted,WORDLIGHT_BIBLE_SEEDS:path.join(dataDir,'none'),WORDLIGHT_FREESHOW_DATA:path.join(dataDir,'none'),WORDLIGHT_FREESHOW_INDEX:path.join(dataDir,'none','index.json'),WORDLIGHT_FREESHOW_SHOWS:path.join(dataDir,'none')},stdio:'ignore'});
- for(let i=0;i<50;i++){try{const r=await request('GET','/api/bridge/code');if(r.status===200){code=r.body.code;break;}}catch{}await new Promise(r=>setTimeout(r,100));}
+ await startServer();
  assert.match(code,/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 });
 after(async()=>{server.kill();await new Promise(r=>setTimeout(r,200));await rm(dataDir,{recursive:true,force:true});});
@@ -92,6 +97,96 @@ test('A paired web studio can read the current screen without changing it',async
  assert.equal(read.status,200);assert.equal(read.headers['access-control-allow-origin'],hosted);assert.equal(read.body.live.updated,before.updated);
  assert.equal((await request('GET','/api/state',{headers:{Origin:base}})).body.live.updated,before.updated,'reading changed nothing');
  assert.equal((await request('GET','/api/bridge/live',{headers:{Origin:hosted,Authorization:'Bearer AAAA-BBBB-CCCC'}})).status,401);
+});
+test('A Hide or Blackout made in the local studio is not undone by a web studio Send from the older screen',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code};
+ await request('GET','/api/bridge/live',{headers:auth});
+ const start=(await request('GET','/api/state')).body.live.updated;
+ const shown=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(start+1000,'Web verse 1')}});
+ assert.equal(shown.status,200);
+ const blackout=await request('POST','/api/state',{headers:{Origin:base},body:{base:shown.body.liveUpdated,liveOp:{blank:true,blankBlack:true}}});
+ assert.equal(blackout.status,200);
+ // The web studio had not seen the blackout: its Next is refused and the screen stays black.
+ const stale=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(start+2000,'Web verse 2')}});
+ assert.equal(stale.status,409);assert.match(stale.body.error,/hidden from another studio/);
+ let now=(await request('GET','/api/state')).body.live;
+ assert.equal(now.blank,true);assert.equal(now.blankBlack,true);
+ // Its next status check shows it the black screen; a Show pressed after that is the operator's choice and goes through.
+ assert.equal((await request('GET','/api/bridge/live',{headers:auth})).body.live.blankBlack,true);
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(start+3000,'Web verse 2')}})).status,200);
+ now=(await request('GET','/api/state')).body.live;
+ assert.equal(now.blank,false);assert.ok(JSON.stringify(now).includes('Web verse 2'));
+ // A Hide the web studio made itself is its own to undo.
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:{...live(start+4000,'Web verse 2'),blank:true}}})).status,200);
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(start+5000,'Web verse 3')}})).status,200);
+ // Once the web studio has seen a local Hide, switching the lower third while hidden does not make its Show stale.
+ const hidden=await request('POST','/api/state',{headers:{Origin:base},body:{base:start+5000,liveOp:{blank:true}}});
+ assert.equal(hidden.status,200);
+ assert.equal((await request('GET','/api/bridge/live',{headers:auth})).body.live.blank,true);
+ for(const visible of [false,true])assert.equal((await request('POST','/api/lower-third',{headers:{Origin:base},body:{visible}})).status,200);
+ const later=(await request('GET','/api/state')).body.live.updated;
+ assert.ok(later>hidden.body.updated,'the lower third change moved the screen on');
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(later+1000,'Web verse 4')}})).status,200);
+ const updated=async()=>(await request('GET','/api/state')).body.live.updated;
+ const lowerThirdTwice=async()=>{for(const visible of [false,true])assert.equal((await request('POST','/api/lower-third',{headers:{Origin:base},body:{visible}})).status,200);};
+ // A local Hide followed by a lower third change, which the web studio has not seen: its Show is still refused.
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:await updated(),liveOp:{blank:true}}})).status,200);
+ await lowerThirdTwice();
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(await updated()+1000,'Web verse 5')}})).status,409);
+ // The web studio's own Hide, then a lower third change here: its Show needs no new check.
+ await request('GET','/api/bridge/live',{headers:auth});
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:{...live(await updated()+1000,'Web verse 5'),blank:true}}})).status,200);
+ await lowerThirdTwice();
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(await updated()+1000,'Web verse 6')}})).status,200);
+ // A web studio step made while it shows the screen hidden does not turn a local Blackout into a plain Hide.
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:{...live(await updated()+1000,'Web verse 6'),blank:true}}})).status,200);
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:await updated(),liveOp:{blank:true,blankBlack:true}}})).status,200);
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:{...live(await updated()+1000,'Web verse 7'),blank:true}}})).status,409);
+ assert.equal((await request('GET','/api/state')).body.live.blankBlack,true);
+});
+test('A local Blackout is not held up by a web studio Send that is still waiting to be saved',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code};
+ await request('GET','/api/bridge/live',{headers:auth});
+ const start=(await request('GET','/api/state')).body.live.updated;
+ // Another program (antivirus, a backup) has the saved screen open, so saving the web studio's slide has to keep trying.
+ const held=await open(path.join(dataDir,'live.json'),'r');
+ try{
+  const sent=request('POST','/api/bridge/live',{headers:auth,body:{live:live(start+1000,'Web slow save')}});
+  let now;for(let i=0;i<100&&!JSON.stringify(now||'').includes('Web slow save');i++){now=(await request('GET','/api/state')).body.live;await new Promise(r=>setTimeout(r,10));}
+  assert.ok(JSON.stringify(now).includes('Web slow save'),'the web slide is on screen while its save waits');
+  const started=Date.now();
+  const black=request('POST','/api/state',{headers:{Origin:base},body:{base:start+1000,liveOp:{blank:true,blankBlack:true}}});
+  for(let i=0;i<100&&!now.blankBlack;i++){now=(await request('GET','/api/state')).body.live;if(!now.blankBlack)await new Promise(r=>setTimeout(r,10));}
+  assert.equal(now.blankBlack,true);assert.ok(Date.now()-started<400,'Blackout on screen after '+(Date.now()-started)+' ms');
+  assert.equal((await sent).status,200);assert.equal((await black).status,200);
+ }finally{await held.close();}
+});
+test('A Hide from before or right after a restart is not undone by a web studio that has not checked in since',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code};
+ const restart=async()=>{server.kill();await new Promise(r=>server.once('exit',r));await startServer();};
+ const savedScreen=async()=>JSON.parse(await readFile(path.join(dataDir,'live.json'),'utf8')).live;
+ const waitSaved=async check=>{for(let i=0;i<100&&!check(await savedScreen().catch(()=>({})));i++)await new Promise(r=>setTimeout(r,20));assert.ok(check(await savedScreen()),'the screen was saved');};
+ // A slide is up and saved when Wordlight restarts.
+ await request('GET','/api/bridge/live',{headers:auth});
+ let now=(await request('GET','/api/state')).body.live.updated;
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(now+1000,'Before restart')}})).status,200);
+ await waitSaved(l=>!l.blank&&JSON.stringify(l).includes('Before restart'));
+ await restart();
+ // Blackout right after the restart: the web studio was open across it and has not checked in yet.
+ now=(await request('GET','/api/state')).body.live.updated;
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:now,liveOp:{blank:true,blankBlack:true}}})).status,200);
+ now=(await request('GET','/api/state')).body.live.updated;
+ let stale=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(now+1000,'Web after restart')}});
+ assert.equal(stale.status,409);assert.match(stale.body.error,/hidden from another studio/);
+ // The Blackout is saved, and Wordlight restarts again onto the black screen: still refused until the web studio looks.
+ await waitSaved(l=>l.blankBlack===true);
+ await restart();
+ now=(await request('GET','/api/state')).body.live.updated;
+ stale=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(now+1000,'Web after second restart')}});
+ assert.equal(stale.status,409);assert.equal((await request('GET','/api/state')).body.live.blankBlack,true);
+ // Once it has seen the black screen, a Show is the operator's choice and goes through.
+ assert.equal((await request('GET','/api/bridge/live',{headers:auth})).body.live.blankBlack,true);
+ assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:live(now+2000,'Web after checking')}})).status,200);
 });
 test('A paired web studio can search, open and save songs and read installed Bibles, and nothing else',async()=>{
  const auth={Origin:hosted,Authorization:'Bearer '+code};

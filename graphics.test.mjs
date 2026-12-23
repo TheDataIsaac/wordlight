@@ -101,6 +101,8 @@ test('Graphics are checked on save, kept through blanking and bridge sends, and 
  assert.equal((await request('GET','/api/state')).body.live.graphics.logo.visible,true,'blanking slides keeps graphics');
  assert.equal((await request('DELETE','/api/assets/'+logo)).status,409);
  const code=(await request('GET','/api/bridge/code')).body.code;
+ // The web studio reads the screen when it pairs, so it has seen the blanked screen before it sends.
+ assert.equal((await request('GET','/api/bridge/live',{headers:{Origin:'https://studio.example',Authorization:'Bearer '+code}})).status,200);
  const fromWeb={...liveWith(undefined),updated:Date.now()+5000};delete fromWeb.graphics;
  assert.equal((await request('POST','/api/bridge/live',{headers:{Origin:'https://studio.example',Authorization:'Bearer '+code},body:{live:fromWeb}})).status,200);
  assert.equal((await request('GET','/api/state')).body.live.graphics.logo.assetId,logo,'a web studio screen keeps the companion graphics');
