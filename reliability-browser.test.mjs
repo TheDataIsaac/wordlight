@@ -227,6 +227,8 @@ test('A short reference goes with the verse on the phone, and Slides follows the
  await run("document.querySelector('#tab-bible').click()");await until("document.querySelector('#version').value==='kjv'",'the versions');
  await run("document.querySelector('#reference').value='John 3:2';document.querySelector('#reference').form.requestSubmit()");
  await until("document.querySelector('#liveTitle').textContent.includes('John 3:2')",'the verse');
+ // The phone takes the next verse once it has heard back from this send, as it does for a person typing.
+ await until("/^Sent:/.test(document.querySelector('#message').textContent)",'the phone to finish sending');
  await run("document.querySelector('#reference').value='7';document.querySelector('#reference').form.requestSubmit()");
  await until("document.querySelector('#liveTitle').textContent.includes('John 3:7')",'the short reference');
  assert.ok(await run("sent.some(b=>b.reference==='7'&&b.context.bookId==='JHN'&&b.context.chapter===3&&b.context.verse===2)"));
