@@ -349,6 +349,7 @@ The list beside **Hide screen** says what shows while the slides are hidden: bla
 - **Timer**: the same timer as the slides (start, pause and reset in Timer), with its own position, size and an option to hide at 0:00. Turn the slide timer overlay off if both would be visible in OBS.
 - **Background**: a holding colour or image that covers everything under it. It is off until you press Show.
 - **Title card**: a title and a subtitle or speaker name.
+- **Ticker**: a line of words that scrolls along the bottom or the top, on a full-width band, for notices during the service. Pick how many times it runs (it then hides by itself) or keep it running until you switch it off, and its speed, size and band colour. While it shows, the lower third and the graphics on the same edge move above the band, and drop back when it ends. The phone remote has a Ticker box that sends a quick message at once.
 
 **Where each one shows.** Every graphic has two ticks, **Projector** and **OBS**; a new one is for OBS only. On the projector and the Present window it lies over the slide or the standby picture, and a screen that was made black stays black. **Where each one sits** is one of seven positions with its own distance from the side and from the top or bottom, or drag it in the preview: the boxes fill themselves in, measured from the nearest edges. The position and the ticks are also on each saved graphic, and changing them moves it at once while it is on.
 
