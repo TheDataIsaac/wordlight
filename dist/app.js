@@ -6,8 +6,8 @@ import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,changeTimer,nex
 import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,createShow,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,addScene,renameScene,removeScene,restoreScene,copyShow,moveSlides,removeSlides,copySlides,itemSummary,isEmptyDraft,addItem,moveScene,applyDesignToAll,undoDesignToAll,backgroundAssetIds,wordsToAll,undoWordsToAll,planSplit,itemForSlides,placePassageLast,splitItem,undoSplit,addContent,blankPresentation,clearItemDraft,showMarks,mergeShow,autoItemName as autoName,serviceOrder,sundayShow,sundayTitle} from './library.mjs';
 import {parseReference,suggestBooks,withBook} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
-import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,dropPlace,GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
-import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,savedFromTile,paintSavedStates} from './saved-graphics.mjs';
+import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,dropPlace,startTickers,liftedLowerThird,tickerShowing,tickerEndsAt,GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
+import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,savedFromTile,paintSavedStates,tickerRuns} from './saved-graphics.mjs';
 import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {SECTIONS,pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
@@ -886,7 +886,7 @@ function renderLive(){
   const slide=live.slides[live.index],words=live.style.highlights||live.style.highlightWords||[];
   liveFrame.classList.toggle('lower-preview',liveView!=='full');
   if(liveView==='graphics')mountStage(liveFrame,graphicsMarkup(graphicsFor(live.graphics,'obs')));
-  else if(liveView==='lower')drawLowerThird(liveFrame,slide,live.style,blankNow,words,live.lowerThird);
+  else if(liveView==='lower')drawLowerThird(liveFrame,slide,live.style,blankNow,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()));
   else{drawStage(liveFrame,slide,live.style,blankNow,words,standby,!!live.blankBlack);drawScreenGraphics(liveFrame);}
   const lowerOn=cleanLowerThird(live.lowerThird).visible,lowerSwitch=$('#lowerSwitch');
   if(lowerSwitch){lowerSwitch.textContent='Stream lower third: '+(lowerOn?'On':'Off');lowerSwitch.classList.toggle('on',lowerOn);lowerSwitch.setAttribute('aria-pressed',String(lowerOn));}
@@ -901,6 +901,7 @@ function renderLive(){
   if(standbyShowing&&!standbyGraphic&&liveView==='full')liveFrame.dataset.standbyBadge='OBS STANDBY'+(standby.label?' · '+standby.label:'')+(slide?' · Press B':'');
   else delete liveFrame.dataset.standbyBadge;
  }
+ startTickers(document,serverNow());whenTickerEnds(renderLive);
  updatePreviewCaption();
  {const prev=$('#toolbarPrev'),next=$('#toolbarNext');if(prev)prev.disabled=live.index<=0||!live.slides.length;if(next)next.disabled=live.index>=live.slides.length-1;}
  paintStandbyControl();
@@ -941,11 +942,19 @@ function renderOutput(){
  if(!$('#outputStage'))$('#app').innerHTML='<div class="output-wrap"><div class="stage-frame" id="outputStage"></div></div><div class="output-tools">'+button('Full screen','fullscreen','expand')+'</div>';
  const words=live.style.highlights||live.style.highlightWords||[];
  if(isGraphics)mountStage($('#outputStage'),graphicsMarkup(graphicsFor(live.graphics,'obs')));
- else if(isLower)drawLowerThird($('#outputStage'),live.slides[live.index],live.style,live.blank,words,live.lowerThird);
+ else if(isLower)drawLowerThird($('#outputStage'),live.slides[live.index],live.style,live.blank,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()));
  // With nothing sent yet the audience sees a dark screen (or the chosen standby graphic), not the studio's "add text" hint.
  else drawStage($('#outputStage'),live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
  if(!isLower&&!isGraphics&&!new URLSearchParams(location.search).has('obs'))drawScreenGraphics($('#outputStage'));
- paintTimers();
+ paintTimers();startTickers(document,serverNow());whenTickerEnds(renderOutput);
+}
+// A ticker that runs out by itself changes what else shows (the lower third comes back down, its button says Off), so
+// the page is drawn again just after it ends.
+let tickerEndTimer=0;
+function whenTickerEnds(redraw){
+ clearTimeout(tickerEndTimer);
+ const t=cleanGraphics(live.graphics).ticker,left=tickerEndsAt(t)-serverNow();
+ if(t.visible&&left>0&&left<864e5)tickerEndTimer=setTimeout(()=>{redraw();paintSavedGraphicStates();if($('#graphicsDialog')?.open&&!$('#graphicsDialog').contains(document.activeElement?.closest?.('input,select')))renderGraphicsPanel();},left+250);
 }
 // On the projector the graphics lie over the slide, inside its canvas so they keep its size.
 function drawScreenGraphics(frame){
@@ -953,6 +962,7 @@ function drawScreenGraphics(frame){
  if(!html){layer?.remove();return;}
  if(!layer){layer=document.createElement('div');layer.className='screen-graphics';canvas.append(layer);}
  if(layer.dataset.html!==html){layer.dataset.html=html;layer.innerHTML=html;}
+ startTickers(layer,serverNow());
 }
 // The live slide in a band over a transparent canvas. Blank, or nothing sent, leaves the canvas fully transparent.
 function drawLowerThird(frame,slide,style,blank,words,settings){
@@ -3650,7 +3660,7 @@ $('#songLibraryFile')?.addEventListener('change',async ev=>{
 // Graphics panel. The dialog keeps its own draft of the settings. The preview shows the draft over a checkerboard
 // (the holding background only when "Preview background" is ticked). Apply sends the draft's settings; each Show/Hide
 // changes only that element on air and keeps every other unsent edit. Images live in the companion's store.
-const graphicsEls=GRAPHICS_KINDS,wordsFields={card:'gCard',name:'gName'},graphicsIds={logo:'gLogo',timer:'gTimer',background:'gBg',...wordsFields};
+const graphicsEls=GRAPHICS_KINDS,wordsFields={card:'gCard',name:'gName'},graphicsIds={logo:'gLogo',timer:'gTimer',background:'gBg',ticker:'gTicker',...wordsFields};
 // Reads the form into the draft without validating, so a half-typed field never blocks another action.
 function readGraphicsForm(){
  if(!$('#gLogoAsset'))return;
@@ -3659,23 +3669,28 @@ function readGraphicsForm(){
   logo:{assetId:v('gLogoAsset'),position:v('gLogoPosition'),size:v('gLogoSize'),margin:v('gLogoMargin'),marginY:v('gLogoMarginY'),opacity:v('gLogoOpacity')},
   timer:{position:v('gTimerPosition'),hideAtZero:on('gTimerHide'),margin:v('gTimerMargin'),marginY:v('gTimerMarginY'),size:v('gTimerSize'),minutes:v('gTimerMinutes')},
   background:{kind:v('gBgKind'),color:v('gBgColor'),assetId:v('gBgAsset')},
+  ticker:{text:v('gTickerText'),position:v('gTickerPosition'),passes:v('gTickerPasses'),speed:v('gTickerSpeed'),size:v('gTickerSize'),color:v('gTickerColor')},
   ...Object.fromEntries(Object.entries(wordsFields).map(([kind,id])=>[kind,{title:v(id+'Title'),subtitle:v(id+'Subtitle'),position:v(id+'Position'),margin:v(id+'Margin'),marginY:v(id+'MarginY'),size:v(id+'Size'),color:v(id+'Color'),box:on(id+'Box')}]))};
  for(const [kind,id] of Object.entries(graphicsIds)){graphicsDraft[kind].onScreen=on(id+'OnScreen');graphicsDraft[kind].onObs=on(id+'OnObs');}
  savedForm={kind:v('gSavedKind')||savedForm.kind,name:v('gSavedName')??savedForm.name};graphicsSetupOpen=$('#graphicsSetup')?.open??graphicsSetupOpen;
  previewBackground=!!on('gBgPreview');
 }
 // The draft's settings with on-air visibility taken from live; throws for invalid input (shown in the dialog).
+// A ticker on air keeps scrolling from where it is, unless its words changed: then it starts again from the right.
+// One that has run all its passes is off, so applying settings (more passes, new words) never brings it back.
 function graphicsForm(){
- const air=cleanGraphics(live.graphics),d=graphicsDraft||air;
- return cleanGraphics(Object.fromEntries(graphicsEls.map(el=>[el,{...d[el],visible:air[el].visible,savedId:air[el].savedId}])));
+ const air=cleanGraphics(live.graphics),d=graphicsDraft||air,now=serverNow(),running=tickerShowing(air.ticker,now),restart=running&&d.ticker&&d.ticker.text!==air.ticker.text;
+ const onAir=el=>el==='ticker'?{visible:running,savedId:running?air.ticker.savedId:'',startedAt:restart?now:air.ticker.startedAt}:{visible:air[el].visible,savedId:air[el].savedId};
+ return cleanGraphics(Object.fromEntries(graphicsEls.map(el=>[el,{...d[el],...onAir(el)}])));
 }
 function previewGraphics(){
  const frame=$('#graphicsPreview');if(!frame)return;readGraphicsForm();let g;
  try{g=graphicsForm();$('#graphicsError').textContent='';}catch(err){$('#graphicsError').textContent=err.message;return;}
- const shown=cleanGraphics({...g,logo:{...g.logo,visible:true},timer:{...g.timer,visible:true},card:{...g.card,visible:true},name:{...g.name,visible:true},background:{...g.background,visible:previewBackground}});
- mountStage(frame,graphicsMarkup(shown).replace('<div class="stage-canvas graphics-canvas"','<div class="stage-canvas graphics-canvas" data-graphics-source="form"'));paintTimers(true);
+ // The ticker in the preview keeps going round, from when the window was opened, so its look can be judged.
+ const shown=cleanGraphics({...g,logo:{...g.logo,visible:true},timer:{...g.timer,visible:true},card:{...g.card,visible:true},name:{...g.name,visible:true},ticker:{...g.ticker,visible:true,passes:0,startedAt:tickerPreviewStart},background:{...g.background,visible:previewBackground}});
+ mountStage(frame,graphicsMarkup(shown).replace('<div class="stage-canvas graphics-canvas"','<div class="stage-canvas graphics-canvas" data-graphics-source="form"'));paintTimers(true);startTickers(frame);
 }
-let graphicsAssetError='';
+let graphicsAssetError='',tickerPreviewStart=Date.now();
 async function loadGraphicsAssets(){
  try{const r=await localFetch('/api/assets',{cache:'no-store'}),data=await r.json();if(!r.ok)throw new Error(data.error);graphicsAssets=data.assets||[];graphicsAssetError='';}
  catch(err){graphicsAssetError=err.message||'The image list could not be loaded.';}
@@ -3684,35 +3699,41 @@ async function openGraphics(){
  if(!isLocal){$('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div><p class="hint">Graphics use images stored by the local companion. Open the local studio to set them up.</p>';$('#graphicsDialog').showModal();return;}
  graphicsDraft=cleanGraphics(live.graphics);previewBackground=false;savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=null;
  await loadGraphicsAssets();renderGraphicsPanel();if(!$('#graphicsDialog').open)$('#graphicsDialog').showModal();
+ // The preview's ticker can only be measured once it can be seen.
+ startTickers($('#graphicsDialog'));
 }
 function renderGraphicsPanel(){
  const air=cleanGraphics(live.graphics),g=graphicsDraft||air,opts=(list,value,names)=>list.map(x=>'<option value="'+x+'" '+(x===value?'selected':'')+'>'+(names?.[x]||(x.charAt(0).toUpperCase()+x.slice(1)).replace('-',' '))+'</option>').join('');
  const assetOpts=value=>'<option value="">None</option>'+(value&&!graphicsAssets.some(a=>a.id===value)?'<option value="'+value+'" selected>Current image</option>':'')+graphicsAssets.map(a=>'<option value="'+a.id+'" '+(a.id===value?'selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
  const num=(id,label,value,[min,max])=>'<label class="graphics-num">'+label+' <input class="input" id="'+id+'" type="number" min="'+min+'" max="'+max+'" value="'+e(value)+'"></label>';
- const toggle=(el,name)=>{const shown=air[el].visible;return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
+ // A ticker that has run all its passes is still switched on, but nothing shows, so it offers Show again.
+ const shownNow=el=>el==='ticker'?tickerShowing(air.ticker,serverNow()):air[el].visible;
+ const toggle=(el,name)=>{const shown=shownNow(el);return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
  const offObs=el=>el==='timer'&&air.timer.onObs&&!air.timer.savedId&&!cleanTimer(live.timer).onObs;
  const places=el=>[air[el].onScreen&&'projector',air[el].onObs&&!offObs(el)&&'OBS'].filter(Boolean).join(' and ');
- const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(air[el].visible&&places(el)?' <span class="graphics-on">on: '+places(el)+'</span>':'')+(air[el].visible&&offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':'')+'</legend>'+body+'<div class="field-row graphics-places"><span>Show on</span><label><input id="'+graphicsIds[el]+'OnScreen" type="checkbox" '+(g[el].onScreen?'checked':'')+'> Projector</label><label><input id="'+graphicsIds[el]+'OnObs" type="checkbox" '+(g[el].onObs?'checked':'')+'> OBS</label></div></fieldset>';
+ const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(shownNow(el)&&places(el)?' <span class="graphics-on">on: '+places(el)+'</span>':'')+(air[el].visible&&offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':'')+'</legend>'+body+'<div class="field-row graphics-places"><span>Show on</span><label><input id="'+graphicsIds[el]+'OnScreen" type="checkbox" '+(g[el].onScreen?'checked':'')+'> Projector</label><label><input id="'+graphicsIds[el]+'OnObs" type="checkbox" '+(g[el].onObs?'checked':'')+'> OBS</label></div></fieldset>';
  const margins=(id,item)=>num(id+'Margin','From the side',item.margin,GRAPHICS_LIMITS.margin)+num(id+'MarginY','From the top or bottom',item.marginY,GRAPHICS_LIMITS.marginY);
  const saved=settings().savedGraphics||[],editing=saved.find(s=>s.id===savedEditing);
  const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,label,max)=>'<label class="graphics-text">'+label+' <input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'"></label>';
   return row(title,kind,'<div class="field-row">'+text('Title',first,GRAPHICS_LIMITS.titleLength)+text('Subtitle',second,GRAPHICS_LIMITS.subtitleLength)+'</div><div class="field-row"><select id="'+id+'Position" aria-label="'+title+' position">'+opts(GRAPHICS_POSITIONS,w.position)+'</select>'+margins(id,w)+num(id+'Size','Size %',w.size,GRAPHICS_LIMITS.cardSize)+'<label><input id="'+id+'Box" type="checkbox" '+(w.box?'checked':'')+'> Box</label><input id="'+id+'Color" type="color" value="'+w.color+'" aria-label="'+title+' box colour"></div>');};
  $('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div>'+
-  '<h2 id="graphicsTitle">Graphics</h2><p class="small-note">A logo, the timer, a title, a name and a full-screen picture. Tick where each one shows: on the projector, in OBS, or both.</p>'+
+  '<h2 id="graphicsTitle">Graphics</h2><p class="small-note">A logo, the timer, a title, a name, a full-screen picture and a ticker. Tick where each one shows: on the projector, in OBS, or both.</p>'+
   (saved.length?'<div data-saved-graphics="edit"></div>':'')+'<details id="graphicsSetup" '+(graphicsSetupOpen??!saved.length?'open':'')+'><summary>'+(saved.length?'Set up or add a graphic':'Set up a graphic, then save it to switch it on and off with one press')+'</summary><div id="graphicsPreview" class="stage-frame lower-preview graphics-preview" aria-label="Preview of these settings; the checkerboard is transparent"></div><p class="small-note">Drag anything in the picture to place it. It snaps to the middle.</p><p id="graphicsError" class="small-note status-error" aria-live="polite"></p>'+(graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
   row('Logo','logo','<div class="field-row"><select id="gLogoAsset" aria-label="Logo image">'+assetOpts(g.logo.assetId)+'</select>'+button('Upload','graphics-upload-logo','upload')+'</div><div class="field-row"><select id="gLogoPosition" aria-label="Logo position">'+opts(GRAPHICS_POSITIONS,g.logo.position)+'</select>'+num('gLogoSize','Size',g.logo.size,GRAPHICS_LIMITS.logoSize)+margins('gLogo',g.logo)+num('gLogoOpacity','Opacity %',g.logo.opacity,GRAPHICS_LIMITS.opacity)+'</div>')+
   row('Timer','timer','<div class="field-row"><select id="gTimerPosition" aria-label="Timer position">'+opts(GRAPHICS_POSITIONS,g.timer.position)+'</select>'+num('gTimerSize','Size',g.timer.size,GRAPHICS_LIMITS.timerSize)+margins('gTimer',g.timer)+'<label><input id="gTimerHide" type="checkbox" '+(g.timer.hideAtZero?'checked':'')+'> Hide at 0:00</label>'+num('gTimerMinutes','Minutes when saved',g.timer.minutes,GRAPHICS_LIMITS.minutes)+'</div><div class="field-row">'+button('Start','graphics-timer-start')+button('Pause','graphics-timer-pause')+button('Reset','graphics-timer-reset')+'<span class="small-note" id="gTimerState"></span></div>'+tip('The same clock as the slide timer; set its duration and look in Timer. Turn off the slide timer overlay so OBS does not show it twice.'))+
   row('Background','background','<div class="field-row"><select id="gBgKind" aria-label="Background type">'+opts(['color','image'],g.background.kind,{color:'Color',image:'Image'})+'</select><input id="gBgColor" type="color" value="'+g.background.color+'" aria-label="Background color"><select id="gBgAsset" aria-label="Background image">'+assetOpts(g.background.assetId)+'</select>'+button('Upload','graphics-upload-background','upload')+'<label><input id="gBgPreview" type="checkbox" '+(previewBackground?'checked':'')+'> Preview background</label></div>'+tip('A holding screen that covers everything under it. It stays off until you press Show.'))+
   words('Title card','card','Title','Subtitle')+words('Name','name','Name','Role or second line')+
+  row('Ticker','ticker','<div class="field-row"><label class="graphics-text">Words <input class="input" id="gTickerText" maxlength="'+GRAPHICS_LIMITS.tickerLength+'" placeholder="Such as: You are welcome to our service" value="'+e(g.ticker.text)+'"></label></div><div class="field-row"><select id="gTickerPosition" aria-label="Ticker position">'+opts(['bottom','top'],g.ticker.position)+'</select><select id="gTickerPasses" aria-label="How many times it runs">'+[1,2,3,5,10,0].map(n=>'<option value="'+n+'" '+(String(n)===String(g.ticker.passes)?'selected':'')+'>Runs '+tickerRuns(n)+'</option>').join('')+'</select>'+num('gTickerSpeed','Speed',g.ticker.speed,GRAPHICS_LIMITS.tickerSpeed)+num('gTickerSize','Size %',g.ticker.size,GRAPHICS_LIMITS.tickerSize)+'<input id="gTickerColor" type="color" value="'+g.ticker.color+'" aria-label="Ticker band colour"></div>'+tip('Words that scroll from right to left in a band, like the news. It runs the times chosen and then goes away by itself. Titles, names and the lower third move up out of its way while it runs. Speed is pixels a second: 120 is easy to read. The phone can send a quick one too.'))+
   '<div class="saved-form"><strong>'+(editing?'Change “'+e(editing.name)+'”':'Save to the list')+'</strong><select id="gSavedKind" aria-label="Which graphic to save" '+(editing?'disabled':'')+'>'+graphicsEls.map(kind=>'<option value="'+kind+'" '+(kind===savedForm.kind?'selected':'')+'>'+KIND_NAMES[kind]+'</option>').join('')+'</select><input class="input" id="gSavedName" maxlength="60" placeholder="Name, such as Church logo" aria-label="Name in the list" value="'+e(savedForm.name)+'">'+button(editing?'Save changes':'Save to list','graphics-saved-save','','primary')+(editing?button('Cancel','graphics-saved-cancel'):'')+'</div>'+
   '<div class="timer-actions"><button class="button primary" data-action="graphics-apply" title="Send these settings; elements that are on air update, nothing is shown or hidden">Apply settings</button>'+button('Open graphics window','graphics-window')+'<button class="button" data-action="graphics-clean" title="Take images that the graphics and the shows in this studio do not use out of the image library. Their files are kept, so shows saved elsewhere still show them.">Remove unused from image library</button></div></details>';
  for(const el of $('#graphicsSetup').querySelectorAll('input,select'))el.addEventListener('input',previewGraphics);
  $('#graphicsPreview').addEventListener('pointerdown',dragGraphic);
+ $('#graphicsSetup').addEventListener('toggle',()=>startTickers($('#graphicsPreview')));
  paintSavedGraphics();previewGraphics();
 }
 // Dragging in the preview fills in the position and the two distances, so the boxes always say where it is.
 function dragGraphic(ev){
- const el=ev.target.closest('[data-graphics-kind]'),id=el&&graphicsIds[el.dataset.graphicsKind];if(!id||id==='gBg'||ev.button)return;
+ const el=ev.target.closest('[data-graphics-kind]'),id=el&&graphicsIds[el.dataset.graphicsKind];if(!id||id==='gBg'||id==='gTicker'||ev.button)return;
  ev.preventDefault();
  const frame=$('#graphicsPreview'),canvas=frame.firstElementChild.getBoundingClientRect(),box=el.getBoundingClientRect(),scale=canvas.width/1920;
  const width=box.width/scale,height=box.height/scale,held={x:ev.clientX-box.x,y:ev.clientY-box.y};
@@ -3849,8 +3870,9 @@ async function handleGraphicsAction(action,t){
    const air=cleanGraphics(live.graphics);
    // Hide changes only visibility, so unsent or invalid edits elsewhere never block it.
    if(action==='graphics-hide'){if(await publishChange({...live,graphics:{...air,[el]:{...air[el],visible:false,savedId:''}}}))renderGraphicsPanel();return;}
-   const one=cleanGraphics({...air,[el]:{...(graphicsDraft?.[el]||air[el]),visible:true,savedId:''}});
-   if(!one[el].visible)throw new Error(el==='logo'?'Choose a logo image first.':wordsFields[el]?'Type the words first.':el==='background'&&one.background.kind==='image'?'Choose a background image first.':'This cannot be shown yet.');
+   // A ticker shown starts from the right edge now.
+   const one=cleanGraphics({...air,[el]:{...(graphicsDraft?.[el]||air[el]),visible:true,savedId:'',...(el==='ticker'?{startedAt:serverNow()}:{})}});
+   if(!one[el].visible)throw new Error(el==='logo'?'Choose a logo image first.':wordsFields[el]||el==='ticker'?'Type the words first.':el==='background'&&one.background.kind==='image'?'Choose a background image first.':'This cannot be shown yet.');
    if(await publishChange({...live,graphics:one}))renderGraphicsPanel();
   }
  }catch(err){toast(err.message);}

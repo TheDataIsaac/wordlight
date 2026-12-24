@@ -138,6 +138,16 @@
    <label for="cardSubtitle" class="sr-only">Title card subtitle</label><input id="cardSubtitle" type="text" maxlength="160" placeholder="Subtitle" autocomplete="off">
    <button class="wide" type="button" data-graphics="card">Show title card</button>
   </section>
+  <section class="card" aria-labelledby="tickerTitle">
+   <h2 id="tickerTitle">Ticker</h2>
+   <p class="muted small">Words that scroll along the bottom of the stream, such as a quick announcement. Speed, colour and how many times it runs are set in Graphics on the laptop.</p>
+   <form id="tickerForm">
+    <label for="tickerText" class="sr-only">Ticker words</label><textarea id="tickerText" rows="2" maxlength="300" placeholder="Such as: The owner of the blue car at the gate, please see the ushers" autocomplete="off"></textarea>
+    <button class="wide primary" type="submit" id="tickerSend">Send ticker</button>
+   </form>
+   <p id="tickerStatus" class="muted small" aria-live="polite"></p>
+   <button class="wide" type="button" id="tickerStop" hidden>Stop ticker</button>
+  </section>
  </div>
 </div>
 <p id="message" class="message" role="status" aria-live="polite"></p>

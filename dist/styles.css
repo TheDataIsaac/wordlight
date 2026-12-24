@@ -766,7 +766,7 @@ html[data-ui-theme="light"] .quick-text-words .standby-edit-tag{background:rgba(
 .saved-place select{width:auto;padding:3px 6px;font-size:12px}
 .saved-place label,.graphics-places label{display:inline-flex;align-items:center;gap:5px;margin:0}
 .graphics-places{align-items:center;gap:14px;font-size:12.5px}
-.graphics-preview [data-graphics-kind]:not(.graphics-background){cursor:grab;touch-action:none}
+.graphics-preview [data-graphics-kind]:not(.graphics-background,.graphics-ticker){cursor:grab;touch-action:none}
 .saved-tools{display:flex;gap:12px;padding:0 11px 8px;font-size:12px}
 .saved-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:9px 10px;border:1px solid var(--preview);border-radius:8px;background:var(--preview-soft);font-size:12.5px}
 .saved-form .input{flex:1;min-width:170px}
@@ -933,6 +933,12 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
 @keyframes graphics-in{from{opacity:0;translate:0 var(--graphics-from,0)}}
 @keyframes graphics-out{to{opacity:0;translate:0 var(--graphics-from,0)}}
 .graphics-timer{position:absolute}
+/* The ticker: a band the width of the screen, with one line of words scrolling through it (see startTickers). */
+.graphics-ticker{position:absolute;left:0;right:0;overflow:hidden;color:#fff;font-family:'Segoe UI',sans-serif;font-weight:600;white-space:nowrap}
+.graphics-ticker[hidden]{display:none}
+.graphics-ticker-text{position:absolute;left:0;top:50%;margin-top:-.66em;line-height:1.32;display:inline-block;transform:translateX(1920px);will-change:transform}
+/* Graphics at the ticker's edge move up out of its way, and back down when it has gone. */
+.graphics-card,.graphics-logo,.graphics-timer{transition:top .4s ease,bottom .4s ease}
 /* Over the slide on the projector: above its words and below its own timer. */
 .screen-graphics{position:absolute;inset:0;z-index:4;overflow:hidden;color:#fff;font:400 16px/normal 'DM Sans','Segoe UI',sans-serif;text-align:left;letter-spacing:normal;pointer-events:none}
 .graphics-timer[hidden]{display:none}

@@ -26,7 +26,7 @@ import {snapshot,deckFor,validLive,THEMES,cleanStandby,freshSince} from './dist/
 import {sceneDraft,MAIN_SCENE} from './dist/library.mjs';
 import {cleanTimer,changeTimer,timerSummary,nextOccurrence} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
-import {cleanGraphics,GRAPHICS_KINDS} from './dist/graphics.mjs';
+import {cleanGraphics,tickerShowing,tickerEndsAt,GRAPHICS_KINDS} from './dist/graphics.mjs';
 import {savedIsOn,switchSaved} from './dist/saved-graphics.mjs';
 import {songSlides} from './dist/songs.mjs';
 import {versesReference} from './dist/scripture.mjs';
@@ -161,6 +161,8 @@ function liveBlocks(slide){
 function graphicsSummary(raw,timer){
  let g;try{g=cleanGraphics(raw);}catch{g=cleanGraphics();}
  return {logo:{visible:g.logo.visible,ready:!!g.logo.assetId},timer:{visible:g.timer.visible,ready:true,offObs:g.timer.visible&&timer.onObs===false&&!g.timer.savedId&&!g.timer.onScreen},background:{visible:g.background.visible,ready:g.background.kind==='color'||!!g.background.assetId},card:{visible:g.card.visible,ready:true,title:g.card.title,subtitle:g.card.subtitle},
+  // A ticker that has run all its passes counts as off.
+  ticker:{visible:tickerShowing(g.ticker),ready:true,text:g.ticker.text,passes:g.ticker.passes,savedId:tickerShowing(g.ticker)?g.ticker.savedId:'',leftMs:tickerShowing(g.ticker)&&g.ticker.passes?Math.max(0,tickerEndsAt(g.ticker)-Date.now()):null},
   // The saved graphics that are on, by id.
   on:GRAPHICS_KINDS.filter(kind=>g[kind].visible&&g[kind].savedId&&savedIsOn({id:g[kind].savedId,kind},{graphics:g,timer})).map(kind=>g[kind].savedId)};
 }
@@ -501,10 +503,11 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    next={...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible})};
   }else if(body.action==='graphics'){
    const element=body.element;
-   if(!['logo','timer','background','card'].includes(element)||typeof body.visible!=='boolean')return {status:400,body:{error:'Unknown graphics action.'}};
-   const air=cleanGraphics(live.graphics),words=element==='card'&&body.visible?{title:String(body.title??''),subtitle:String(body.subtitle??'')}:{};
+   if(!['logo','timer','background','card','ticker'].includes(element)||typeof body.visible!=='boolean')return {status:400,body:{error:'Unknown graphics action.'}};
+   // A ticker from the phone keeps the look set on the laptop (speed, times, colour, where it shows) and starts now.
+   const air=cleanGraphics(live.graphics),words=element==='card'&&body.visible?{title:String(body.title??''),subtitle:String(body.subtitle??'')}:element==='ticker'&&body.visible?{text:String(body.text??''),startedAt:now}:{};
    let graphics;try{graphics=cleanGraphics({...air,[element]:{...air[element],...words,visible:body.visible,savedId:''}});}catch(err){return {status:400,body:{error:err.message}};}
-   if(body.visible&&!graphics[element].visible)return {status:400,body:{error:element==='card'?'Type a title or subtitle first.':'Choose the image in the local studio first.'}};
+   if(body.visible&&!graphics[element].visible)return {status:400,body:{error:element==='card'?'Type a title or subtitle first.':element==='ticker'?'Type the words for the ticker first.':'Choose the image in the local studio first.'}};
    next={...live,graphics};
   }else if(body.action==='graphics-saved'){
    const item=(settings.get()?.savedGraphics||[]).find(g=>g.id===body.graphic);

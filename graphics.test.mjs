@@ -27,7 +27,9 @@ test('Graphics markup: logo, centered timer placeholder, background and card onl
  assert.match(graphicsMarkup({card:{visible:true,title:'<b>Sunday</b>',subtitle:'Pastor A'}}),/&lt;b&gt;Sunday&lt;\/b&gt;.*Pastor A/,'card text is escaped');
  assert.match(graphicsMarkup({background:{visible:true,kind:'image',assetId:ID}}),/<img class="graphics-background"/);
  assert.throws(()=>cleanGraphics({card:{title:'x'.repeat(GRAPHICS_LIMITS.titleLength+1)}}),/allows 120 characters/,'an over-long title is refused, not cut');
- assert.equal(placement('bottom-center',80),'bottom:80px;left:50%;transform:translateX(-50%)');
+ // The distance from the top or bottom gives way to a running ticker's band at that edge.
+ assert.equal(placement('bottom-center',80),'bottom:max(80px,var(--ticker-bottom,0px));left:50%;transform:translateX(-50%)');
+ assert.equal(placement('center',80),'top:50%;left:50%;transform:translate(-50%,-50%)');
 });
 test('The lower-third switch changes only the lower third, and refuses other sites and bad requests',async()=>{
  const live=async()=>(await request('GET','/api/state')).body.live,flip=(body,headers={})=>request('POST','/api/lower-third',{headers,body});

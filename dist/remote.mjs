@@ -151,7 +151,7 @@ function updateButtons(){
  $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
  $('blank').disabled=none;
  $('lowerThird').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
- for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageToggle,#stageClear'))b.disabled=busy||!live;
+ for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageToggle,#stageClear,#tickerSend,#tickerStop'))b.disabled=busy||!live;
 }
 let standbySig='';
 function paintStandby(){
@@ -676,19 +676,47 @@ for(const b of document.querySelectorAll('[data-graphics]'))b.addEventListener('
  const element=b.dataset.graphics,shown=!!live?.graphics[element].visible;
  command({action:'graphics',element,visible:!shown,title:$('cardTitle').value,subtitle:$('cardSubtitle').value});
 });
+// The ticker: typed here and sent straight away. Sending again starts the new words from the right edge.
+$('tickerForm').addEventListener('submit',async ev=>{
+ ev.preventDefault();
+ const text=$('tickerText').value.trim();
+ if(!text){say('Type the words for the ticker first.');return;}
+ $('tickerText').blur();
+ if(await command({action:'graphics',element:'ticker',visible:true,text}))say('The ticker is running.');
+});
+$('tickerStop').addEventListener('click',async()=>{if(await command({action:'graphics',element:'ticker',visible:false}))say('Ticker stopped.');});
+const runs=passes=>!passes?'until you stop it':passes===1?'once':passes===2?'twice':passes+' times';
+// The phone's own clock may differ from the laptop's, so the end is counted from when the news arrived.
+let tickerSeen=null,tickerEnds=0,tickerTimer=0;
+function paintTicker(){
+ let t=live.graphics.ticker;if(!t)return;
+ if(t!==tickerSeen){tickerSeen=t;tickerEnds=t.leftMs==null?0:Date.now()+t.leftMs;clearTimeout(tickerTimer);if(tickerEnds)tickerTimer=setTimeout(()=>{paintTicker();paintSavedGraphics();},t.leftMs+300);}
+ if(tickerEnds&&Date.now()>=tickerEnds)t={...t,visible:false};
+ if(!$('tickerText').value&&document.activeElement!==$('tickerText'))$('tickerText').value=t.text||'';
+ $('tickerStatus').textContent=t.visible?'Running now, '+runs(t.passes)+'.':'Not running. It runs '+runs(t.passes)+' when sent.';
+ $('tickerStop').hidden=!t.visible;
+ $('tickerSend').textContent=t.visible?'Send new words':'Send ticker';
+}
 // The studio's saved graphics: one tap on, one tap off. The words of a title are typed on the laptop.
+// The saved graphics that are on. A saved ticker that has run out is off, though the laptop has not said so again since.
+function savedOn(){
+ const ended=live?.graphics.ticker?.savedId&&tickerEnds&&Date.now()>=tickerEnds?live.graphics.ticker.savedId:'';
+ return (live?.graphics.on||[]).filter(id=>id!==ended);
+}
 function paintSavedGraphics(){
- const items=Array.isArray(songSettings?.savedGraphics)?songSettings.savedGraphics:[],on=live?.graphics.on||[];
+ const items=Array.isArray(songSettings?.savedGraphics)?songSettings.savedGraphics:[],on=savedOn();
  const box=$('savedGraphics'),names=JSON.stringify(items);box.hidden=!items.length;
  // New buttons only when the list changed, so a change on the screen mid-tap does not lose the tap.
  if(box.dataset.names!==names){
   box.dataset.names=names;
-  box.replaceChildren(...items.map(item=>gridButton(item.name,()=>command({action:'graphics-saved',graphic:item.id,visible:!live?.graphics.on.includes(item.id)}))));
+  box.replaceChildren(...items.map(item=>gridButton(item.name,()=>command({action:'graphics-saved',graphic:item.id,visible:!savedOn().includes(item.id)}))));
  }
  items.forEach((item,i)=>{const b=box.children[i],shown=on.includes(item.id);b.classList.toggle('on',shown);b.setAttribute('aria-pressed',String(shown));b.disabled=busy||!live;});
 }
 function paintGraphics(){
  if(!live)return;
+ // The ticker first: whether a saved ticker is on depends on when the ticker now on air ends.
+ paintTicker();
  paintSavedGraphics();
  for(const b of document.querySelectorAll('[data-graphics]')){
   // A graphics timer switched on while the laptop's Timer keeps the timer out of OBS is not on air: say why instead.

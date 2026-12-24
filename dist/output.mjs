@@ -4,7 +4,7 @@ import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle,clockDifference} from './timer.mjs';
-import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,GRAPHICS_KINDS} from './graphics.mjs';
+import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,startTickers,liftedLowerThird,tickerEndsAt,GRAPHICS_KINDS} from './graphics.mjs';
 import {freshPresentationFiles} from './refresh.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 
@@ -134,6 +134,7 @@ function drawScreenGraphics(frame){
  if(!html){layer?.remove();return;}
  if(!layer){layer=document.createElement('div');layer.className='screen-graphics';canvas.append(layer);}
  if(layer.dataset.html!==html){layer.dataset.html=html;layer.innerHTML=html;}
+ startTickers(layer,serverNow());
 }
 
 function applyTimerAppearance(element,timer,scale=1){
@@ -205,11 +206,20 @@ function paintTimers(){
 function renderOutput(){
  const frame=$('#outputStage');if(!frame)return;
  const words=live.style?.highlights||live.style?.highlightWords||[];
- if(isGraphics)drawGraphics(frame);
- else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,live.lowerThird);
+ if(isGraphics){drawGraphics(frame);startTickers(frame,serverNow());}
+ // The lower third moves up while a ticker runs along the bottom of the stream.
+ else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()));
  else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
  if(!isObsOutput)drawScreenGraphics(frame);
  paintTimers();
+ whenTickerEnds();
+}
+// A ticker that runs out by itself lets the lower third come back down, so the page is drawn again just after it ends.
+let tickerEndTimer=0;
+function whenTickerEnds(){
+ clearTimeout(tickerEndTimer);
+ const left=tickerEndsAt(cleanGraphics(live.graphics).ticker)-serverNow();
+ if(isLower&&cleanGraphics(live.graphics).ticker.visible&&left>0&&left<864e5)tickerEndTimer=setTimeout(renderOutput,left+250);
 }
 
 async function fetchLiveNow(){

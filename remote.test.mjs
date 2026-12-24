@@ -469,6 +469,16 @@ test('Songs, text, the timer and graphics all work from the phone',async()=>{
  assert.equal((await command(cookie,{action:'graphics',element:'card',visible:false})).body.live.graphics.card.visible,false);
  assert.equal((await command(cookie,{action:'graphics',element:'background',visible:true})).body.live.graphics.background.visible,true);
  assert.equal((await command(cookie,{action:'graphics',element:'background',visible:false})).status,200);
+ // A quick ticker from the phone: it starts scrolling now and keeps the look set on the laptop.
+ assert.equal((await command(cookie,{action:'graphics',element:'ticker',visible:true,text:'  '})).status,400,'a ticker needs words');
+ const sentAt=Date.now(),ticker=await command(cookie,{action:'graphics',element:'ticker',visible:true,text:'Please see the ushers at the gate'});
+ assert.equal(ticker.status,200);
+ assert.deepEqual({visible:ticker.body.live.graphics.ticker.visible,text:ticker.body.live.graphics.ticker.text,passes:ticker.body.live.graphics.ticker.passes},{visible:true,text:'Please see the ushers at the gate',passes:3});
+ assert.ok(ticker.body.live.graphics.ticker.leftMs>0,'the phone is told how long it has left');
+ const tickerOnAir=(await state()).live.graphics.ticker;
+ assert.ok(tickerOnAir.startedAt>=sentAt-5&&tickerOnAir.startedAt<=Date.now(),'it starts from the right edge now');
+ assert.equal(tickerOnAir.onObs,true);assert.equal(tickerOnAir.onScreen,false,'in OBS, not on the projector');
+ assert.equal((await command(cookie,{action:'graphics',element:'ticker',visible:false})).body.live.graphics.ticker.visible,false);
  // Saved graphics: the phone gets their names only, and one tap switches each on or off.
  assert.equal((await request(port,'POST','/api/settings',{headers:{Origin:'http://127.0.0.1:'+port},body:{savedGraphics:[{id:'white',name:'White screen',kind:'background',look:{color:'#ffffff'}},{id:'title',name:'Sermon title',kind:'card',look:{}},{id:'count',name:'Countdown',kind:'timer',look:{minutes:20}}]}})).status,200);
  assert.deepEqual((await remote('GET','/remote/api/settings',{cookie})).body.savedGraphics,[{id:'white',name:'White screen'},{id:'title',name:'Sermon title'},{id:'count',name:'Countdown'}]);

@@ -20,7 +20,7 @@ const saved=id=>list.find(g=>g.id===id),press=(live,id,on=true,at=now)=>({...liv
 
 test('the saved list keeps what can be shown, empty titles included, and drops the rest',()=>{
  assert.equal(list.length,7);
- assert.deepEqual(cleanSavedGraphics([{name:'No picture',kind:'logo',look:{}},{name:'',kind:'card'},{name:'X',kind:'ticker'},null,{name:'Long',kind:'card',look:{title:'a'.repeat(121)}}]),[]);
+ assert.deepEqual(cleanSavedGraphics([{name:'No picture',kind:'logo',look:{}},{name:'',kind:'card'},{name:'X',kind:'banner'},null,{name:'Long',kind:'card',look:{title:'a'.repeat(121)}}]),[]);
  const same=cleanSavedGraphics([{id:'a',name:'One',kind:'card'},{id:'a',name:'Two',kind:'card'}]);
  assert.notEqual(same[0].id,same[1].id);
  assert.equal(cleanSavedGraphics(Array.from({length:40},(_,i)=>({id:'n'+i,name:'N',kind:'card'}))).length,MAX_SAVED_GRAPHICS);
@@ -63,7 +63,7 @@ test('a saved countdown starts from its own minutes, moves without restarting, a
 
 test('words can be plain or boxed, readable on a light box, at their own distance from the edge',()=>{
  const html=graphicsMarkup({card:{visible:true,title:'<i>Faith',box:false,position:'top-right',margin:205,marginY:44},name:{visible:true,title:'Pastor',color:'#ffffff',size:50},logo:{visible:true,assetId:image}});
- assert.match(html,/graphics-card-plain" data-graphics-kind="card" data-from="top" style="top:44px;right:205px;text-align:right;font-size:56px">/);
+ assert.match(html,/graphics-card-plain" data-graphics-kind="card" data-from="top" style="top:max\(44px,var\(--ticker-top,0px\)\);right:205px;text-align:right;font-size:56px">/);
  assert.match(html,/data-graphics-kind="name"[^>]+font-size:28px;background:#ffffffe0;color:#111827/);
  assert.ok(html.includes('&lt;i&gt;Faith'));
  assert.ok(html.indexOf('"name"')<html.indexOf('"logo"'),'the logo stays in front');
