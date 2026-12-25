@@ -244,6 +244,29 @@ async function command(body){
 }
 $('previous').addEventListener('click',()=>live&&command({action:'previous',base:live.updated}));
 $('next').addEventListener('click',()=>live&&command({action:'next',base:live.updated}));
+function canRemoteArrowStep(ev){
+ if(ev.isComposing||ev.keyCode===229)return false;
+ if(ev.ctrlKey||ev.metaKey||ev.altKey||ev.shiftKey)return false;
+ if($('remote').hidden||!$('login').hidden)return false;
+ const target=ev.target;
+ if(!target?.closest)return true;
+ const editable=target.closest('input,textarea,select,[contenteditable=true]');
+ if(!editable)return true;
+ if(editable.matches('[contenteditable=true]')||editable.tagName==='TEXTAREA')return false;
+ if(editable.tagName==='SELECT')return true;
+ const type=(editable.type||'text').toLowerCase();
+ if(['checkbox','button','submit','reset','color','file'].includes(type))return true;
+ if(['range','number','date','time','datetime-local','month','week','radio'].includes(type))return false;
+ return editable.value==='';
+}
+document.addEventListener('keydown',ev=>{
+ if(!['ArrowRight','ArrowLeft','PageDown','PageUp'].includes(ev.key))return;
+ if(!canRemoteArrowStep(ev))return;
+ ev.preventDefault();
+ if(ev.repeat||!live)return;
+ const btn=$(ev.key==='ArrowRight'||ev.key==='PageDown'?'next':'previous');
+ if(btn&&!btn.disabled)btn.click();
+});
 $('blank').addEventListener('click',()=>live&&command({action:'blank',blank:!live.blank}));
 $('blackout').addEventListener('click',()=>live&&command({action:'blackout',black:!(live.blank&&live.blankBlack)}));
 $('standbyPick').addEventListener('change',async ev=>{

@@ -269,10 +269,11 @@ document.addEventListener('click',async ev=>{
 });
 document.addEventListener('keydown',ev=>{
  if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
- if(ev.key===' '||ev.key==='ArrowRight'||ev.key==='PageDown'){
+ if(ev.repeat&&/^(arrowright|arrowleft|pagedown|pageup| |b)$/i.test(ev.key)){ev.preventDefault();return;}
+ if(!ev.shiftKey&&(ev.key===' '||ev.key==='ArrowRight'||ev.key==='PageDown')){
   if(!live.slides.length)return;ev.preventDefault();
   sendOp({index:Math.max(0,Math.min(live.slides.length-1,live.index+1))});
- }else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){
+ }else if(!ev.shiftKey&&(ev.key==='ArrowLeft'||ev.key==='PageUp')){
   if(!live.slides.length)return;ev.preventDefault();
   sendOp({index:Math.max(0,Math.min(live.slides.length-1,live.index-1))});
  }else if(ev.key.toLowerCase()==='b'){

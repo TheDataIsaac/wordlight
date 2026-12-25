@@ -19,7 +19,7 @@ function cdp(method,params={}){const id=++nextId;socket.send(JSON.stringify({id,
 async function run(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
 async function until(expression,what){for(let i=0;i<400;i++){if(await run(expression))return;await wait(50);}assert.fail('Timed out waiting for '+what);}
 async function key(name,{code=name,text,modifiers=0}={}){
- const keyCode={Enter:13,PageDown:34,' ':32,Escape:27,k:75}[name]||0;
+ const keyCode={Enter:13,PageUp:33,PageDown:34,ArrowLeft:37,ArrowRight:39,' ':32,Escape:27,k:75}[name]||0;
  await cdp('Input.dispatchKeyEvent',{type:text?'keyDown':'rawKeyDown',key:name,code,text,modifiers,windowsVirtualKeyCode:keyCode});
  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,modifiers,windowsVirtualKeyCode:keyCode});
 }
@@ -1019,4 +1019,145 @@ test('Trying text slides from a song leaves one blank Presentation, a refused se
  await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.standby.id&&document.querySelector('#standbySelect').value==='offering')",'the saved screen, found by its OBS scene alone');
  assert.ok(!(await run("!!document.querySelector('#standbySelect option[value=__current]')")),'it is not listed twice');
  assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Left and Right arrows step Live from search boxes, dropdowns and across Bible verses, and side arrows step Preview and Live',{skip},async()=>{
+ await open();
+ await run("document.querySelector('[data-action=item-new]').click()");
+ // 1. Bible Shift+Enter keeps cursor in #referenceLookup, yet ←/→ immediately step across single verses without blurring.
+ await run("document.querySelector('[data-tab=passage]').click()");
+ await until("document.querySelector('#referenceLookup')!==null",'the Bible box');
+ await until("[...document.querySelector('#lookupTranslation').options].some(o=>o.value==='kjv')",'KJV option');
+ await run("{const s=document.querySelector('#lookupTranslation');s.value='kjv';s.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await run("{const b=document.querySelector('#referenceLookup');b.focus();b.select();}");
+ await cdp('Input.insertText',{text:'John 3:16'});
+ await key('Enter',{modifiers:SHIFT});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.blank&&s.live.slides[s.live.index]?.text==='Sample verse 16')",'John 3:16 on screen');
+ await until("document.activeElement?.id==='referenceLookup'",'focus kept in Bible box');
+ // Single-slide Preview hides its side arrows, while single-verse Live enables both side arrows for adjacent verses.
+ assert.equal(await run("document.querySelector('#previewPrev').hidden&&document.querySelector('#previewNext').hidden"),true,'single-slide preview hides side arrows');
+ assert.equal(await run("!document.querySelector('#livePrevArrow').hidden&&!document.querySelector('#liveNextArrow').hidden&&!document.querySelector('#liveNextArrow').disabled&&!document.querySelector('#livePrevArrow').disabled"),true,'single-verse live shows both side arrows');
+ // Press → right from #referenceLookup -> moves to John 3:17, then → again -> 3:18, then ← -> 3:17.
+ await key('ArrowRight');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 17')",'ArrowRight from Bible box to 3:17');
+ await key('ArrowRight');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 18')",'second ArrowRight to 3:18');
+ await key('ArrowLeft');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 17')",'ArrowLeft back to 3:17');
+ // Real click on the Live side arrow steps to 3:18.
+ await clickOn('#liveNextArrow');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 18')",'Live side arrow click to 3:18');
+ // Hiding the screen and pressing → steps the verse while keeping the screen hidden.
+ await run("document.querySelector('[data-action=blank]').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===true)",'screen hidden');
+ await clickOn('#liveNextArrow');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 19'&&s.live.blank===true)",'verse step stays hidden');
+ await run("document.querySelector('[data-action=blank]').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===false)",'screen restored');
+ // Preview-only Enter in #referenceLookup keeps ←/→ for editing the reference without changing Live.
+ await run("{const b=document.querySelector('#referenceLookup');b.focus();b.select();}");
+ await cdp('Input.insertText',{text:'John 3:14'});
+ await key('Enter');
+ await until("document.querySelector('#preview').innerText.includes('Sample verse 14')",'John 3:14 previewed');
+ await key('ArrowRight');await wait(250);
+ assert.equal((await liveState()).text,'Sample verse 19','preview-only Bible Enter leaves ArrowRight for editing, not Live');
+ assert.equal(await run("document.querySelector('#referenceLookup').selectionStart"),9,'ArrowRight moved caret to end of Bible reference');
+ // Actively typing in #referenceLookup restores normal cursor movement with ←/→ instead of stepping Live.
+ await run("{const b=document.querySelector('#referenceLookup');b.focus();b.select();}");
+ await cdp('Input.insertText',{text:'Joh'});
+ await key('ArrowLeft');await wait(250);
+ assert.equal((await liveState()).text,'Sample verse 19','typing in Bible box lets ArrowLeft edit text instead of stepping Live');
+ assert.equal(await run("document.querySelector('#referenceLookup').selectionStart"),2,'ArrowLeft moved the text cursor');
+
+ // A mixed deck (text slide + Bible verse) stops at its last slide instead of replacing the whole deck with a new verse.
+ await run("document.querySelector('[data-tab=slides]').click()");
+ await run("document.querySelector('[data-action=new-text]').click()");
+ await until("document.querySelector('#textHeading')!==null",'text slide editor');
+ await run("{const h=document.querySelector('#textHeading');h.value='Sermon Point';h.dispatchEvent(new Event('input',{bubbles:true}));}");
+ await until("document.querySelectorAll('#deck .slide-card').length===2",'mixed deck with text and verse');
+ await run("document.querySelector('[data-action=slide-earlier]').click()");
+ await until("document.querySelector('#deck .slide-card:nth-child(2)')?.dataset.slide==='passage-JHN-3-14'",'verse at end of mixed deck');
+ await run("document.querySelector('#deck .slide-card:nth-child(2)').click()");
+ await until("document.querySelector('#preview').innerText.includes('Sample verse 14')",'verse selected in mixed deck');
+ await run("document.querySelector('[data-action=send]').click()");
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides.length===2&&s.live.index===1&&s.live.slides[1]?.text==='Sample verse 14')",'mixed deck live on its last slide');
+ assert.equal(await run("document.querySelector('#liveNextArrow').disabled&&document.querySelector('#toolbarNext').disabled"),true,'mixed deck disables Next at its last slide');
+ await key('ArrowRight');await wait(250);
+ assert.deepEqual(await run("fetch('/api/state').then(r=>r.json()).then(s=>({len:s.live.slides.length,index:s.live.index,text:s.live.slides[s.live.index]?.text}))"),{len:2,index:1,text:'Sample verse 14'},'ArrowRight at end of mixed deck keeps the mixed deck intact');
+
+ // 2. Song search preview-only Enter vs Shift+Enter, dropdowns, empty box, Escape, and Preview vs Live side arrows.
+ await searchFor('first unique');
+ await key('Enter');
+ await until("document.querySelector('#preview').innerText.includes('First unique')",'song previewed');
+ await key('ArrowLeft');await wait(250);
+ assert.equal((await liveState()).text,'Sample verse 14','preview-only song Enter keeps ArrowLeft for editing');
+ await searchFor('first unique');
+ await key('Enter',{modifiers:SHIFT});
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('First unique'))",'song sent to live');
+ await until("document.activeElement?.id==='songQuery'",'focus kept in song search box');
+ // Immediately press → from #songQuery -> Live moves to Verse 2.
+ await key('ArrowRight');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Second unique'))",'ArrowRight from song box to Verse 2');
+ // Focus <select> (#songSource) -> → moves Live to Verse 3 without changing the select value.
+ const srcBefore=await run("(()=>{const s=document.querySelector('#songSource');s.focus();return s.value;})()");
+ await key('ArrowRight');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Third unique'))",'ArrowRight from select to Verse 3');
+ assert.equal(await run("document.querySelector('#songSource').value"),srcBefore,'select option did not change');
+ // Typing in #songQuery disarms slide arrows; clearing it lets ← step Live again; Escape on empty blurs it.
+ await run("{const q=document.querySelector('#songQuery');q.focus();}");
+ await cdp('Input.insertText',{text:'xyz'});
+ await key('ArrowLeft');await wait(250);
+ assert.match((await liveState()).text,/Third unique/,'typing in song box keeps ArrowLeft for cursor');
+ await run("{const q=document.querySelector('#songQuery');q.value='';q.dispatchEvent(new Event('input',{bubbles:true}));q.focus();}");
+ await key('ArrowLeft');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Second unique'))",'ArrowLeft from empty song box to Verse 2');
+ await key('Escape');
+ assert.notEqual(await run("document.activeElement?.id"),'songQuery','Escape on empty song box blurs it');
+ // Preview side arrows step Preview without touching Live.
+ const liveBeforePreview=await liveState();
+ assert.equal(await run("!document.querySelector('#previewPrev').hidden&&!document.querySelector('#previewNext').hidden&&document.querySelector('#previewPrev').disabled&&!document.querySelector('#previewNext').disabled"),true,'multi-slide preview shows side arrows with Prev disabled on slide 1');
+ await clickOn('#previewNext');
+ await until("document.querySelector('#preview').innerText.includes('Second unique')",'preview side arrow moves preview to Verse 2');
+ assert.deepEqual(await liveState(),liveBeforePreview,'preview side arrow never changes Live');
+ await clickOn('#previewPrev');
+ await until("document.querySelector('#preview').innerText.includes('First unique')",'preview left arrow moves preview back to Verse 1');
+ // Live side arrows step Live without touching Preview.
+ await clickOn('#liveNextArrow');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Third unique'))",'Live side arrow moves Live to Verse 3');
+ assert.match(await run("document.querySelector('#preview').innerText"),/First unique/,'Live side arrow leaves Preview alone');
+ await clickOn('#livePrevArrow');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Second unique'))",'Live left arrow moves Live back to Verse 2');
+ // Arrows pause while a dialog is open.
+ await run("document.querySelector('[data-action=settings-open]').click()");
+ await until("document.querySelector('#settingsDialog')?.open",'Settings open');
+ await key('ArrowRight');await wait(250);
+ assert.match((await liveState()).text,/Second unique/,'arrows pause while a dialog is open');
+ await run("document.querySelector('#settingsDialog').close()");
+
+ // 3. Phone remote keyboard ←/→ (including from a <select> and an empty box, paused while typing).
+ await run("fetch('/api/remote/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:'arrow test pass'})})");
+ await run("fetch('/api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true})})");
+ await cdp('Page.navigate',{url:'http://127.0.0.1:'+(port+5)+'/remote'});
+ await until("document.querySelector('#password')&&!document.querySelector('#login').hidden",'remote login');
+ await run("document.querySelector('#password').value='arrow test pass';document.querySelector('#login').requestSubmit()");
+ await until("!document.querySelector('#remote').hidden&&document.querySelector('#liveText')?.textContent.includes('Second unique')",'remote connected');
+ await run("document.querySelector('#tab-bible').click()");
+ await until("!document.querySelector('#panel-bible').hidden&&document.querySelector('#version').options.length>0",'remote Bible tab');
+ await key('ArrowRight');
+ await until("document.querySelector('#liveText')?.textContent.includes('Third unique')",'ArrowRight on remote');
+ const verBefore=await run("(()=>{const s=document.querySelector('#version');s.focus();return s.value;})()");
+ assert.equal(await run("document.activeElement?.id"),'version','remote select focused');
+ await key('ArrowLeft');
+ await until("document.querySelector('#liveText')?.textContent.includes('Second unique')",'ArrowLeft from remote select');
+ assert.equal(await run("document.querySelector('#version').value"),verBefore,'remote select unchanged');
+ await run("{const r=document.querySelector('#reference');r.focus();r.value='John';r.dispatchEvent(new Event('input',{bubbles:true}));}");
+ assert.equal(await run("document.activeElement?.id"),'reference','remote reference box focused');
+ await key('ArrowRight');await wait(250);
+ assert.match(await run("document.querySelector('#liveText').textContent"),/Second unique/,'typing on remote keeps ArrowRight for text');
+ await run("{const r=document.querySelector('#reference');r.value='';r.dispatchEvent(new Event('input',{bubbles:true}));r.focus();}");
+ await key('ArrowRight');
+ await until("document.querySelector('#liveText')?.textContent.includes('Third unique')",'ArrowRight from empty remote box');
+ await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json',Origin:site.slice(0,-1)},body:JSON.stringify({enabled:false})});
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+ await open();
 });

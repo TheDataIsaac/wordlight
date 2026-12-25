@@ -16,7 +16,7 @@ import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captur
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
-import {AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
+import {AO_KEY,AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
 import {openPhoneRemote} from './remote-setup.mjs';
 import {songFromImportedFile,decodeSongFile} from './song-import.mjs';
 import {openStageDisplay} from './stage-setup.mjs';
@@ -304,8 +304,8 @@ function ensureStudioShell(){
  '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div>'+
  '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
  '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
- '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Stream lower third: Off</button></div><div class="live-row"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section>'+
+ '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div class="stage-wrap"><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div><button class="stage-arrow stage-arrow-prev" id="previewPrev" type="button" data-action="preview-prev" aria-label="Previous preview slide" title="Previous slide in preview" hidden>'+icon('left')+'</button><button class="stage-arrow stage-arrow-next" id="previewNext" type="button" data-action="preview-next" aria-label="Next preview slide" title="Next slide in preview" hidden>'+icon('chevron')+'</button></div></section>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Stream lower third: Off</button></div><div class="live-row"><div class="stage-wrap"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><button class="stage-arrow stage-arrow-prev" id="livePrevArrow" type="button" data-action="stage-live-prev" aria-label="Previous live slide" title="Puts the slide before this one on screen (←)" hidden>'+icon('left')+'</button><button class="stage-arrow stage-arrow-next" id="liveNextArrow" type="button" data-action="stage-live-next" aria-label="Next live slide" title="Puts the next slide on screen (→ or Space)" hidden>'+icon('chevron')+'</button></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section>'+
  '<section class="stage-column next-column" aria-label="Next slide"><div class="preview-header"><span class="preview-label">NEXT</span><span id="nextCaption" class="aspect-badge"></span></div><div id="nextStage" class="stage-frame"></div></section></div>'+
  '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
@@ -362,7 +362,7 @@ function paintLiveOnly(){
 function paintNextSlide(){
  const frame=$('#nextStage');if(!frame||!liveOnly)return;
  const next=live.slides[live.index+1],caption=$('#nextCaption');
- frame.dataset.empty=next?'':live.slides.length?'This is the last slide':'Nothing on screen yet';
+ frame.dataset.empty=next?'':live.slides.length?(canMoveLive(1)?'Next goes to the next verse':'This is the last slide'):'Nothing on screen yet';
  drawStage(frame,next,live.style,!next,live.style.highlights||live.style.highlightWords||[]);
  if(caption)caption.textContent=next?[next.song?.section,next.song?.title||next.title].filter(Boolean).join(' · '):'';
 }
@@ -626,7 +626,31 @@ function renderPreview(){
  if(songScratch)refreshScratchLook();
  const active=previewDraft(),deck=deckFor(active);
  const slide=deck.find(s=>s.id===active.previewId)||deck[0];if(slide)active.previewId=slide.id;
- drawStage($('#preview'),slide,active,false,songScratch?[]:getHighlights(draft));renderVerseNavigation();paintTimers();updatePreviewCaption();
+ drawStage($('#preview'),slide,active,false,songScratch?[]:getHighlights(draft));paintPreviewArrows(deck,slide);renderVerseNavigation();paintTimers();updatePreviewCaption();
+}
+function paintPreviewArrows(deck,slide){
+ const prev=$('#previewPrev'),next=$('#previewNext');if(!prev||!next)return;
+ const total=deck.length,index=slide?deck.findIndex(s=>s.id===slide.id):-1,multi=total>1;
+ prev.hidden=!multi;next.hidden=!multi;
+ prev.disabled=!multi||index<=0;
+ next.disabled=!multi||index<0||index>=total-1;
+}
+function movePreview(delta){
+ const active=previewDraft(),deck=deckFor(active);
+ if(deck.length<2)return;
+ const i=deck.findIndex(s=>s.id===active.previewId),cur=i<0?0:i,nextIdx=Math.max(0,Math.min(deck.length-1,cur+delta));
+ if(nextIdx===cur)return;
+ const slide=deck[nextIdx];
+ active.previewId=slide.id;
+ if(!songScratch){
+  if(slide.note)draft.selectedNoteId=slide.note.id;
+  remember();
+ }
+ renderPreview();renderDeck();
+ if(!songScratch){
+  if(slide.type==='text'&&!slide.song&&tab==='slides')renderSlides();
+  else if(tab==='words')renderWords();
+ }
 }
 // Where each part of a song starts in the deck: a section, or a block of lyrics that has no section names. A song with
 // one slide for every part needs no marks, because each card is already its own part.
@@ -903,7 +927,24 @@ function renderLive(){
  }
  startTickers(document,serverNow());whenTickerEnds(renderLive);
  updatePreviewCaption();
- {const prev=$('#toolbarPrev'),next=$('#toolbarNext');if(prev)prev.disabled=live.index<=0||!live.slides.length;if(next)next.disabled=live.index>=live.slides.length-1;}
+ {
+  const canPrev=canMoveLive(-1),canNext=canMoveLive(1);
+  const prevVerse=canPrev&&live.index<=0,nextVerse=canNext&&live.index>=live.slides.length-1;
+  const prevTitle=prevVerse?'Puts the previous verse on screen (←)':'Puts the slide before this one on screen (←)';
+  const nextTitle=nextVerse?'Puts the next verse on screen (→ or Space)':'Puts the next slide on screen (→ or Space)';
+  const prev=$('#toolbarPrev'),next=$('#toolbarNext');
+  if(prev){prev.disabled=!canPrev;prev.title=prevTitle;}
+  if(next){next.disabled=!canNext;next.title=nextTitle;}
+  const lPrev=$('#livePrevArrow'),lNext=$('#liveNextArrow');
+  if(lPrev&&lNext){
+   const any=canPrev||canNext;
+   lPrev.hidden=!any;lNext.hidden=!any;
+   lPrev.disabled=!canPrev;lNext.disabled=!canNext;
+   lPrev.title=prevTitle;lNext.title=nextTitle;
+   lPrev.setAttribute('aria-label',prevVerse?'Previous live verse':'Previous live slide');
+   lNext.setAttribute('aria-label',nextVerse?'Next live verse':'Next live slide');
+  }
+ }
  paintStandbyControl();
  if($('#settingsDialog')?.open)syncStandbySection();
  else lastSettingsStandbyKey=currentStandbyStateKey();
@@ -1445,8 +1486,8 @@ function presentationWindow(problem=''){
  if(!w)toast(problem+'Allow pop-ups for this site to open the presentation window.');else toast(problem+'Presentation window opened. Use Send to screen when you’re ready.');
 }
 // The same list in the projection guide and in Settings, so there is one place to look.
-const KEYS=[['One click, or Enter in a search box','Show it in the preview. The screen does not change.'],['Double-click, or Shift+Enter (Alt+Enter also works)','Send it to the screen.'],['Ctrl+Enter in song search, or +','Add the song to this show for later, without sending it.'],['Space, →, Page Down','Next slide on screen.'],['←, Page Up','Previous slide on screen.'],['B','Hide (or show standby graphic) and bring back the screen.'],['Shift+B','Clear the screen to solid black (blackout).'],['Esc','Leave the typing box (for example after a Bible lookup), so B, Space and the arrows work.'],['L','Preview the newest verse heard (Listen).'],['1–9, C, P, G, T, E','Jump to that verse, chorus, pre-chorus, bridge, tag or ending of the song on screen.'],['?','Open Settings.'],['Ctrl+K','Quick jump to a verse, song, standby screen, quick message, OBS scene or action.']];
-function keysTable(){return '<p class="small-note keys-note">The single keys (B, the arrows, song section keys) work when the cursor is not in a typing box: click an empty part of the page first. They pause while a window like this one is open.</p><table class="keys-table">'+KEYS.map(([keys,what])=>'<tr><td>'+e(keys)+'</td><td>'+e(what)+'</td></tr>').join('')+'</table>';}
+const KEYS=[['One click, or Enter in a search box','Show it in the preview. The screen does not change.'],['Double-click, or Shift+Enter (Alt+Enter also works)','Send it to the screen.'],['Ctrl+Enter in song search, or +','Add the song to this show for later, without sending it.'],['Space, →, Page Down','Next slide on screen (or next Bible verse at the end of a passage).'],['←, Page Up','Previous slide on screen (or previous Bible verse at the start of a passage).'],['B','Hide (or show standby graphic) and bring back the screen.'],['Shift+B','Clear the screen to solid black (blackout).'],['Esc','Leave the typing box (for example after a Bible lookup), so B, Space and song section keys work.'],['L','Preview the newest verse heard (Listen).'],['1–9, C, P, G, T, E','Jump to that verse, chorus, pre-chorus, bridge, tag or ending of the song on screen.'],['?','Open Settings.'],['Ctrl+K','Quick jump to a verse, song, standby screen, quick message, OBS scene or action.']];
+function keysTable(){return '<p class="small-note keys-note">← and → move the live slide from anywhere, including right after sending from Bible or song search and from dropdowns, and pause while you edit text or open a window like this one. Other single keys (B, Space, song section keys) work outside typing boxes.</p><table class="keys-table">'+KEYS.map(([keys,what])=>'<tr><td>'+e(keys)+'</td><td>'+e(what)+'</td></tr>').join('')+'</table>';}
 function showHelp(){
  const full=(isLocal?location.origin:COMPANION_URL)+'/?view=output&obs=1',transparent=full+'&transparent=1',lower=(isLocal?location.origin:COMPANION_URL)+'/?view=lower&obs=1';
  const address=(title,note,url)=>'<div class="obs-address"><p><strong>'+title+'</strong> '+note+'</p><div class="copy-row"><code class="code-line">'+e(url)+'</code><button class="button" data-action="copy-url" data-url="'+e(url)+'">Copy</button></div></div>';
@@ -1674,10 +1715,63 @@ document.addEventListener('click',async ev=>{
  else if(a.startsWith('use-entry-'))useEntry(Number(a.slice(10)));
  else if(a==='blank')toggleBlank();
  else if(a==='blackout')toggleBlackout();
- else if(a==='live-prev'||a==='live-next')moveLive(a==='live-prev'?-1:1);
+ else if(a==='preview-prev'||a==='preview-next')movePreview(a==='preview-prev'?-1:1);
+ else if(a==='live-prev'||a==='live-next'||a==='stage-live-prev'||a==='stage-live-next')moveLive(a==='live-prev'||a==='stage-live-prev'?-1:1,true);
  else if(a==='live-only-toggle')setLiveOnly(!liveOnly);
  else if(a==='fullscreen'){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{toast('Use your browser’s full-screen shortcut instead.');}}
 });
+// The lookup version for a live Bible slide, so ←/→ and Next/Previous can continue into adjacent verses.
+function liveVerseVersion(state,slide){
+ const explicit=String(state?.bibleVersion||'');
+ if(AO_KEY.test(explicit))return explicit;
+ if(TRANSLATIONS.includes(explicit.toLowerCase()))return explicit.toLowerCase();
+ const label=String(slide?.translation||'').trim(),lower=label.toLowerCase();
+ if(TRANSLATIONS.includes(lower))return lower;
+ if(AO_KEY.test(label))return label;
+ if(liveInCurrentScene()&&AO_KEY.test(draft.verseRange?.translation||'')&&versionInfo(draft.verseRange.translation).label===label)return draft.verseRange.translation;
+ const pin=readPinned(localStorage).find(p=>AO_KEY.test(p.key)&&p.label===label);
+ return pin?pin.key:'';
+}
+const liveVerseDeck=state=>state.slides.length>0&&state.slides.every(s=>!!s?.versePoint);
+function canMoveLive(delta){
+ if(!live.slides.length)return false;
+ if(delta<0?live.index>0:live.index<live.slides.length-1)return true;
+ const slide=live.slides[live.index];
+ return !!(liveVerseDeck(live)&&liveVerseVersion(live,slide));
+}
+async function fetchAdjacentBibleVerse(tr,point,delta){
+ if(isLocal&&!installedBibles)await refreshInstalledBibles();
+ const online=ONLINE_VERSIONS.has(tr),offline=installedBible(tr)&&(isLocal||companion.state==='connected'||!online);
+ const orOnline=(local,remote)=>local().catch(err=>{if(isLocal||!err.offline||!online)throw err;return remote();});
+ const range={translation:tr,start:point,end:point};
+ const adjacentOnline=()=>tr.startsWith('ao:')?adjacentByChapter(range,delta,getBibleData,'/ao/'+tr.slice(3)):adjacentVerse(range,delta,getBibleData);
+ const data=await (offline?orOnline(()=>adjacentByChapter(range,delta,getBibleData,'/local/'+tr),adjacentOnline):adjacentOnline());
+ if(!data)return null;
+ if(typeof data.text!=='string'||!data.text.trim())throw new Error('No passage found.');
+ const {second,problem:secondProblem}=Array.isArray(data.verses)&&data.verses.length?await secondVersionOf(data,tr):{};
+ if(second)data.second=second;
+ if(tr.startsWith('ao:')){const v=versionInfo(tr);Object.assign(data,{label:v.label,attribution:v.credit,source:{provider:'AO Bible API',bibleId:tr.slice(3),fetchedAt:Date.now()}});}
+ return {data,secondProblem};
+}
+function liveBibleSnapshot(from,data,tr){
+ const s=from.style||{};
+ const look=cleanDraft({schema:1,passage:'',reference:'',translation:'',includePassage:false,theme:s.theme,font:s.font,fontSize:s.fontSize,bold:s.bold,italic:s.italic,brand:s.brand,accent:s.accent,fit:s.fit,fitPadding:s.fitPadding,backgroundAssetId:s.backgroundAssetId,backgroundDim:s.backgroundDim,referenceSize:s.referenceSize,lowerReferenceSize:s.lowerReferenceSize,referenceColor:s.referenceColor,title:data.reference});
+ applyBiblePassage(look,data,tr);
+ const screen=snapshot(look);
+ const highlights=Array.isArray(s.highlights)?s.highlights.filter(h=>!h.slideId):[];
+ return {...screen,style:{...screen.style,highlights,highlightWords:highlights.map(h=>h.word)},bibleVersion:tr,showTitle:data.reference,timer:cleanTimer(from.timer),lowerThird:cleanLowerThird(from.lowerThird),graphics:cleanGraphics(from.graphics),standby:cleanStandby(from.standby),blank:!!from.blank,blankBlack:!!(from.blank&&from.blankBlack)};
+}
+async function stepLiveVerse(dir,from,tr){
+ const slide=from.slides[from.index];if(!slide?.versePoint)return false;
+ try{
+  const found=await fetchAdjacentBibleVerse(tr,slide.versePoint,dir);
+  if(!found){toast(dir<0?'You are at the first verse in this translation.':'You are at the last verse in this translation.');return false;}
+  if(!sameDeck(live,from)||live.index!==from.index||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return false;
+  const sent=await publish(liveBibleSnapshot(from,found.data,tr),from.updated);
+  if(sent&&found.secondProblem)toast(found.secondProblem);
+  return !!sent;
+ }catch(err){toast(err.message||'Could not load the next verse.');return false;}
+}
 // Next and Previous go one at a time. Presses made while one is on its way wait (at most 20) and then go together, from
 // the slide that one reached. They are dropped if it was refused, or if anything else has moved or hidden the screen.
 let moving=null,movesWaiting=0;
@@ -1689,10 +1783,31 @@ function moveLive(delta,reveal=false){
 async function runMoves(delta,reveal){
  if(live.blank)toast('The screen is hidden. Press B to bring it back.');
  for(let step=delta;step;step=movesWaiting,movesWaiting=0){
-  const from=live,index=Math.max(0,Math.min(live.slides.length-1,live.index+step));
-  if(!await publishChange({...live,index}))return;
-  if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
-  if(live.index!==index||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+  const from=live;
+  if(!from.slides.length)return;
+  const target=from.index+step;
+  if(target>=0&&target<from.slides.length){
+   if(target===from.index)return;
+   if(!await publishChange({...from,index:target}))return;
+   if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
+   if(live.index!==target||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+   continue;
+  }
+  const edge=step>0?from.slides.length-1:0;
+  if(from.index!==edge){
+   const leftover=target-edge;
+   if(leftover)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+leftover));
+   if(!await publishChange({...from,index:edge}))return;
+   if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
+   if(live.index!==edge||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+   continue;
+  }
+  const dir=Math.sign(step),slide=from.slides[from.index],tr=liveVerseDeck(from)?liveVerseVersion(from,slide):'';
+  if(!slide?.versePoint||!tr)return;
+  const rest=step-dir;
+  if(rest)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+rest));
+  if(!await stepLiveVerse(dir,from,tr))return;
+  if(!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return;
  }
 }
 // Showing the slide again waits for the step in front of it, but never long: a link may have gone quiet.
@@ -1716,24 +1831,53 @@ $('#importFile').addEventListener('change',async ev=>{
 // base: the screen as it stood when the operator asked, so a song still loading cannot undo a Hide made meanwhile.
 async function sendPreview(base=live.updated){
  await songState.peeking.catch(()=>{});
- if(!songScratch&&lookupBusy){toast('Still finding that passage. Press again in a moment.');return;}
+ if(!songScratch&&lookupBusy){toast('Still finding that passage. Press again in a moment.');return false;}
  const active=previewDraft();
- if(deckFor(active).length){
-  const sent=await publish(currentSnapshot(),base);
-  if(sent&&songScratch)markSongUsed(songScratch.song.id);
- }
+ if(!deckFor(active).length)return false;
+ const sent=await publish(currentSnapshot(),base);
+ if(sent&&songScratch)markSongUsed(songScratch.song.id);
+ return !!sent;
 }
 // Quick jump and Send act on the preview, which Live only does not show, so nothing unseen can go on screen.
 const PREVIEW_HIDDEN='The preview is hidden in Live only. Press Back to full Studio to use it.';
 const MODAL_LOCK_DIALOGS='#paletteDialog[open],#songDialog[open],#pickerDialog[open],#settingsDialog[open],#showsDialog[open],#organizeDialog[open],#versionsDialog[open],#reviewDialog[open],#lyricDialog[open]';
+const armSearchArrows=el=>{if(el)el.dataset.slideArrows='1';};
+const disarmSearchArrows=el=>{if(el?.dataset?.slideArrows)delete el.dataset.slideArrows;};
+document.addEventListener('input',ev=>disarmSearchArrows(ev.target));
+document.addEventListener('pointerdown',ev=>disarmSearchArrows(ev.target?.closest?.('#referenceLookup,#songQuery')));
+document.addEventListener('focusout',ev=>disarmSearchArrows(ev.target));
+function canArrowStepLive(ev){
+ if(ev.isComposing||ev.keyCode===229)return false;
+ if(ev.ctrlKey||ev.metaKey||ev.altKey||ev.shiftKey)return false;
+ if(document.querySelector('dialog[open]'))return false;
+ const target=ev.target;
+ if(!target?.closest)return true;
+ const editable=target.closest('input,textarea,select,[contenteditable=true]');
+ if(!editable)return true;
+ if(editable.matches('[contenteditable=true]'))return false;
+ if(editable.tagName==='TEXTAREA')return editable.id==='captureLine'&&!editable.value;
+ if(editable.tagName==='SELECT')return true;
+ const type=(editable.type||'text').toLowerCase();
+ if(['checkbox','button','submit','reset','color','file'].includes(type))return true;
+ if(['range','number','date','time','datetime-local','month','week','radio'].includes(type))return false;
+ if(editable.id==='referenceLookup'){
+  if($('#bookSuggestions')&&!$('#bookSuggestions').hidden)return false;
+  return editable.value===''||editable.dataset.slideArrows==='1';
+ }
+ if(editable.id==='songQuery')return editable.value===''||editable.dataset.slideArrows==='1';
+ return false;
+}
 document.addEventListener('keydown',ev=>{
+ if(ev.target?.dataset?.slideArrows&&(ev.key==='Backspace'||ev.key==='Delete'||ev.key==='Home'||ev.key==='End'||((ev.key==='ArrowLeft'||ev.key==='ArrowRight')&&(ev.shiftKey||ev.ctrlKey||ev.metaKey||ev.altKey))))disarmSearchArrows(ev.target);
  // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
  if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else togglePalette();return;}
  if(document.querySelector(MODAL_LOCK_DIALOGS))return;
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
- if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(ev.repeat)return;if(liveOnly)toast(PREVIEW_HIDDEN);else sendPreview();return;}
+ if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(ev.repeat)return;if(liveOnly)toast(PREVIEW_HIDDEN);else{const target=ev.target,val=target?.value;sendPreview().then(sent=>{if(sent&&(target?.id==='referenceLookup'||target?.id==='songQuery')&&document.activeElement===target&&target.value===val)armSearchArrows(target);});}return;}
  // A clicker sends Page Up and Page Down, so they work from any box or list, except where text is being edited.
  if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='PageDown'?1:-1,true);return;}
+ // Left and Right arrows step the live slide from anywhere, including search boxes right after a send and dropdowns.
+ if((ev.key==='ArrowRight'||ev.key==='ArrowLeft')&&canArrowStepLive(ev)){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='ArrowRight'?1:-1,true);return;}
  if(ev.target.closest('input,textarea,select,[contenteditable=true]'))return;
  if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
  if(ev.key==='?'&&!document.querySelector('dialog[open]')){ev.preventDefault();openSettings();return;}
@@ -2620,14 +2764,16 @@ function setupBookAutocomplete(field){
   else if(ev.key==='Enter'){const send=ev.altKey||ev.shiftKey;if(open&&active>=0&&!send){ev.preventDefault();choose(active);}else{
    ev.preventDefault();ev.stopPropagation();close();
    // Shift+Enter on the reference and version already loaded sends the slide in the preview, not the start of the passage again.
-   if(send&&field.value.trim()&&field.value.trim().toLowerCase()===String(draft.reference).toLowerCase()&&currentKey()===$('#lookupTranslation')?.value){sendPreview();return;}
+   if(send&&field.value.trim()&&field.value.trim().toLowerCase()===String(draft.reference).toLowerCase()&&currentKey()===$('#lookupTranslation')?.value){const val=field.value;sendPreview().then(sent=>{if(sent&&document.activeElement===field&&field.value===val)armSearchArrows(field);});return;}
    // Sent from the screen as it stood now: if it is hidden or changed while the passage loads, nothing is sent.
    const base=live.updated;
    lookupPassage().then(async found=>{
     // Loading a passage updates the panel. Keep the cursor in the box with its text selected, so the
     // next reference can be typed straight away and no letter lands on the page as a shortcut (B hides the screen).
     const box=$('#referenceLookup');if(box&&(document.activeElement===document.body||document.activeElement===box)){box.focus();box.select();}
-    if(!found||!send)return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));
+    if(!found||!send)return;
+    const sentValue=$('#referenceLookup')?.value,sent=await publish(currentSnapshot(),base);
+    if(sent){const refBox=$('#referenceLookup');if(refBox&&document.activeElement===refBox&&refBox.value===sentValue)armSearchArrows(refBox);toast(sentMessage(draft.reference,sent));}
    });
   }}
   else if(ev.key==='Escape'){ev.preventDefault();if(open)close();else ev.target.blur();}
@@ -2839,7 +2985,7 @@ function renderSongs(){
  $('#songClear').addEventListener('click',clearSongQuery);
  $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),25);});
  $('#songQuery').addEventListener('keydown',ev=>{
-  if(ev.key==='Escape'&&songState.query){ev.preventDefault();ev.stopPropagation();clearSongQuery();return;}
+  if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();if(songState.query)clearSongQuery();else ev.target.blur();return;}
   if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
    if(!songState.items.length)return;
    ev.preventDefault();
@@ -2986,9 +3132,10 @@ function songWentLive(){
  songState.peekEntryId='';
 }
 async function sendPeeked(hit,base){
- if(hit.status==='reserve'&&settings().checkFirst){toast('Read these words first, then press Shift+Enter. This song has not been checked.');return;}
+ if(hit.status==='reserve'&&settings().checkFirst){toast('Read these words first, then press Shift+Enter. This song has not been checked.');return false;}
  const sent=await publish(currentSnapshot(),base);
  if(sent){markSongUsed(hit.id);toast(sentMessage(hit.name,sent));}
+ return !!sent;
 }
 async function keepSong(hit){
  if(songScratch&&songScratch.song.id===hit.id){
@@ -3011,10 +3158,12 @@ async function topResult(keep,send=false){
   const activeSongId=songScratch?.song?.id||(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId)?.song?.id||'';
   if(send&&activeSongId===hit.id){
    const active=previewDraft(),eid=songScratch?songScratch.entryId:songState.peekEntryId;
-   showMatch(active,eid,hit);if(!songScratch)remember();renderPreview();renderDeck();await sendPreview(base);return;
+   showMatch(active,eid,hit);if(!songScratch)remember();renderPreview();renderDeck();
+   const qVal=$('#songQuery')?.value,sent=await sendPreview(base),q=$('#songQuery');if(sent&&q&&document.activeElement===q&&q.value===qVal)armSearchArrows(q);return;
   }
-  if(keep)await keepSong(hit);else if(await peekSong(hit)&&(send||settings().resultClick==='send'))await sendPeeked(hit,base);
-  $('#songQuery')?.focus();
+  const qVal=$('#songQuery')?.value;let sent=false;
+  if(keep)await keepSong(hit);else if(await peekSong(hit)&&(send||settings().resultClick==='send'))sent=await sendPeeked(hit,base);
+  const q=$('#songQuery');if(q){q.focus();if(sent&&q.value===qVal)armSearchArrows(q);}
  }catch(err){toast(err.message);}
 }
 function captureTools(){

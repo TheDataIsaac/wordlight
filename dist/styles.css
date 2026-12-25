@@ -370,6 +370,17 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .live-sending .live-label::after{content:' \00B7  sending\2026';font-weight:500;opacity:.85}
 .aspect-badge{font-size:13px;color:var(--muted);border:1px solid var(--border);background:var(--surface);padding:3px 7px;border-radius:5px;font-variant-numeric:tabular-nums;max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stage-frame{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:10px;background:#080c12;box-shadow:var(--shadow);flex-shrink:0}
+.stage-wrap{position:relative;width:100%;aspect-ratio:16/9;flex-shrink:0}
+.stage-wrap>.stage-frame{width:100%;height:100%;max-width:none;margin:0}
+.stage-arrow{position:absolute;top:50%;transform:translateY(-50%);z-index:7;width:34px;height:48px;padding:0;border-radius:9px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.24);background:rgba(15,20,27,.58);color:#f8fafc;backdrop-filter:blur(4px);box-shadow:0 2px 10px rgba(0,0,0,.35);cursor:pointer;opacity:.78;transition:opacity .15s,background .15s,border-color .15s}
+.stage-arrow-prev{left:8px}
+.stage-arrow-next{right:8px}
+.stage-arrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round}
+.stage-wrap:hover .stage-arrow:not(:disabled){opacity:.94}
+.stage-arrow:hover:not(:disabled),.stage-arrow:focus-visible{opacity:1;background:rgba(15,20,27,.88);border-color:var(--preview)}
+.live-column .stage-arrow:hover:not(:disabled),.live-column .stage-arrow:focus-visible{border-color:rgba(248,113,113,.85)}
+.stage-arrow:disabled{opacity:.22;cursor:default;pointer-events:none}
+.stage-arrow[hidden]{display:none}
 .preview-frame{outline:2px solid rgba(56,189,248,.38)}
 .live-frame{position:relative;outline:2px solid rgba(239,68,68,.55)}
 .live-frame.screen-hidden::after{content:'SCREEN HIDDEN \A Press B or Show screen to bring it back';white-space:pre;position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;font:700 14px/1.6 'DM Sans',sans-serif;color:#fff;background:repeating-linear-gradient(135deg,rgba(15,20,27,.86) 0 14px,rgba(30,41,59,.86) 14px 28px);border-radius:inherit;z-index:6}
@@ -980,13 +991,14 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
  .item-list{max-height:min(38vh,430px)}
  #panel{flex:1 1 auto;min-height:0;overflow-y:auto;padding-bottom:22px;margin-right:-6px;padding-right:6px}
  .main{height:100%;overflow:auto;display:flex;flex-direction:column;padding:12px 18px 10px}
- .main .stage-frame{aspect-ratio:16/9;width:100%;max-width:max(280px,calc((100vh - 340px) * 16 / 9));margin:0 auto}
+ .main .stage-frame,.main .stage-wrap{aspect-ratio:16/9;width:100%;max-width:max(280px,calc((100vh - 340px) * 16 / 9));margin:0 auto}
+ .main .stage-wrap>.stage-frame{width:100%;height:100%;max-width:none;margin:0}
 }
 @media(min-width:1080px){
  .main .stage-pair{flex:0 1 auto;min-height:240px;grid-template-rows:minmax(0,1fr);align-items:stretch}
  .main .stage-column{container-type:inline-size;display:flex;flex-direction:column;min-height:0}
  .main .stage-column>*{flex-shrink:0}
- .main .stage-column>.stage-frame,.main .live-row>.stage-frame{flex:0 1 calc(100cqw * 9 / 16);min-height:0;width:auto;max-width:100%;align-self:center}
+ .main .stage-column>.stage-frame,.main .stage-column>.stage-wrap,.main .live-row>.stage-frame,.main .live-row>.stage-wrap{flex:0 1 calc(100cqw * 9 / 16);min-height:0;width:auto;max-width:100%;align-self:center}
  /* On a tall window the OBS scenes sit at the foot of the live column, under the song sections. */
  .main .stage-column>.live-row{display:contents}
  .main .live-obs-bar{order:1}
@@ -1014,7 +1026,7 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
  /* A short window leaves room beside the live copy, not under it, so the OBS scenes are stacked there instead. */
  .live-row:has(>.live-obs-bar:not([hidden])){--obs-side:clamp(124px,32cqw,170px);--live-height:calc((100cqw - var(--obs-side) - 8px) * 9 / 16)}
  .main .stage-column>.live-row:has(>.live-obs-bar:not([hidden])){display:flex;gap:8px;align-items:flex-start;flex:0 1 max(var(--live-height),190px);min-height:0}
- .main .live-row:has(>.live-obs-bar:not([hidden]))>.stage-frame{flex:none;align-self:flex-start;margin:0;height:min(100%,var(--live-height))}
+ .main .live-row:has(>.live-obs-bar:not([hidden]))>.stage-frame,.main .live-row:has(>.live-obs-bar:not([hidden]))>.stage-wrap{flex:none;align-self:flex-start;margin:0;height:min(100%,var(--live-height))}
  .live-row>.live-obs-bar{flex:1 1 0;margin-top:0;max-height:100%;overflow:hidden auto}
  .live-row .obs-bar-head{flex-wrap:wrap;gap:3px}
  .live-row .obs-now{flex:1 0 100%}
@@ -1027,7 +1039,11 @@ body.live-only :is(.topbar,.sidebar,.preview-column,.quick-jump,.setup-menu,[dat
 body.live-only .workspace{grid-template-columns:minmax(0,1fr)}
 body.live-only .live-only-title{display:block;font-size:16px}
 body.live-only .main .stage-pair{flex:1 1 auto;grid-template-columns:minmax(0,2.5fr) minmax(0,1fr)}
-body.live-only .main .stage-frame{max-width:100%}
+body.live-only .main .stage-frame,body.live-only .main .stage-wrap{max-width:100%}
+body.live-only .stage-arrow{width:44px;height:64px;border-radius:12px}
+body.live-only .stage-arrow svg{width:22px;height:22px}
+body.live-only .stage-arrow-prev{left:12px}
+body.live-only .stage-arrow-next{right:12px}
 body.live-only .live-song-bar{flex:0 1 auto;min-height:0;flex-wrap:wrap;overflow:auto}
 body.live-only .next-column{display:flex;flex-direction:column}
 .next-column .preview-label{color:var(--ink-2)}
