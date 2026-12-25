@@ -1,7 +1,7 @@
 // Bible versions beyond the built-in list: the AO catalogue of open translations (bible.helloao.org), read online one
 // chapter at a time, and the pinned versions shown first in the Bible panel. A version is looked up by its key
 // ("ao:BSB"); the short label ("BSB") is what appears on screen.
-import {BIBLE_BOOKS,parseReference} from './reference.mjs';
+import {BIBLE_BOOKS,parseReference,filterSelectedVerses} from './reference.mjs';
 
 export const AO_CATALOG_URL='https://bible.helloao.org/api/available_translations.json';
 export const AO_KEY=/^ao:[A-Za-z0-9_-]{2,40}$/;
@@ -37,6 +37,11 @@ export function aoChapter(data,bookId,chapter){
 export async function lookupAO(key,query,get){
  const p=parseReference(query),id=key.slice(3),verses=[];
  if(p.endChapter-p.chapter>9)throw new Error('Look up at most 10 chapters at a time.');
+ if(Array.isArray(p.verses)&&p.verses.length){
+  const chapter=(await get('/ao/'+id+'/'+p.book.id+'/'+p.chapter)).verses;
+  const picked=filterSelectedVerses(chapter,p,'this version');
+  return {reference:p.reference,text:picked.map(v=>v.text).join('\n'),verses:picked,translation_id:key};
+ }
  const last=p.endVerse??p.verse;
  for(let c=p.chapter;c<=p.endChapter;c++){
   const chapter=(await get('/ao/'+id+'/'+p.book.id+'/'+c)).verses;

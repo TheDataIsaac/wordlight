@@ -184,7 +184,7 @@ export function liveSummary(live){
  const rawTheme=slide?.format?.theme||live?.style?.theme||'';
  const sb=cleanStandby(live?.standby);
  return {
-  updated:Number(live?.updated)||0,deck:deckTag(slides),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),
+  updated:Number(live?.updated)||0,deck:deckTag(slides),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),clearText:!!(!live?.blank&&live?.clearText),
   standby:{id:sb.id,label:clip(sb.label,60),hasGraphic:!!sb.assetId,hasObs:!!sb.obsScene},
   showId:live?.showId||'',showTitle:clip(live?.showTitle,100),
   sceneId:live?.showId?live.sceneId||MAIN_SCENE:'',sceneName:clip(live?.sceneName,80),index,count:slides.length,
@@ -215,7 +215,7 @@ async function renameRetry(from,to){
 }
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  let server=null,error='',configProblem='',generation=0;
@@ -224,7 +224,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  const screensBefore=[];
  // The stage message goes with the live summary so phones show what the preacher or singers can read.
  function stageMessageSummary(){const m=stageControl?.get?.();return m&&typeof m.text==='string'?{text:clip(m.text,200),hidden:!!m.hidden}:null;}
- function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary()};}
+ function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary(),cameraOnly:!!cameraOnly?.get?.()};}
  let checking=0,queue=Promise.resolve(),queued=0;
 
  // A missing file means "never set up". An unreadable file or a malformed password leaves the remote off with no
@@ -332,6 +332,19 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  function conflict(message,live){return {status:409,body:{error:message,live:summary(live)}};}
  async function execute(body,ready,stillSignedIn){
   if(body.action==='stage')return changeStageMessage(body,stillSignedIn);
+  if(body.action==='mark'){
+   if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
+   if(!markMoment)return {status:501,body:{error:'This Wordlight cannot mark moments from a phone.'}};
+   try{const entry=await markMoment(typeof body.label==='string'?body.label.slice(0,160):'');return {status:200,body:{ok:true,live:summary(getState().live),marker:entry}};}
+   catch{return {status:500,body:{error:'Could not mark this moment.'}};}
+  }
+  if(body.action==='camera-only'){
+   if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
+   if(!cameraOnly?.toggle)return {status:501,body:{error:'Camera only is not available.'}};
+   const wanted=typeof body.on==='boolean'?body.on:null;
+   try{const r=await cameraOnly.toggle(wanted);return {status:200,body:{ok:true,live:summary(getState().live),cameraOnly:r.cameraOnly,restored:r.restored,changed:r.changed}};}
+   catch{return {status:500,body:{error:'Could not toggle camera only.'}};}
+  }
   let answer;const before=[...screensBefore];
   // Checked inside the line for the screen, so signing out wins over a command that was still waiting its turn.
   try{await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;});}
@@ -339,11 +352,16 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   if(!answer.next)return answer;
   return {status:200,body:{ok:true,live:summary(getState().live)}};
  }
- // The message on the stage screen: {message} sets it ("" clears it), {hidden} alone hides or shows it again.
- // It never touches the live slides.
+ // The message on the stage screen: {message} sets it ("" clears it), {hidden} alone hides or shows it again,
+ // and {flash:true} flashes the stage screen to catch attention. It never touches the live slides.
  function changeStageMessage(body,stillSignedIn){
   if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
   if(!stageControl?.set)return {status:501,body:{error:'This Wordlight cannot change the stage message from a phone.'}};
+  if(body.flash===true){
+   try{stageControl.set({flash:true});}catch{return {status:500,body:{error:'Could not flash the stage screen.'}};}
+   stageChanged();
+   return {status:200,body:{ok:true,live:summary(getState().live)}};
+  }
   const hiding=body.message===undefined;
   if(hiding?typeof body.hidden!=='boolean':typeof body.message!=='string')return {status:400,body:{error:'Type a message, or choose hide or show.'}};
   try{stageControl.set(hiding?{hidden:body.hidden}:{message:body.message.slice(0,200)});}
@@ -399,9 +417,9 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   return {};
  }
  // What the audience is reading: hidden or not, which slide, and every slide of the deck.
- const screenNow=live=>JSON.stringify([!!live.blank,!!(live.blank&&live.blankBlack),live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
+ const screenNow=live=>JSON.stringify([!!live.blank,!!(live.blank&&live.blankBlack),!!(!live.blank&&live.clearText),live.index,live.showId||'',live.sceneId||'',live.showTitle||'',live.slides.map(slideTag)]);
  // New content keeps the timer, lower third, graphics and standby graphic that are on air.
- function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics,standby:cleanStandby(live.standby),blankBlack:false};}
+ function onAir(screen,live){return {...screen,timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:live.graphics,standby:cleanStandby(live.standby),blankBlack:false,clearText:false};}
  // Whether the part the phone chose is still at that place in the song. Parts that share a name ("Verse", with no
  // number) but not their words cannot be told apart by it, so in an edited song those are chosen again.
  function sameSongPart(song,body,modified){
@@ -419,7 +437,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   if(ready.screen!==undefined&&screenNow(live)!==ready.screen)return conflict('The screen changed while that was loading. Check it and send again.',live);
   // A send says which screen the phone saw at the tap. If other slides or a Hide have come since, the late send is
   // refused rather than put over them. Hiding the screen is never refused, whatever the phone saw.
-  const hiding=body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true;
+  const hiding=body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true||body.action==='clear-text'&&body.clear===true;
   if(body.seen!==undefined&&!hiding&&!freshSince(live,body.seen))return conflict('The screen changed first, perhaps while the phone was reconnecting. Check it and send again.',live);
   if(body.action==='next'||body.action==='previous'){
    // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere. A timer or
@@ -429,14 +447,14 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    if(ready.endOfBible)return conflict('You are at the '+(body.action==='next'?'last':'first')+' verse in this translation.',live);
    const index=Math.max(0,Math.min(live.slides.length-1,live.index+(body.action==='next'?1:-1)));
    if(ready.verse){
-    next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)};
+    next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack),clearText:false};
     // Stepping out of a deck from the studio keeps a way back to it; stepping verse by verse does not add up.
     remember=!live.bibleVersion;
-   }else next={...live,index};
+   }else next={...live,index,clearText:false};
   }else if(body.action==='goto'){
    if(!freshSince(live,body.base))return conflict('The screen changed. Check it and tap again.',live);
    if(!Number.isInteger(body.index)||!live.slides[body.index]||(body.slideId&&slideTag(live.slides[body.index])!==body.slideId))return conflict('That slide is no longer on screen.',live);
-   next={...live,index:body.index,blank:false,blankBlack:false};
+   next={...live,index:body.index,blank:false,blankBlack:false,clearText:false};
   }else if(body.action==='word'){
    if(Number(body.base)!==Number(live.updated||0))return conflict('The screen changed. Check it and tap again.',live);
    const word=typeof body.word==='string'?body.word.trim().slice(0,200):'';
@@ -468,11 +486,15 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    next={...onAir(screen,live),blank:false};
   }else if(body.action==='blank'){
    if(typeof body.blank!=='boolean')return {status:400,body:{error:'Choose hide or show.'}};
-   next={...live,blank:body.blank,blankBlack:false};
+   next={...live,blank:body.blank,blankBlack:false,clearText:false};
+  }else if(body.action==='clear-text'){
+   if(typeof body.clear!=='boolean')return {status:400,body:{error:'Choose clear words on or off.'}};
+   if(live.blank||!live.slides.length)return conflict('The screen is hidden. Show the screen first.',live);
+   next={...live,clearText:body.clear};
   }else if(body.action==='blackout'){
    if(typeof body.black!=='boolean')return {status:400,body:{error:'Choose blackout on or off.'}};
-   if(body.black)next={...live,blank:true,blankBlack:true};
-   else{const sb=cleanStandby(live.standby);next={...live,blank:!!(sb.assetId||sb.obsScene),blankBlack:false};}
+   if(body.black)next={...live,blank:true,blankBlack:true,clearText:false};
+   else{const sb=cleanStandby(live.standby);next={...live,blank:!!(sb.assetId||sb.obsScene),blankBlack:false,clearText:false};}
   }else if(body.action==='standby'){
    if(typeof body.presetId!=='string')return {status:400,body:{error:'Choose a standby screen.'}};
    const presetId=body.presetId.trim();
@@ -500,7 +522,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    }
   }else if(body.action==='lower-third'){
    if(typeof body.visible!=='boolean')return {status:400,body:{error:'Choose on or off.'}};
-   next={...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible})};
+   next={...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible,autoHidden:false})};
   }else if(body.action==='graphics'){
    const element=body.element;
    if(!['logo','timer','background','card','ticker'].includes(element)||typeof body.visible!=='boolean')return {status:400,body:{error:'Unknown graphics action.'}};
@@ -530,7 +552,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
   const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen;
-  const urgent=['next','previous','goto','blank','blackout','lower-third','standby','word','clearWords'].includes(body.action);
+  const urgent=['next','previous','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
   if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.

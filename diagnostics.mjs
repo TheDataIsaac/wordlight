@@ -131,10 +131,24 @@ function duration(seconds){
  const s=Math.max(0,Math.round(Number(seconds)||0)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);
  return h?h+' h '+m+' min':m?m+' min':s+' s';
 }
+// Detects when both Wi-Fi and Ethernet have active private IPv4 addresses (which often breaks NDI discovery).
+function networkSummary(interfaces=os.networkInterfaces()){
+ const virtual=/tailscale|zerotier|hamachi|wireguard|openvpn|vpn|\bwg\d|\btun|\btap|utun|virtual|vmware|vbox|hyper-v|vethernet|docker|wsl|loopback|pseudo|bluetooth|npcap/i;
+ let wifi=false,ethernet=false;
+ for(const [name,addrs] of Object.entries(interfaces||{})){
+  if(virtual.test(name))continue;
+  const active=(addrs||[]).some(a=>!a.internal&&(a.family==='IPv4'||a.family===4));
+  if(!active)continue;
+  if(/wi-?fi|wlan|wireless/i.test(name))wifi=true;
+  else if(/ethernet|^en\d|^eth\d/i.test(name))ethernet=true;
+ }
+ return {wifi,ethernet,dualWarning:wifi&&ethernet};
+}
 function liveSummary(live){
  if(!live||live.blank)return 'blank';
  const slide=Array.isArray(live.slides)?live.slides[live.index]:null;
  if(!slide)return 'blank';
+ if(live.clearText)return 'words cleared';
  return slide.song?'song':slide.type==='passage'||slide.type==='study'?'scripture':slide.type==='text'?'text':'other';
 }
 
@@ -173,6 +187,8 @@ function reportText(d){
   'Content: '+d.content.bibles+' Bible(s), '+d.content.songCount+' song(s), '+d.content.showCount+' show(s), live screen is '+d.content.live,
   'Updates: '+(d.services.updates.newer?'version '+d.services.updates.latest+' is available':d.services.updates.checkError||'up to date or not checked'),
   'Listening: '+(d.services.listen.installed?d.services.listen.listening?'on':'installed, off':'not installed')+(d.services.listen.error?' ('+d.services.listen.error+')':''),
+  ...(d.network?.dualWarning?['Network: Wi-Fi and Ethernet are both active (if you use NDI, turn Wi-Fi off so NDI stays steady).']:[]),
+  ...(d.serviceLog?.todayEvents?['Service log: '+d.serviceLog.todayEvents+' event(s) logged today.']:[]),
   '',
   'Readiness:',
   ...d.readiness.map(c=>mark[c.status]+' '+c.label+': '+c.detail)
@@ -181,12 +197,14 @@ function reportText(d){
  return redactSecrets(lines.join('\n'));
 }
 
-export async function buildDiagnostics({version,build,preview,dataDir,port,viewers,stageScreens,remoteStatus,obsStatus,bibles,songCount,listenState,updateStatus,live,library,uptimeSeconds}={}){
+export async function buildDiagnostics({version,build,preview,dataDir,port,viewers,stageScreens,remoteStatus,obsStatus,bibles,songCount,listenState,updateStatus,live,library,uptimeSeconds,serviceLogToday=0,interfaces}={}){
  const memory=process.memoryUsage();
  const [disk,backupList,logs]=await Promise.all([diskSpace(dataDir),listBackups(dataDir),readRecentLogs(dataDir)]);
  const app={version:text(version,40),build:text(build,80),preview:!!preview,port:Number(port)||0,uptimeSeconds:Math.round(Number(uptimeSeconds)||0)};
  const system={platform:process.platform,arch:process.arch,osRelease:os.release(),node:process.version,memoryMB:Math.round(memory.rss/1048576),
   freeMemoryMB:Math.round(os.freemem()/1048576),totalMemoryMB:Math.round(os.totalmem()/1048576)};
+ const network=networkSummary(interfaces);
+ const serviceLog={todayEvents:count(serviceLogToday)};
  const views=viewers&&typeof viewers==='object'?viewers:{};
  const screens={viewers:{output:count(views.output),lower:count(views.lower),graphics:count(views.graphics),studio:count(views.studio),projector:count(views.projector),window:count(views.window)},stageScreens:count(stageScreens)};
  let showCount=0,activeTitle='';
@@ -201,7 +219,7 @@ export async function buildDiagnostics({version,build,preview,dataDir,port,viewe
   updates:{newer:!!updates.newer,latest:text(updates.latest?.version,40),checkError:text(updates.checkError,300),ready:text(updates.ready?.version,40)}
  };
  const backups={count:backupList.length,newest:backupList[0]?.timeLabel||'',newestName:backupList[0]?.name||'',unreadable:backupList.filter(b=>!b.readable).length};
- const result={generatedAt:new Date().toISOString(),app,system,screens,content,services,disk,backups,logs};
+ const result={generatedAt:new Date().toISOString(),app,system,network,serviceLog,screens,content,services,disk,backups,logs};
  result.readiness=readinessChecks(result);
  result.report=reportText(result);
  return result;

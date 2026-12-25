@@ -43,6 +43,14 @@ export function sharedWords(heard,verse){
 }
 const QUOTE_WORDS=24,KEEP_PHRASES=12,KEEP_SUGGESTIONS=8,SAME_VERSE_MS=90000,QUIET_STOP_MS=20000,MAX_BEHIND=12;
 const PARTIAL_SETTLE_MS=350,PARTIAL_QUOTE_INTERVAL_MS=300;
+const CONTEXT_TIMEOUT_MS=90000,QUIET_WARN_MS=12000,NO_WORDS_WARN_MS=45000,QUIET_RMS=0.003,SPEECH_RMS=0.015;
+// Lightweight RMS level of a 16-bit signed PCM chunk (0..1) for audio health checks.
+function pcmRms(buffer){
+ if(!buffer||buffer.length<2)return 0;
+ const samples=Math.floor(buffer.length/2);let sum=0;
+ for(let i=0;i<samples;i++){const v=buffer.readInt16LE(i*2)/32768;sum+=v*v;}
+ return Math.sqrt(sum/samples);
+}
 // A speech process that was running and then dies (Windows ends it when the computer runs out of memory) is started
 // again after a growing wait (RESTART_DELAYS), up to that many times in RESTART_WINDOW_MS; after that listening stays
 // off with a reason. While less than RESTART_FREE_BYTES of memory is free it waits longer, so the restart does not
@@ -61,13 +69,27 @@ async function renameRetry(from,to){
 // workerFile and workerArgs let tests stand in for the speech process.
 // restartDelays, restartWaitMs, quietMs and freeMemory let tests run restarts and the quiet stop quickly, and pretend
 // memory is short.
-export function createListener({dataDir,search,notify=()=>{},request=fetch,downloads=LISTEN_DOWNLOADS,workerFile=fileURLToPath(new URL('./listen-worker.mjs',import.meta.url)),workerArgs=null,
+export function createListener({dataDir,search,notify=()=>{},onSuggest=null,request=fetch,downloads=LISTEN_DOWNLOADS,workerFile=fileURLToPath(new URL('./listen-worker.mjs',import.meta.url)),workerArgs=null,
  restartDelays=RESTART_DELAYS,restartWaitMs=RESTART_WAIT_MS,quietMs=QUIET_STOP_MS,freeMemory=os.freemem,
- partialSettleMs=PARTIAL_SETTLE_MS,partialQuoteIntervalMs=PARTIAL_QUOTE_INTERVAL_MS}){
+ partialSettleMs=PARTIAL_SETTLE_MS,partialQuoteIntervalMs=PARTIAL_QUOTE_INTERVAL_MS,
+ contextTimeoutMs=CONTEXT_TIMEOUT_MS,quietWarnMs=QUIET_WARN_MS,noWordsWarnMs=NO_WORDS_WARN_MS,now=()=>Date.now()}){
  const folder=path.join(dataDir,'listen'),marker=path.join(folder,'installed.json');
  let installing=null,progress=null,error='',worker=null,ready=false,behind=0,skipped=false,quietTimer=null,startedAt=0;
  let restartTimer=null,restarts=[],ranOnce=false,waitingForMemory=false;
- let phrases=[],partial='',suggestions=[],context={},heard=0;
+ let phrases=[],partial='',suggestions=[],context={},contextAt=0,heard=0;
+ // Audio health: flags a very quiet mic or sustained audible speech with no words recognised.
+ let readyAt=0,lastAudibleAt=0,lastWordAt=0,speechWithoutWordsMs=0,lastAudioAt=0,health={status:'ok',message:''};
+ function resetHealth(){readyAt=0;lastAudibleAt=0;lastWordAt=0;speechWithoutWordsMs=0;lastAudioAt=0;health={status:'ok',message:''};}
+ function activeContext(at=now()){
+  if(context.book&&contextAt&&contextTimeoutMs>0&&at-contextAt>contextTimeoutMs){context={};contextAt=0;}
+  return context;
+ }
+ function recentPrevious(at=now()){
+  const last=phrases.at(-1);
+  if(!last)return '';
+  if(contextTimeoutMs>0&&at-last.at>contextTimeoutMs)return '';
+  return last.text||'';
+ }
  // Per-utterance streaming state so partial words can surface references and quotes immediately without waiting for silence.
  let partialRefTimer=null,partialSuggested=new Set(),partialEmittedRefs=[],partialQuoteWords=0,partialQuoteAt=0,partialQuoteBusy=false,partialEpoch=0,lastPhraseQuote='';
  function resetPartialState(){clearTimeout(partialRefTimer);partialRefTimer=null;partialSuggested.clear();partialEmittedRefs=[];partialQuoteWords=0;partialQuoteAt=0;partialQuoteBusy=false;partialEpoch++;}
@@ -79,7 +101,7 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   return false;
  };
  function state(){
-  return {installed:installed(),installing:!!installing,progress,error,listening:!!worker||!!restartTimer,restarting:!!restartTimer,waitingForMemory,ready,skipped,
+  return {installed:installed(),installing:!!installing,progress,error,listening:!!worker||!!restartTimer,restarting:!!restartTimer,waitingForMemory,ready,skipped,health,
    downloadMB:Math.round(downloads.reduce((n,d)=>n+d.size,0)/1e6),phrases:phrases.slice(-KEEP_PHRASES),partial,suggestions};
  }
  const changed=()=>notify(state());
@@ -197,18 +219,44 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  }
  function giveUp(message){clearTimeout(quietTimer);error=message;}
  function stop(){
-  clearTimeout(quietTimer);clearTimeout(restartTimer);restartTimer=null;waitingForMemory=false;resetPartialState();
+  clearTimeout(quietTimer);clearTimeout(restartTimer);restartTimer=null;waitingForMemory=false;resetPartialState();resetHealth();
   if(worker){const w=worker;worker=null;ready=false;w.kill();}
   partial='';changed();return state();
  }
  // The studio sends audio while it listens. If it stops (closed, refreshed), listening stops after a short while.
  function quiet(){clearTimeout(quietTimer);quietTimer=setTimeout(stop,quietMs);quietTimer.unref?.();}
+ function checkAudioHealth(buffer,at=now(),forceReady=false){
+  if(!ready&&!forceReady)return;
+  if(!readyAt)readyAt=at;
+  const rms=pcmRms(buffer);
+  const rawDt=lastAudioAt?Math.max(0,at-lastAudioAt):250;
+  const dt=forceReady?rawDt:Math.min(2000,rawDt);
+  lastAudioAt=at;
+  let next=health;
+  if(rms>=QUIET_RMS){
+   lastAudibleAt=at;
+   if(rms>=SPEECH_RMS){
+    speechWithoutWordsMs+=dt;
+    if(noWordsWarnMs>0&&speechWithoutWordsMs>=noWordsWarnMs){
+     next={status:'no-words',message:'Sound is arriving, but no English words have come through for '+Math.round(noWordsWarnMs/1000)+' s. Check the sound input or gain.'};
+    }else if(health.status==='quiet'){
+     next={status:'ok',message:''};
+    }
+   }else if(health.status==='quiet'){
+    next={status:'ok',message:''};
+   }
+  }else if(quietWarnMs>0&&readyAt&&at-Math.max(readyAt,lastAudibleAt,lastWordAt)>=quietWarnMs){
+   next={status:'quiet',message:'Sound input is very quiet. Check the mixer or choose another input in Listen.'};
+  }
+  if(next.status!==health.status||next.message!==health.message){health=next;changed();}
+ }
  function audio(buffer){
   if(!worker&&!restartTimer)throw fail(409,'Listening is off.');
   quiet();
   // While the speech process starts again, audio is dropped.
   if(!worker)return {ok:true};
   if(!ready)return {ok:true};
+  checkAudioHealth(buffer,now());
   // If recognition falls more than about 3 s behind, new audio is skipped rather than queued, so it catches up.
   if(behind>=MAX_BEHIND){if(!skipped){skipped=true;changed();}return {ok:true,skipped:true};}
   if(!worker.connected){worker.emit('disconnect');throw fail(409,'Listening is off.');}
@@ -218,11 +266,11 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  }
  function receive(message){
   // Running again after a restart: an error from before no longer applies.
-  if(message.type==='ready'){ready=true;ranOnce=true;error='';changed();return;}
+  if(message.type==='ready'){ready=true;ranOnce=true;error='';readyAt=now();lastAudibleAt=0;speechWithoutWordsMs=0;health={status:'ok',message:''};changed();return;}
   if(message.type==='ack'){behind=Math.max(0,behind-1);if(skipped&&behind===0){skipped=false;changed();}return;}
   if(message.type==='error'){error=message.message;changed();return;}
-  if(message.type==='partial'){partial=message.text;hearPartial(message.text);return;}
-  if(message.type==='phrase'){partial='';resetPartialState();hear(message.text).catch(()=>{});}
+  if(message.type==='partial'){if(String(message.text||'').trim()){lastWordAt=now();speechWithoutWordsMs=0;if(health.status!=='ok')health={status:'ok',message:''};}partial=message.text;hearPartial(message.text);return;}
+  if(message.type==='phrase'){if(String(message.text||'').trim()){lastWordAt=now();speechWithoutWordsMs=0;if(health.status!=='ok')health={status:'ok',message:''};}partial='';resetPartialState();hear(message.text).catch(()=>{});}
  }
  async function matchQuote(words){
   if(!search)return null;
@@ -257,11 +305,12 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  // ("twenty" -> "twenty eight") and ranges ("1" -> "1 to 5") finish before showing.
  function hearPartial(text){
   clearTimeout(partialRefTimer);partialRefTimer=null;
-  const now=Date.now();
-  const previous=phrases.at(-1)?.text||'';
+  const at=now();
+  const ctx=activeContext(at);
+  const previous=recentPrevious(at);
   const combined=(previous+' '+text).trim();
-  const prevRefs=previous?findSpokenReferences(previous,context).references:[];
-  const said=findSpokenReferences(combined,context);
+  const prevRefs=previous?findSpokenReferences(previous,ctx).references:[];
+  const said=findSpokenReferences(combined,ctx);
   let skip=0;
   while(skip<prevRefs.length&&skip<said.references.length&&prevRefs[skip].reference===said.references[skip].reference)skip++;
   // Never emit chapter-only guesses ("John chapter 3" -> John 3:1) on partials; wait for the verse or phrase end.
@@ -269,14 +318,14 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   let trailingRef=null;
   for(const ref of fresh){
    if(ref.trailing){trailingRef=ref;continue;}
-   if(!partialSuggested.has(ref.reference))emitPartialRef(ref,now);
+   if(!partialSuggested.has(ref.reference))emitPartialRef(ref,at);
   }
   if(trailingRef&&!partialSuggested.has(trailingRef.reference)){
    const pending=trailingRef,epoch=partialEpoch;
    partialRefTimer=setTimeout(()=>{
     partialRefTimer=null;
     if(epoch!==partialEpoch||partialSuggested.has(pending.reference))return;
-    emitPartialRef(pending,Date.now());
+    emitPartialRef(pending,now());
     changed();
    },partialSettleMs);
    partialRefTimer.unref?.();
@@ -285,15 +334,15 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   // require >=4 new words in this utterance so the previous phrase's quote isn't re-triggered, and allow one in-flight search.
   const textWordCount=String(text).trim().split(/\s+/).filter(Boolean).length;
   const allTokens=combined.split(/\s+/).filter(Boolean);
-  if(search&&!partialQuoteBusy&&textWordCount>=4&&allTokens.length>=6&&(allTokens.length>=partialQuoteWords+2||allTokens.length<partialQuoteWords)&&now-partialQuoteAt>=partialQuoteIntervalMs){
-   partialQuoteWords=allTokens.length;partialQuoteAt=now;partialQuoteBusy=true;
+  if(search&&!partialQuoteBusy&&textWordCount>=4&&allTokens.length>=6&&(allTokens.length>=partialQuoteWords+2||allTokens.length<partialQuoteWords)&&at-partialQuoteAt>=partialQuoteIntervalMs){
+   partialQuoteWords=allTokens.length;partialQuoteAt=at;partialQuoteBusy=true;
    const epoch=partialEpoch,words=allTokens.slice(-QUOTE_WORDS).join(' ');
    matchQuote(words).then(hit=>{
     if(epoch!==partialEpoch)return;
     partialQuoteBusy=false;
     if(!hit||hit.reference===lastPhraseQuote||partialSuggested.has(hit.reference))return;
     partialSuggested.add(hit.reference);
-    suggest({...hit,at:Date.now()});
+    suggest({...hit,at:now()});
     changed();
    },()=>{if(epoch===partialEpoch)partialQuoteBusy=false;});
   }
@@ -303,14 +352,17 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
  // A finished phrase: references said in it, then verses quoted in it (with the phrase before, for long verses).
  async function hear(text){
   resetPartialState();
-  const at=Date.now();heard++;
-  const previous=phrases.at(-1)?.text||'';
+  const at=now();heard++;
+  if(String(text||'').trim()){lastWordAt=at;speechWithoutWordsMs=0;if(health.status!=='ok')health={status:'ok',message:''};}
+  const ctx=activeContext(at);
+  const previous=recentPrevious(at);
   phrases.push({text,at});phrases=phrases.slice(-KEEP_PHRASES);
   // A pause can split a reference ("…to Second Corinthians" | "chapter ten, verses three and four"), so the previous
   // phrase is read again with this one. A reference found twice is merged by suggest(). context is the passage open
   // before the previous phrase.
-  const said=findSpokenReferences((previous+' '+text).trim(),context);
-  context=findSpokenReferences(previous,context).context;
+  const said=findSpokenReferences((previous+' '+text).trim(),ctx);
+  context=findSpokenReferences(previous,ctx).context;
+  if(said.references.length){contextAt=at;}
   for(const ref of said.references)suggest({...ref,source:'said',at});
   const words=phrases.slice(-2).map(p=>p.text).join(' ').split(/\s+/).slice(-QUOTE_WORDS).join(' ');
   const quoted=await matchQuote(words);
@@ -323,12 +375,15 @@ export function createListener({dataDir,search,notify=()=>{},request=fetch,downl
   const index=suggestions.findIndex(s=>s.reference===item.reference&&item.at-s.at<SAME_VERSE_MS);
   let id=item.at.toString(36)+'-'+suggestions.length;
   if(index>=0){const old=suggestions.splice(index,1)[0];id=old.id;item={...item,confidence:Math.max(old.confidence,item.confidence),source:old.source==='said'?'said':item.source};}
-  suggestions.unshift({id,...item});
+  const entry={id,...item};
+  suggestions.unshift(entry);
   suggestions=suggestions.slice(0,KEEP_SUGGESTIONS);
+  if(onSuggest)try{onSuggest(entry);}catch{}
  }
- function clear(){resetPartialState();lastPhraseQuote='';suggestions=[];phrases=[];partial='';context={};error='';changed();return state();}
+ function clear(){resetPartialState();lastPhraseQuote='';suggestions=[];phrases=[];partial='';context={};contextAt=0;error='';health={status:'ok',message:''};changed();return state();}
  return {state,install,remove,start,stop,audio,clear,
-  // For tests and the studio: feed words as if they were heard (final phrase or streaming partial).
+  // For tests and the studio: feed words as if they were heard (final phrase or streaming partial), or test audio health.
   hear:text=>hear(text).then(state),
-  hearPartial:text=>{partial=text;return hearPartial(text);}};
+  hearPartial:text=>{partial=text;return hearPartial(text);},
+  noteAudioLevel:(buffer,at=now())=>{checkAudioHealth(buffer,at,true);return state();}};
 }

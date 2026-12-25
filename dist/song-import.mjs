@@ -14,8 +14,8 @@ const OPENLYRICS_LABELS={v:'Verse',c:'Chorus',b:'Bridge',p:'Pre-Chorus',e:'Endin
 // Section headings as SongSelect and most lyric sheets write them: "Verse 1", "Chorus", "Pre-Chorus 2", "Tag".
 // A section heading such as "Verse 2" or "Chorus:". Written so that no two parts can take the same spaces (two \s*
 // either side of an optional ":" made a long line of spaces take minutes), and only short lines are tried.
-const HEADING_PATTERN=/^(verse|chorus|bridge|pre-?chorus|refrain|tag|ending|intro|outro|interlude|instrumental|vamp|misc|coda|slide)(?:\s*\d+)?\s*(?::\s*)?$/i;
-const HEADING={test:text=>String(text).length<=60&&HEADING_PATTERN.test(text)};
+const HEADING_PATTERN=/^(verse|chorus|bridge|pre-?chorus|refrain|tag|ending|intro|outro|interlude|instrumental|vamp|misc|coda|slide|egbe|ese)(?:\s*\d+)?\s*(?::\s*)?$/i;
+const HEADING={test:text=>String(text).length<=60&&HEADING_PATTERN.test(String(text).normalize('NFD').replace(/[\u0300-\u036f]/g,''))};
 // Names separated by "|" (SongSelect) or "/" and ";" (EasyWorship), joined with commas. Split and trimmed, not
 // /\s*\|\s*/: that pattern rescans every long run of spaces without a separator after it.
 const joinNames=(text,separator)=>String(text||'').split(separator).map(name=>name.trim()).filter(Boolean).join(', ');

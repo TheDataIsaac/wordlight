@@ -107,12 +107,12 @@ function applyLive(summary,trust=false){
  // refusal are the companion's word, even if older: it may have restarted from the last save.
  if(live&&!trust&&summary.updated<live.updated)return;
  live=summary;clockOffset=summary.serverNow-Date.now();
- const sb=live.standby||{},blankNow=!!(live.blank||!live.count);
+ const sb=live.standby||{},blankNow=!!(live.blank||!live.count),textCleared=!!(!blankNow&&live.clearText);
  const standbyShowing=!!(blankNow&&!live.blankBlack&&(sb.hasGraphic||sb.hasObs)),blackShowing=!!(blankNow&&live.blankBlack);
- $('liveLabel').textContent=blackShowing?'BLACK':standbyShowing?'STANDBY':blankNow?'HIDDEN':'LIVE';
+ $('liveLabel').textContent=blackShowing?'BLACK':standbyShowing?'STANDBY':blankNow?'HIDDEN':textCleared?'NO WORDS':'LIVE';
  $('liveLabel').classList.toggle('hidden-screen',blankNow&&!standbyShowing);
- $('liveLabel').classList.toggle('standby-screen',standbyShowing);
- $('liveStandby').textContent=standbyShowing&&sb.label?sb.label:'';$('liveStandby').hidden=!(standbyShowing&&sb.label);
+ $('liveLabel').classList.toggle('standby-screen',standbyShowing||textCleared);
+ $('liveStandby').textContent=standbyShowing&&sb.label?sb.label:textCleared?'Background kept':'';$('liveStandby').hidden=!((standbyShowing&&sb.label)||textCleared);
  document.querySelector('.live').classList.toggle('blanked',blankNow);
  document.querySelector('.live').classList.toggle('standby',standbyShowing);
  $('livePlace').textContent=[live.showTitle,live.sceneName].filter(Boolean).join(' · ');
@@ -122,7 +122,9 @@ function applyLive(summary,trust=false){
  $('liveTheme').textContent=live.theme||'';$('liveTheme').hidden=!live.theme;
  $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';
  $('blank').textContent=live.blank&&live.count?'Show screen':'Hide screen';$('blank').classList.toggle('restore',!!(live.blank&&live.count));
- $('lowerThird').textContent='Lower third: '+(live.lowerThird?'On':'Off');$('lowerThird').classList.toggle('on',!!live.lowerThird);$('lowerThird').setAttribute('aria-pressed',String(!!live.lowerThird));
+ $('lowerThird').textContent='Lower 3rd: '+(live.lowerThird?'On':'Off');$('lowerThird').classList.toggle('on',!!live.lowerThird);$('lowerThird').setAttribute('aria-pressed',String(!!live.lowerThird));
+ $('clearText').textContent=textCleared?'Show words':'Clear words';$('clearText').classList.toggle('on',textCleared);$('clearText').setAttribute('aria-pressed',String(textCleared));
+ $('cameraOnly').textContent=live.cameraOnly?'Restore overlays':'Camera only';$('cameraOnly').classList.toggle('on',!!live.cameraOnly);$('cameraOnly').setAttribute('aria-pressed',String(!!live.cameraOnly));
  $('back').hidden=!live.backTo;$('back').textContent='‹ Back to '+live.backTo;
  paintStandby();updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
@@ -150,8 +152,9 @@ function updateButtons(){
  $('previous').disabled=none||(first&&!live.verseSteps);$('next').disabled=none||(last&&!live.verseSteps);
  $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
  $('blank').disabled=none;
- $('lowerThird').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
- for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageToggle,#stageClear,#tickerSend,#tickerStop'))b.disabled=busy||!live;
+ $('clearText').disabled=none||!!live.blank;
+ $('lowerThird').disabled=!live;$('cameraOnly').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
+ for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageFlash,#stageToggle,#stageClear,#markBtn,#tickerSend,#tickerStop'))b.disabled=busy||!live;
 }
 let standbySig='';
 function paintStandby(){
@@ -218,14 +221,14 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.tim
 // applies the command at most once and answers a retry with the first result. ----
 // Next, Previous, Hide and a tap on a slide never wait for a verse or song still loading: Hide has to work at once.
 async function command(body){
- const urgent=['next','previous','goto','blank','blackout','lower-third','standby','word','clearWords'].includes(body.action);
+ const urgent=['next','previous','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
  if(busy&&!urgent)return false;
  if(!urgent){busy=true;updateButtons();}
  body.id=commandId();
  // Anything that puts words on the screen, or shows a hidden one, carries the screen seen at the tap, so the companion
  // can refuse it if another slide or a Hide came first. So does any other command repeated after a network gap. Next,
  // Previous and Back say it with base. Hide and Blackout never carry it: they must always work.
- const reveals=['bible','song','text','send'].includes(body.action)||body.action==='blank'&&!body.blank||body.action==='blackout'&&!body.black;
+ const reveals=['bible','song','text','send'].includes(body.action)||body.action==='blank'&&!body.blank||body.action==='blackout'&&!body.black||body.action==='clear-text'&&!body.clear;
  const seen=body.seen??live?.updated;
  try{
   for(let attempt=0;;attempt++){
@@ -276,6 +279,8 @@ $('standbyPick').addEventListener('change',async ev=>{
  if(!await command({action:'standby',presetId}))paintStandby();
 });
 $('lowerThird').addEventListener('click',()=>live&&command({action:'lower-third',visible:!live.lowerThird}));
+$('clearText').addEventListener('click',()=>live&&command({action:'clear-text',clear:!live.clearText}));
+$('cameraOnly').addEventListener('click',async()=>{if(!live)return;const want=!live.cameraOnly;if(await command({action:'camera-only',on:want}))say(live.cameraOnly?'Camera only: stream overlays cleared.':'Stream overlays restored.');});
 $('back').addEventListener('click',()=>live&&command({action:'back',base:live.updated}));
 
 // ---- Send to live: everything that is picked first waits here ----
@@ -684,11 +689,63 @@ async function sendText(){
  if(await command({action:'text',heading:$('textHeading').value,body:$('textBody').value})){say('Sent to live.');$('textHeading').value='';$('textBody').value='';}
 }
 $('textForm').addEventListener('submit',ev=>{ev.preventDefault();sendText();});
-// Saved texts from the studio's Settings. A tap fills the form, ready to send; a double tap sends it.
+const BLANK_TOKEN=/\{([A-Za-z0-9 _-]{1,24})\}/g;
+function findBlanks(item){
+ const found=[],seen=new Set(),raw=[item?.heading||'',item?.body||''].join(' ');
+ for(const m of raw.matchAll(BLANK_TOKEN)){const n=m[1].trim(),k=n.toLowerCase();if(!n||seen.has(k))continue;seen.add(k);found.push(n);if(found.length>=6)break;}
+ return found;
+}
+function fillBlanks(text,vals){
+ return String(text||'').replace(BLANK_TOKEN,(w,n)=>{const v=String(vals[n.trim().toLowerCase()]||'').trim();return v||w;});
+}
 function paintQuickTexts(list){
  $('quickTexts').replaceChildren(...list.filter(t=>typeof t?.label==='string'&&t.label).map(t=>gridButton(t.label,()=>quickText(t))));
 }
+function openRemoteTemplate(t,blanks){
+ const form=$('templateFill'),target=['slide','ticker','stage'].includes(t.target)?t.target:'slide';
+ const fields=blanks.map(name=>{
+  const wrap=element('div'),lbl=element('label','',name.charAt(0).toUpperCase()+name.slice(1)),inp=element('input');
+  inp.type='text';inp.maxLength=120;inp.autocomplete='off';inp.required=true;inp.dataset.blank=name.toLowerCase();
+  wrap.append(lbl,inp);return wrap;
+ });
+ const destLbl=element('label','','Send to'),dest=element('select');
+ dest.append(option('slide','Full screen slide',target==='slide'),option('ticker','Scrolling ticker',target==='ticker'),option('stage','Stage display only',target==='stage'));
+ const row=element('div','stage-buttons'),sendBtn=element('button','primary','Send template'),cancelBtn=element('button','','Cancel');
+ sendBtn.type='submit';cancelBtn.type='button';cancelBtn.addEventListener('click',()=>{form.hidden=true;form.replaceChildren();});
+ row.append(sendBtn,cancelBtn);
+ form.replaceChildren(element('h3','',t.label),...fields,destLbl,dest,row);
+ form.hidden=false;
+ form.onsubmit=async ev=>{
+  ev.preventDefault();
+  const vals={};for(const el of form.querySelectorAll('[data-blank]'))vals[el.dataset.blank]=el.value;
+  const h=fillBlanks(t.heading||'',vals).trim(),b=fillBlanks(t.body||'',vals).trim(),where=dest.value;
+  const combined=[h,b].filter(Boolean).join(' · ');
+  let ok=false;
+  if(where==='ticker')ok=await command({action:'graphics',element:'ticker',visible:true,text:combined.slice(0,300)});
+  else if(where==='stage')ok=await command({action:'stage',message:combined.slice(0,200)});
+  else ok=await command({action:'text',heading:h,body:b});
+  if(ok){say('Sent: '+t.label);form.hidden=true;form.replaceChildren();}
+ };
+ form.querySelector('input')?.focus();
+}
 function quickText(t){
+ const blanks=findBlanks(t);
+ if(blanks.length){openRemoteTemplate(t,blanks);return;}
+ $('templateFill').hidden=true;
+ if(t.target==='ticker'){
+  const text=[t.heading,t.body].filter(Boolean).join(' · ');
+  $('tickerText').value=text;
+  if(doubleTap('quick:'+t.label)){command({action:'graphics',element:'ticker',visible:true,text:text.slice(0,300)}).then(ok=>{if(ok)say('The ticker is running.');});}
+  else say('Ready in Ticker below. Double-tap to run.');
+  return;
+ }
+ if(t.target==='stage'){
+  const text=[t.heading,t.body].filter(Boolean).join(' · ').slice(0,200);
+  $('stageMessageInput').value=text;
+  if(doubleTap('quick:'+t.label))stageCommand({message:text},'Sent to the stage screen.');
+  else say('Ready in Stage message below. Double-tap to send.');
+  return;
+ }
  $('textHeading').value=t.heading||'';$('textBody').value=t.body||'';
  if(doubleTap('quick:'+t.label))sendText();
  else say('Ready in Text on screen. Double-tap to send, or tap Send to live.');
@@ -699,7 +756,7 @@ function paintStage(){
  const m=live?.stageMessage||null;
  syncField($('stageMessageInput'),m?.text||'');
  $('stageMessageStatus').textContent=!m?'No message on stage.':m.hidden?'Message hidden from the stage screen.':'Message on the stage screen now.';
- $('stageButtons').hidden=!m;$('stageToggle').hidden=!m;$('stageClear').hidden=!m;
+ $('stageToggle').hidden=!m;$('stageClear').hidden=!m;
  $('stageToggle').textContent=m?.hidden?'Show':'Hide';
 }
 async function stageCommand(change,done){if(await command({action:'stage',...change}))say(done);}
@@ -708,6 +765,17 @@ $('stageForm').addEventListener('submit',ev=>{
  const text=$('stageMessageInput').value.trim();
  if(!text){say('Type a message first.');return;}
  $('stageMessageInput').blur();stageCommand({message:text},'Sent to the stage screen.');
+});
+$('stageFlash').addEventListener('click',()=>stageCommand({flash:true},'Stage screen flashed.'));
+$('markForm').addEventListener('submit',async ev=>{
+ ev.preventDefault();
+ const label=$('markLabel').value.trim();
+ $('markLabel').blur();
+ if(await command({action:'mark',label})){
+  $('markLabel').value='';
+  $('markStatus').textContent='Marked'+(label?': '+label:'')+' at '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'.';
+  say('Moment marked in today’s service log.');
+ }
 });
 $('stageToggle').addEventListener('click',()=>{const m=live?.stageMessage;if(m)stageCommand({hidden:!m.hidden},m.hidden?'Shown on the stage screen.':'Hidden from the stage screen.');});
 $('stageClear').addEventListener('click',()=>stageCommand({message:''},'Stage message cleared.'));

@@ -211,8 +211,8 @@ export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,see
   books.set(key,value);while(books.size>BOOKS_IN_MEMORY)books.delete(books.keys().next().value);
   return value;
  }
- // Same request and answer shape as the NKJV lookup: one verse, a range, or whole chapters of one book.
- async function passage(id,{bookId,chapter:first,verse=null,endChapter=first,endVerse=null}){
+ // Same request and answer shape as the NKJV lookup: one verse, a range, comma-separated verses, or whole chapters of one book.
+ async function passage(id,{bookId,chapter:first,verse=null,endChapter=first,endVerse=null,verses:selected=null}){
   // A verse with no end is that one verse; no verse means whole chapters.
   if(verse!==null&&endVerse===null&&endChapter===first)endVerse=verse;
   const info=CATALOG[id],b=BOOKS.get(bookId);
@@ -221,11 +221,19 @@ export function createBibleLibrary({dataDir,request=fetch,base=DOWNLOAD_BASE,see
   const ints=[first,endChapter].every(Number.isInteger)&&[verse,endVerse].every(v=>v===null||Number.isInteger(v)&&v>0);
   if(!b||!ints||first<1||endChapter<first||endChapter>b.chapters)throw fail(400,'Check the book, chapter and verses.');
   const chapters=await book(id,bookId),verses=[];
-  for(let number=first;number<=endChapter;number++){
-   const list=chapters[number-1]||[],last=list.length;
-   const from=number===first&&verse!==null?verse:1,to=number===endChapter&&endVerse!==null?endVerse:last;
-   if(from>last||to>last)throw fail(404,b.english+' '+number+' has '+last+' verses in '+info.abbreviation+'.');
-   for(let v=from;v<=to;v++)if(list[v-1])verses.push({book_id:bookId,book:b.english,chapter:number,verse:v,text:list[v-1]});
+  if(Array.isArray(selected)&&selected.length){
+   const list=chapters[first-1]||[],last=list.length;
+   for(const v of selected){
+    if(!Number.isInteger(v)||v<1||v>last)throw fail(404,b.english+' '+first+' has '+last+' verses in '+info.abbreviation+'.');
+    if(list[v-1])verses.push({book_id:bookId,book:b.english,chapter:first,verse:v,text:list[v-1]});
+   }
+  }else{
+   for(let number=first;number<=endChapter;number++){
+    const list=chapters[number-1]||[],last=list.length;
+    const from=number===first&&verse!==null?verse:1,to=number===endChapter&&endVerse!==null?endVerse:last;
+    if(from>last||to>last)throw fail(404,b.english+' '+number+' has '+last+' verses in '+info.abbreviation+'.');
+    for(let v=from;v<=to;v++)if(list[v-1])verses.push({book_id:bookId,book:b.english,chapter:number,verse:v,text:list[v-1]});
+   }
   }
   if(!verses.length)throw fail(404,'That verse is not in '+info.abbreviation+'.');
   return {verses,copyright:m.credit,source:{provider:'Installed '+m.abbreviation,bibleId:id,fetchedAt:m.installedAt}};

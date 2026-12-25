@@ -64,6 +64,15 @@ export async function bollsPassage(p,request=fetch){
  if(endChapter<first)throw new Error('The end must come after the start.');
  if(endChapter-first+1>MAX_CHAPTERS)throw new Error('Look up at most '+MAX_CHAPTERS+' chapters at a time.');
  const verses=[];let result;
+ if(Array.isArray(p.verses)&&p.verses.length){
+  result=await bollsChapter(p.book.id,first,request);
+  const last=result.verses.at(-1).verse,byNum=new Map(result.verses.map(v=>[v.verse,v]));
+  for(const num of p.verses){
+   if(num>last)throw new Error(p.book.english+' '+first+' has '+last+' verses in NKJV.');
+   const hit=byNum.get(num);if(hit)verses.push(hit);
+  }
+  return {verses,copyright:result.copyright,source:result.source};
+ }
  for(let number=first;number<=endChapter;number++){
   result=await bollsChapter(p.book.id,number,request);
   const last=result.verses.at(-1).verse,from=number===first&&verse!==null?verse:1,to=number===endChapter&&endVerse!==null?endVerse:last;

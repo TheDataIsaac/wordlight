@@ -103,7 +103,7 @@ test('Ambiguous, unknown and invalid references give clear errors instead of gue
  assert.throws(()=>parseReference('Ph 1:1'),/could be/);assert.throws(()=>parseReference('Hezekiah 1:1'),/Book not found/);
  assert.throws(()=>parseReference('Luke'),/Add a chapter/);assert.throws(()=>parseReference(''),/Enter a reference/);assert.throws(()=>parseReference('10:18'),/book name/);
  assert.throws(()=>parseReference('Luke 10-11:3'),/ambiguous/);assert.throws(()=>parseReference('Luke 10:20-18'),/end must come after/);
- assert.throws(()=>parseReference('Luke 25:1'),/24 chapters/);assert.throws(()=>parseReference('Luke 10:18,20'),/format/);assert.throws(()=>parseReference('Luke 0:1'),/Check/);
+ assert.throws(()=>parseReference('Luke 25:1'),/24 chapters/);assert.deepEqual(parseReference('Luke 10:18,20').verses,[18,20]);assert.throws(()=>parseReference('Luke 10:18,,20'),/format/);assert.throws(()=>parseReference('Luke 0:1'),/Check/);
  assert.throws(()=>parseYorubaReference('Luke 1-11'),/10 chapters/);assert.equal(parseYorubaReference('Luku10;18–20').last,20);
 });
 test('Book aliases never point to two books, and suggestions keep the typed chapter and verse',()=>{

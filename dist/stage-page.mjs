@@ -6,7 +6,7 @@ import {largestFitting} from './fit.mjs';
 
 const $=id=>document.getElementById(id);
 const onRemote=location.pathname.startsWith('/remote/');
-let stage=null,clockOffset=0,events=null,heard=Date.now(),retryTimer=null;
+let stage=null,clockOffset=0,events=null,heard=Date.now(),retryTimer=null,lastFlashAt=0,flashClearTimer=null;
 
 // The words on screen now are sized as large as fits their box (between 24 and 140 px).
 function fitNow(){
@@ -46,8 +46,18 @@ function paint(){
  if(!stage)return;
  $('title').textContent=stage.title;
  $('position').textContent=stage.position;
- $('hidden').hidden=!stage.blank;
- document.body.classList.toggle('is-hidden',stage.blank);
+ $('hidden').hidden=!(stage.blank||stage.clearText);
+ $('hidden').textContent=stage.clearText?'WORDS CLEARED':'HIDDEN';
+ document.body.classList.toggle('is-hidden',!!(stage.blank||stage.clearText));
+ // Operator attention flash: pulses the stage border for 3 s without touching the audience screen.
+ if(stage.flashAt&&stage.flashAt>lastFlashAt){
+  lastFlashAt=stage.flashAt;
+  const age=Math.abs((Date.now()+clockOffset)-stage.flashAt);
+  if(age<8000){
+   const root=document.querySelector('.stage');
+   if(root){root.classList.remove('attention-flash');void root.offsetWidth;root.classList.add('attention-flash');clearTimeout(flashClearTimer);flashClearTimer=setTimeout(()=>root.classList.remove('attention-flash'),3200);}
+  }
+ }
  $('nowLabel').textContent=stage.current?.label||'';
  paintSlide(stage.current);
  // The header reads "Next verse · John 3:17 · KJV" when the next thing is the following verse, not a slide in the deck.

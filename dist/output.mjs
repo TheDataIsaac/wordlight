@@ -88,9 +88,9 @@ function mountStage(frame,html,key=html,afterMount=null){
  ensureObserved(frame);
 }
 
-function drawStage(frame,slide,style,blank=false,words=[],standby=null,blankBlack=false){
+function drawStage(frame,slide,style,blank=false,words=[],standby=null,blankBlack=false,clearText=false){
  if(!frame)return;
- const {html,credit,key}=stageMarkup(slide,style,{blank,words,transparent:isTransparent,assetUrl,standby,blankBlack});
+ const {html,credit,key}=stageMarkup(slide,style,{blank,clearText,words,transparent:isTransparent,assetUrl,standby,blankBlack});
  mountStage(frame,html,key,f=>{
   f.querySelector('.stage-standby')?.addEventListener('error',ev=>{ev.target.hidden=true;},{once:true});
   f.querySelector('.stage-background')?.addEventListener('error',ev=>{ev.target.hidden=true;if(ev.target.nextElementSibling)ev.target.nextElementSibling.hidden=true;},{once:true});
@@ -100,9 +100,9 @@ function drawStage(frame,slide,style,blank=false,words=[],standby=null,blankBlac
  });
 }
 
-function drawLowerThird(frame,slide,style,blank,words,ltSettings){
+function drawLowerThird(frame,slide,style,blank,words,ltSettings,clearText=false){
  if(!frame)return;
- mountStage(frame,lowerThirdMarkup(slide,style,{blank,words,settings:ltSettings}));
+ mountStage(frame,lowerThirdMarkup(slide,style,{blank,clearText,words,settings:ltSettings}));
 }
 
 // Graphics come and go one by one: only what changed moves, so the logo never blinks when a title comes up.
@@ -206,10 +206,11 @@ function paintTimers(){
 function renderOutput(){
  const frame=$('#outputStage');if(!frame)return;
  const words=live.style?.highlights||live.style?.highlightWords||[];
+ const cleared=!!(!live.blank&&live.clearText);
  if(isGraphics){drawGraphics(frame);startTickers(frame,serverNow());}
  // The lower third moves up while a ticker runs along the bottom of the stream.
- else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()));
- else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack);
+ else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()),cleared);
+ else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack,cleared);
  if(!isObsOutput)drawScreenGraphics(frame);
  paintTimers();
  whenTickerEnds();

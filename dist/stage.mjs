@@ -63,18 +63,20 @@ function nextVerseSlide(verse){
 // nextLines: how much of the next slide the stage shows (1 or 2 lines, or 0 for all of it).
 // nextVerse: {label, text, second} of the following Bible verse, shown as the next slide only when the deck has
 // nothing after the slide on screen. serverNow lets each screen correct its own clock for the timer.
-export function stageState(live,message=null,{nextLines=2,nextVerse=null}={}){
+export function stageState(live,message=null,{nextLines=2,nextVerse=null,flashAt=0}={}){
  const slides=Array.isArray(live?.slides)?live.slides:[];
  const index=Number.isInteger(live?.index)?live.index:0;
  return {
   updated:Number(live?.updated)||0,
   blank:!!live?.blank,
+  clearText:!!(!live?.blank&&live?.clearText),
   title:clip(live?.showTitle,100),
   position:slides.length?(index+1)+' / '+slides.length:'',
   current:stageSlide(slides[index],live?.style||{}),
   next:slides[index+1]?stageSlide(slides[index+1]):slides[index]?nextVerseSlide(nextVerse):null,
   timer:timerSummary(live?.timer),
   message:message?.text&&!message.hidden?{text:clip(message.text,200),at:Number(message.at)||0}:null,
+  flashAt:Number(flashAt)||0,
   nextLines:STAGE_NEXT_LINES.includes(nextLines)?nextLines:2,
   serverNow:Date.now()
  };

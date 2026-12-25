@@ -204,8 +204,8 @@ const sameStandby=(a,b)=>{const x=cleanStandby(a),y=cleanStandby(b);return x.id=
 const sameValue=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
 export const sameDeck=(a,b)=>a.slides.length===b.slides.length&&sameValue(a.slides,b.slides)&&(a.showId||'')===(b.showId||'')&&(a.sceneId||'')===(b.sceneId||'');
 const SAME_PART={
- // What the audience reads: the slides, which one is up, and whether it is hidden.
- screen:(a,b)=>a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&sameDeck(a,b),
+ // What the audience reads: the slides, which one is up, and whether it is hidden or has its words cleared.
+ screen:(a,b)=>a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&!!a.clearText===!!b.clearText&&sameDeck(a,b),
  look:(a,b)=>sameValue(a.style,b.style),
  timer:(a,b)=>sameValue(a.timer,b.timer),
  lowerThird:(a,b)=>sameValue(a.lowerThird,b.lowerThird),
@@ -227,7 +227,7 @@ export function freshSince(live,base,parts=['screen']){
 export function liveOpParts(op){
  const parts=['timer','lowerThird','graphics','standby'].filter(part=>op[part]!==undefined);
  if(op.highlights!==undefined)parts.push('look');
- if(op.highlights!==undefined||['index','blank','blankBlack'].some(key=>op[key]!==undefined))parts.push('screen');
+ if(op.highlights!==undefined||['index','blank','blankBlack','clearText'].some(key=>op[key]!==undefined))parts.push('screen');
  return parts;
 }
 // A Hide or Blackout is never refused, however old the screen it was pressed on. This makes it a change to the screen as
@@ -235,11 +235,11 @@ export function liveOpParts(op){
 // change does not hide, so it can be refused.
 export function lateHide(live,op,base){
  if(op.index!==undefined||op.blank===false||(op.blank!==true&&op.blankBlack!==true))return null;
- const hide={blank:true,blankBlack:op.blankBlack===true||!!(live.blank&&live.blankBlack)};
+ const hide={blank:true,blankBlack:op.blankBlack===true||!!(live.blank&&live.blankBlack),clearText:false};
  for(const part of ['timer','lowerThird','graphics','standby'])if(op[part]!==undefined&&freshSince(live,base,[part]))hide[part]=op[part];
  return hide;
 }
-// Applies a small live screen delta (next slide, hide/show, standby, timer, lower third, graphics, lit words)
+// Applies a small live screen delta (next slide, hide/show, clearText, standby, timer, lower third, graphics, lit words)
 // without cloning or resending the whole slide deck. Returns a new live object sharing unchanged slides.
 export function applyLiveOp(live,op){
  if(!live||!Array.isArray(live.slides)||!op||typeof op!=='object')return null;
@@ -248,10 +248,14 @@ export function applyLiveOp(live,op){
   const idx=Number(op.index);
   if(!Number.isInteger(idx)||idx<0||(live.slides.length>0&&idx>=live.slides.length)||(live.slides.length===0&&idx!==0))return null;
   next.index=idx;
+  // Moving to another slide brings the new slide's words back automatically unless explicitly cleared.
+  if(op.clearText===undefined)next.clearText=false;
  }
  if(op.blank!==undefined)next.blank=!!op.blank;
  if(op.blankBlack!==undefined)next.blankBlack=!!op.blankBlack;
  else if(op.blank===false)next.blankBlack=false;
+ if(op.clearText!==undefined)next.clearText=!!op.clearText;
+ if(next.blank)next.clearText=false;
  if(op.standby!==undefined)next.standby=cleanStandby(op.standby);
  if(op.timer!==undefined)next.timer=op.timer;
  if(op.lowerThird!==undefined)next.lowerThird=op.lowerThird;
@@ -278,6 +282,7 @@ export function diffLiveOp(prev,next){
  if(next.index!==prev.index)op.index=next.index;
  if(next.blank!==prev.blank)op.blank=!!next.blank;
  if(!!next.blankBlack!==!!prev.blankBlack)op.blankBlack=!!next.blankBlack;
+ if(!!next.clearText!==!!prev.clearText)op.clearText=!!next.clearText;
  if(!sameStandby(prev.standby,next.standby))op.standby=cleanStandby(next.standby);
  if(!sameValue(next.timer,prev.timer))op.timer=next.timer;
  if(!sameValue(next.lowerThird,prev.lowerThird))op.lowerThird=next.lowerThird;

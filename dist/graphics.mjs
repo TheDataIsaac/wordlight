@@ -10,14 +10,14 @@ const num=(v,fallback,min,max)=>v!==''&&v!=null&&Number.isFinite(Number(v))?Math
 const pick=(v,list,fallback)=>list.includes(v)?v:fallback;
 const color=(v,fallback)=>/^#[0-9a-f]{6}$/i.test(v||'')?v.toLowerCase():fallback;
 const asset=v=>typeof v==='string'&&ASSET_ID.test(v)?v:'';
-export const GRAPHICS_LIMITS={logoSize:[40,900],timerSize:[24,400],margin:[0,1800],marginY:[0,1000],opacity:[0,100],titleLength:120,subtitleLength:160,cardSize:[40,250],minutes:[0,1440],tickerLength:300,tickerSpeed:[40,400],tickerPasses:[0,20],tickerSize:[50,200]};
+export const GRAPHICS_LIMITS={logoSize:[40,900],timerSize:[24,400],margin:[0,1800],marginY:[0,1000],opacity:[0,100],titleLength:120,subtitleLength:160,cardSize:[40,250],minutes:[0,1440],tickerLength:300,tickerSpeed:[40,400],tickerPasses:[0,20],tickerSize:[50,200],autoHideSeconds:[0,300]};
 const SAVED_ID=/^[A-Za-z0-9_-]{1,44}$/;
 // Words on a box or on their own: the title and the name are the same thing with a different usual place.
 function cleanWords(raw,position,what){
  const L=GRAPHICS_LIMITS,title=typeof raw?.title==='string'?raw.title:'',subtitle=typeof raw?.subtitle==='string'?raw.subtitle:'';
  if(title.length>L.titleLength||subtitle.length>L.subtitleLength)throw new Error('The '+what+' allows '+L.titleLength+' characters for the first line and '+L.subtitleLength+' for the second.');
  const margin=num(raw?.margin,80,...L.margin);
- return {visible:raw?.visible===true&&!!(title.trim()||subtitle.trim()),title,subtitle,position:pick(raw?.position,GRAPHICS_POSITIONS,position),margin,marginY:num(raw?.marginY,margin,...L.marginY),box:raw?.box!==false,color:color(raw?.color,'#0b1520'),size:num(raw?.size,100,...L.cardSize)};
+ return {visible:raw?.visible===true&&!!(title.trim()||subtitle.trim()),title,subtitle,position:pick(raw?.position,GRAPHICS_POSITIONS,position),margin,marginY:num(raw?.marginY,margin,...L.marginY),box:raw?.box!==false,color:color(raw?.color,'#0b1520'),size:num(raw?.size,100,...L.cardSize),autoHideSeconds:num(raw?.autoHideSeconds,0,...L.autoHideSeconds)};
 }
 // The ticker: one line of words that scrolls along the bottom (or the top) in a band, like a news crawl. It starts at
 // startedAt (the companion's clock), runs `passes` times and then goes away by itself; 0 passes runs until switched off.

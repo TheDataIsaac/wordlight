@@ -54,7 +54,8 @@ export function textSlideMarkup(slide,colors,words,assetUrl=id=>'/api/assets/'+i
  return '<div class="'+classes+'" data-fit="'+f.fit+'" data-fit-pad="'+f.fitPadding+'" style="'+layoutStyle+'">'+inner+'</div><div class="slide-footer"><span>'+esc(f.footer)+'</span><span>'+(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>';
 }
 
-export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,assetUrl=id=>'/api/assets/'+id,emptyHint='',standby=null,blankBlack=false}={}){
+export function stageMarkup(slide,style,{blank=false,clearText=false,words=[],transparent=false,assetUrl=id=>'/api/assets/'+id,emptyHint='',standby=null,blankBlack=false}={}){
+ const wordsCleared=!blank&&!!clearText;
  const scopedWords=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
  const f=slide?.type==='text'?cleanTextSlide(slide.format):null;
  const mergedStyle=f?{...style,...(f.theme?{theme:f.theme}:{}),...(f.font?{font:f.font}:{})}:style;
@@ -66,54 +67,57 @@ export function stageMarkup(slide,style,{blank=false,words=[],transparent=false,
  const note=slide?.note;
  const highlights=scopedWords.length?scopedWords:(note?[{word:note.word,color:safeColor(note.color)||colors.accent}]:[]);
  const noteColor=safeColor(note?.color)||highlights.find(h=>h?.word?.toLowerCase()===note?.word?.toLowerCase())?.color||colors.accent;
- const credit=slide?.type==='text'?slide.format?.attribution:[mergedStyle.scriptureAttribution,slide?.second?mergedStyle.secondAttribution:''].filter(Boolean).join(' · ');
+ const credit=wordsCleared?'':(slide?.type==='text'?slide.format?.attribution:[mergedStyle.scriptureAttribution,slide?.second?mergedStyle.secondAttribution:''].filter(Boolean).join(' · '));
  // Split image layouts render their picture inside the layout column instead of full-bleed behind the text.
  const isSplitImg=f&&(f.layout==='image-left'||f.layout==='image-right');
  const slidePicture=!blank&&f&&!isSplitImg?assetId(f.image):'',slidePictureFit=f?.imageFit==='cover'?'cover':'contain';
  const standbyImage=blank&&!transparent&&!blankBlack?assetId(standby?.assetId):'';
  const image=!blank&&!transparent&&slide&&/^[a-f0-9]{16}$/.test(mergedStyle.backgroundAssetId||'')&&!(f&&safeColor(f.background))?mergedStyle.backgroundAssetId:'';
  const dim=Math.max(0,Math.min(80,Number(mergedStyle.backgroundDim)||0));
- const scrimBack=f&&!blank&&(f.scrim==='gradient-bottom'||f.scrim==='gradient-full')
+ const scrimBack=f&&!blank&&!wordsCleared&&(f.scrim==='gradient-bottom'||f.scrim==='gradient-full')
   ?'<div class="stage-scrim stage-scrim-'+f.scrim+'" style="--scrim-rgb:'+hexRgb(f.scrimColor||colors.bg)+';--scrim-alpha:'+(f.scrimOpacity/100).toFixed(2)+'"></div>'
   :'';
- const html='<div class="stage-canvas '+(blank?'blank':'')+(standbyImage?' has-standby':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'
+ const html='<div class="stage-canvas '+(blank?'blank':'')+(wordsCleared?' text-cleared':'')+(standbyImage?' has-standby':'')+(image?' has-background':'')+(slidePicture?' has-picture':'')+(transparent?' transparent-canvas':'')+'" style="'+custom+';--slide-font:'+font.replaceAll('"','')+'">'
   +(standbyImage?'<img class="stage-standby" decoding="sync" alt="" src="'+esc(assetUrl(standbyImage))+'">':'')
   +(image?'<img class="stage-background" decoding="sync" alt="" src="'+esc(assetUrl(image))+'"><div class="stage-dim" style="opacity:'+dim/100+'"></div>':'')
   +(slidePicture?'<img class="text-picture fit-'+slidePictureFit+'" decoding="sync" alt="" src="'+esc(assetUrl(slidePicture))+'">':'')
   +scrimBack
   +'<div class="stage-inner">'
-  +(slide?.type==='text'
+  +(wordsCleared?'':(slide?.type==='text'
    ?textSlideMarkup(slide,colors,scopedWords,assetUrl)
    :(slide
     ?'<div class="slide-kicker">'+esc(mergedStyle.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(mergedStyle.fit?' fit-mode':'')+'" data-fit="'+!!mergedStyle.fit+'" data-fit-pad="'+fitPadding(mergedStyle.fitPadding)+'" style="--fit-pad:'+fitPadding(mergedStyle.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'px;font-weight:'+(mergedStyle.bold?'700':'400')+';font-style:'+(mergedStyle.italic?'italic':'normal')+'">'+highlightHtml(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlightHtml(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'
      +(note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlightHtml(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+esc(note.original)+'</div>':'')+'<div class="study-meta">'+esc([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+esc(note.meaning)+'</p>':'')+'</div>':'')
      +'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(mergedStyle.referenceSize)+'px'+(safeColor(mergedStyle.referenceColor)?';color:'+safeColor(mergedStyle.referenceColor)+';opacity:1':'')+'"><span>'+esc(slide.reference)+' &nbsp; <span class="scripture-version">'+esc(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+esc(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>'
-    :'<div class="empty-stage">'+esc(emptyHint)+'</div>'))
+    :'<div class="empty-stage">'+esc(emptyHint)+'</div>')))
   +'</div></div>';
  return {html,credit:credit||'',key:html+'|'+(credit||'')};
 }
 
-export function lowerThirdMarkup(slide,style,{blank=false,words=[],settings=null}={}){
- const lt=cleanLowerThird(settings),content=blank||!lt.visible?null:lowerThirdContent(slide,style);
+export function lowerThirdMarkup(slide,style,{blank=false,clearText=false,words=[],settings=null}={}){
+ const lt=cleanLowerThird(settings),hidden=blank||clearText||!lt.visible,content=hidden?null:lowerThirdContent(slide,style,{showSecond:lt.showSecond});
  const scopedWords=words.filter(h=>typeof h==='string'||(h.slideId||'')===(slide?.sourceId||''));
  const t=THEMES[style.theme]||THEMES.midnight,accent=safeColor(slide?.format?.accent)||safeColor(style.accent)||t.accent;
  const font=(FONTS[(slide?.type==='text'&&slide.format?.font)||style.font]||FONTS.serif).css;
  const h=text=>highlightHtml(text,scopedWords.length?scopedWords:(slide?.note?[{word:slide.note.word,color:safeColor(slide.note.color)||accent}]:[]),accent);
- const reference=lt.showReference?[content?.reference,content?.translation].filter(Boolean).join(' · '):'';
+ const second=lt.showSecond&&content?.secondText?lowerThirdFlow(content.secondText,slide):'';
+ const versionLine=[content?.translation,second&&content?.secondTranslation?content.secondTranslation:''].filter(Boolean).join(' · ');
+ const reference=lt.showReference?[content?.reference,versionLine].filter(Boolean).join(' · '):'';
  const f=slide?.type==='text'?cleanTextSlide(slide.format):null,weight=b=>b?'700':'400',slant=i=>i?'italic':'normal';
  const bodyStyle='font-weight:'+weight(f?f.bold:style.bold)+';font-style:'+slant(f?f.italic:style.italic);
  const headingStyle=f?'font-weight:'+weight(f.headingBold)+';font-style:'+slant(f.headingItalic):'';
  const subtitleStyle=f?'font-weight:'+weight(f.subtitleBold)+';font-style:'+slant(f.subtitleItalic):'';
  const cleanBody=content?.text?(f?.markdown&&!slide?.song?stripMarkdown(content.text,{bullet:'• ',join:' · '}):lowerThirdFlow(content.text,slide)):'';
- const band=content&&(content.heading||content.subtitle||cleanBody||reference||content.credit)
+ const band=content&&(content.heading||content.subtitle||cleanBody||second||reference||content.credit)
   ?'<div class="lower-band" data-fit="'+lt.fit+'" data-base-size="'+lt.fontSize+'" data-band-height="'+lt.height+'" style="'+lowerThirdBandStyle(lt)+';font-size:'+lt.fontSize+'px;text-align:'+(lt.align==='right'?'right':lt.align==='left'?'left':'center')+'">'
    +(content.heading?'<div class="lower-heading" style="'+headingStyle+'">'+h(content.heading)+'</div>':'')
    +(content.subtitle?'<div class="lower-subtitle" style="'+subtitleStyle+'">'+h(content.subtitle)+'</div>':'')
    +(cleanBody?'<div class="lower-text'+(slide?.song?' lower-lines':'')+'" style="'+bodyStyle+'">'+h(cleanBody)+'</div>':'')
+   +(second?'<div class="lower-second" dir="auto">'+h(second)+'</div>':'')
    +(content.detail?'<div class="lower-detail">'+esc(lowerThirdFlow(content.detail))+'</div>':'')
    +(reference?'<div class="lower-ref" style="font-size:'+lowerReferenceSize(style.lowerReferenceSize)+'px">'+esc(reference)+'</div>':'')
    +(content.credit?'<div class="lower-credit">'+esc(content.credit)+(content.credit.includes('CC BY-SA')?' · open.bible · creativecommons.org/licenses/by-sa/4.0':'')+'</div>':'')
   +'</div>'
   :'';
- return '<div class="stage-canvas lower-canvas'+(blank||!lt.visible?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>';
+ return '<div class="stage-canvas lower-canvas'+(hidden?' blank':'')+'" style="--accent:'+accent+';--slide-font:'+font.replaceAll('"','')+'">'+band+'</div>';
 }

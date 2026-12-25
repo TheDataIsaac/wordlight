@@ -15,7 +15,7 @@ let hooks=null;
 let obsStatus=null;
 // What the operator has typed but not saved yet, kept across redraws of the dialog.
 const obsForm={url:null,password:'',rules:null,enabled:null};
-const quickForm={label:'',heading:'',body:''};
+const quickForm={label:'',heading:'',body:'',target:'slide'};
 const standbyForm={name:'',assetId:'',obsScene:''};
 let editingStandbyId='';
 let obsNote='',obsBusy=false;
@@ -174,24 +174,26 @@ async function saveStandbyPreset(){
 }
 
 // ---- Quick-text presets ----
+const TARGET_LABELS={slide:'Slide',ticker:'Ticker',stage:'Stage'};
 function paintQuickTexts(){
  const box=$('quickTextsSection');if(!box)return;
  const list=hooks.settings().quickTexts||[],full=list.length>=MAX_QUICK_TEXTS;
  const preview=t=>[t.heading,t.body].filter(Boolean).join(' · ');
- box.innerHTML='<h3>Quick text</h3><p class="small-note">Shared with the phone remote for one-tap announcements.</p>'+
-  (list.length?'<ul class="quick-text-list">'+list.map(t=>'<li class="quick-text-row"><div class="quick-text-words"><strong>'+e(t.label)+'</strong><span>'+e(preview(t))+'</span></div><button class="button" type="button" data-extras="qt-send" data-qt="'+e(t.id)+'">Send</button><button class="button" type="button" data-extras="qt-remove" data-qt="'+e(t.id)+'">Remove</button></li>').join('')+'</ul>':'<p class="small-note">No quick texts yet.</p>')+
+ box.innerHTML='<h3>Quick text &amp; templates</h3><p class="small-note">Shared with the phone remote for one-tap announcements. Put blanks like <code>{plate}</code> or <code>{name}</code> inside the words to fill them in when sending.</p>'+
+  (list.length?'<ul class="quick-text-list">'+list.map(t=>'<li class="quick-text-row"><div class="quick-text-words"><strong>'+e(t.label)+'</strong> <small class="settings-optional">'+e(TARGET_LABELS[t.target]||'Slide')+'</small><span>'+e(preview(t))+'</span></div><button class="button" type="button" data-extras="qt-send" data-qt="'+e(t.id)+'">Send</button><button class="button" type="button" data-extras="qt-remove" data-qt="'+e(t.id)+'">Remove</button></li>').join('')+'</ul>':'<p class="small-note">No quick texts yet.</p>')+
   (full?'<p class="small-note">That is the most (12). Remove one to add another.</p>':
-  '<div class="quick-text-add"><input class="input" id="qtLabel" maxlength="40" placeholder="Button label" aria-label="Button label" value="'+e(quickForm.label)+'"><input class="input" id="qtHeading" maxlength="120" placeholder="Heading (optional)" aria-label="Heading" value="'+e(quickForm.heading)+'"><input class="input" id="qtBody" maxlength="500" placeholder="Words on screen" aria-label="Words on screen" value="'+e(quickForm.body)+'"><button class="button" type="button" data-extras="qt-add">Add</button></div>');
+  '<div class="quick-text-add"><input class="input" id="qtLabel" maxlength="40" placeholder="Button label" aria-label="Button label" value="'+e(quickForm.label)+'"><input class="input" id="qtHeading" maxlength="120" placeholder="Heading (optional)" aria-label="Heading" value="'+e(quickForm.heading)+'"><input class="input" id="qtBody" maxlength="500" placeholder="Words (e.g. Car {plate} blocking gate)" aria-label="Words on screen" value="'+e(quickForm.body)+'"><select id="qtTarget" aria-label="Send to"><option value="slide"'+(quickForm.target==='slide'?' selected':'')+'>Slide</option><option value="ticker"'+(quickForm.target==='ticker'?' selected':'')+'>Ticker</option><option value="stage"'+(quickForm.target==='stage'?' selected':'')+'>Stage</option></select><button class="button" type="button" data-extras="qt-add">Add</button></div>');
  for(const [id,key] of [['qtLabel','label'],['qtHeading','heading'],['qtBody','body']])$(id)?.addEventListener('input',ev=>{quickForm[key]=ev.target.value;});
+ $('qtTarget')?.addEventListener('change',ev=>{quickForm.target=ev.target.value;});
  $('qtBody')?.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();addQuickText();}});
 }
 function addQuickText(){
- const label=quickForm.label.trim(),heading=quickForm.heading.trim(),body=quickForm.body.trim(),list=hooks.settings().quickTexts||[];
+ const label=quickForm.label.trim(),heading=quickForm.heading.trim(),body=quickForm.body.trim(),target=quickForm.target||'slide',list=hooks.settings().quickTexts||[];
  if(!label)return hooks.toast('Give the quick text a button label.');
  if(!heading&&!body)return hooks.toast('Type the words to show.');
  if(list.length>=MAX_QUICK_TEXTS)return hooks.toast('That is the most (12). Remove one to add another.');
- quickForm.label='';quickForm.heading='';quickForm.body='';
- hooks.changeSettings({quickTexts:[...list,{id:'qt'+Date.now().toString(36),label,heading,body}]});
+ quickForm.label='';quickForm.heading='';quickForm.body='';quickForm.target='slide';
+ hooks.changeSettings({quickTexts:[...list,{id:'qt'+Date.now().toString(36),label,heading,body,target}]});
 }
 
 // ---- OBS WebSocket scene sync ----
@@ -379,8 +381,9 @@ function paintDiagnostics(){
  const checks=diagData?.readiness||[],open=box.querySelector('details')?.open;
  box.innerHTML='<h3>Before the service</h3>'+
   (diagError?'<p class="small-note status-error">'+e(diagError)+'</p>':!diagData?'<p class="small-note">Checking…</p>':
-  '<ul class="readiness-list">'+checks.map(c=>{const status=['ok','warn','info'].includes(c.status)?c.status:'info';return '<li class="readiness-row"><span class="readiness-dot '+status+'" role="img" aria-label="'+STATUS_WORD[status]+'"></span><strong>'+e(c.label)+'</strong><span>'+e(c.detail)+'</span></li>';}).join('')+'</ul>')+
-  '<div class="remote-actions"><button class="button" type="button" id="copyProblemReport" data-extras="diag-copy"'+(diagData?.report?'':' disabled')+'>Copy problem report</button><button class="button" type="button" data-extras="diag-refresh">Refresh</button><span class="small-note diag-copy-note" role="status">'+e(copyNote)+'</span></div>'+
+  '<ul class="readiness-list">'+checks.map(c=>{const status=['ok','warn','info'].includes(c.status)?c.status:'info';return '<li class="readiness-row"><span class="readiness-dot '+status+'" role="img" aria-label="'+STATUS_WORD[status]+'"></span><strong>'+e(c.label)+'</strong><span>'+e(c.detail)+'</span></li>';}).join('')+'</ul>'+
+  (diagData.network?.dualWarning?'<p class="small-note status-error">Note: Both Wi-Fi and Ethernet are active. If you use NDI, turn Wi-Fi off so NDI stays steady.</p>':''))+
+  '<div class="remote-actions"><button class="button" type="button" id="copyProblemReport" data-extras="diag-copy"'+(diagData?.report?'':' disabled')+'>Copy problem report</button><button class="button" type="button" data-extras="diag-refresh">Refresh</button><button class="button" type="button" data-action="service-log-open">Service log</button><span class="small-note diag-copy-note" role="status">'+e(copyNote)+'</span></div>'+
   (diagData?.report?'<details class="diag-details"'+(open?' open':'')+'><summary>View report</summary><pre class="diag-report">'+e(diagData.report)+'</pre></details>':'')+
   '<p class="small-note">The report has versions, screens and recent errors, never passwords or show contents. Send it to whoever helps you with Wordlight.</p>';
 }

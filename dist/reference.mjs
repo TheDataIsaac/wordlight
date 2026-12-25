@@ -54,11 +54,32 @@ export function parseReference(input){
  if(!parts.tail)throw new Error('Add a chapter, such as '+book.english+' 1.');
  // Accept "10;18", "10 : 18", "18 to 20" and Unicode dashes, but nothing that changes what was meant.
  // Typed in a hurry: "3 16", "3.16" and "13 4 7" mean 3:16, 3:16 and 13:4-7.
- const tail=parts.tail.replace(/(\d)\s*to\s*(\d)/gi,'$1-$2').replace(/\s*([:;-])\s*/g,'$1')
-  .replace(/^(\d+)[ .](\d+(?:-\d+)?)(?: (\d+))?$/,(all,chapter,verse,to)=>chapter+':'+verse+(to?'-'+to:''));
- // One-chapter books have only verses, so "Jude 5" and "Jude 3-5" are verses. "Jude 1" stays the whole book.
+ const tail=parts.tail.replace(/(\d)\s*to\s*(\d)/gi,'$1-$2').replace(/\s*([:;,-])\s*/g,'$1')
+  .replace(/^(\d+)[ .](\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)(?: (\d+))?$/,(all,chapter,verse,to)=>chapter+':'+verse+(to?'-'+to:''));
+ // One-chapter books have only verses, so "Jude 5", "Jude 3-5" and "Jude 1,24-25" are verses. "Jude 1" stays the whole book.
  const single=book.chapters===1&&!/[:;]/.test(tail)&&tail!=='1';
- const m=(single?'1:'+tail:tail).match(/^(\d+)(?:[:;](\d+))?(?:-(?:(\d+)[:;])?(\d+))?$/);
+ const normalizedTail=single?'1:'+tail:tail;
+ // Non-contiguous verse lists within one chapter, such as "Genesis 1:1,5,7" or "Romans 8:1, 28-30".
+ if(normalizedTail.includes(',')){
+  const listMatch=normalizedTail.match(/^(\d+)[:;](\d+(?:-\d+)?(?:,\d+(?:-\d+)?)+)$/);
+  if(!listMatch)throw new Error('Check the reference format. List verses in one chapter like Genesis 1:1, 5, 7 or Romans 8:1, 28-30.');
+  const chapter=Number(listMatch[1]);
+  if(chapter<1||chapter>book.chapters)throw new Error('Check the chapter and verse range. '+book.english+' has '+book.chapters+' chapter'+(book.chapters===1?'':'s')+'.');
+  const rawParts=listMatch[2].split(',');
+  if(rawParts.length>30)throw new Error('List up to 30 verse ranges at a time.');
+  const verses=[],seen=new Set(),formatted=[];
+  for(const seg of rawParts){
+   const sm=seg.match(/^(\d+)(?:-(\d+))?$/);
+   const start=Number(sm[1]),end=sm[2]?Number(sm[2]):start;
+   if(start<1||end<start)throw new Error('Check the chapter and verse range. The end must come after the start.');
+   if(end-start>200)throw new Error('Check the chapter and verse range.');
+   formatted.push(end>start?start+'-'+end:String(start));
+   for(let v=start;v<=end;v++){if(!seen.has(v)){seen.add(v);verses.push(v);}}
+  }
+  const minVerse=Math.min(...verses),maxVerse=Math.max(...verses);
+  return {book,chapter,verse:minVerse,endChapter:chapter,endVerse:maxVerse,verses,reference:book.english+' '+chapter+':'+formatted.join(', ')};
+ }
+ const m=normalizedTail.match(/^(\d+)(?:[:;](\d+))?(?:-(?:(\d+)[:;])?(\d+))?$/);
  if(!m)throw new Error('Check the reference format. Separate chapter and verse with “:” and ranges with “-”. '+EXAMPLE);
  const [chapter,verse,toChapter,toNumber]=m.slice(1).map(v=>v===undefined?null:Number(v));
  if(verse===null&&toChapter!==null)throw new Error('Check the range: “'+parts.tail+'” is ambiguous. Write it as '+book.english+' '+chapter+':1-'+toChapter+':'+toNumber+'.');
@@ -70,6 +91,19 @@ export function parseReference(input){
  if(chapter>book.chapters||endChapter>book.chapters)throw new Error('Check the chapter and verse range. '+book.english+' has '+book.chapters+' chapter'+(book.chapters===1?'':'s')+'.');
  const end=endVerse!==null&&(endChapter!==chapter||endVerse!==verse)?'-'+(endChapter!==chapter?endChapter+':':'')+endVerse:endVerse===null&&endChapter!==chapter?'-'+endChapter:'';
  return {book,chapter,verse,endChapter,endVerse,reference:book.english+' '+chapter+(verse!==null?':'+verse:'')+end};
+}
+// Keeps only the requested verses (in the order asked) when a parsed reference used commas like "Genesis 1:1, 5, 7".
+export function filterSelectedVerses(verses,parsed,versionLabel=''){
+ if(!Array.isArray(parsed?.verses)||!parsed.verses.length)return verses;
+ const byNum=new Map();
+ for(const v of Array.isArray(verses)?verses:[])if(v&&v.chapter===parsed.chapter)byNum.set(v.verse,v);
+ const picked=[];
+ for(const num of parsed.verses){
+  const found=byNum.get(num);
+  if(!found)throw Object.assign(new Error(parsed.book.english+' '+parsed.chapter+':'+num+' was not found'+(versionLabel?' in '+versionLabel:'')+'.'),{status:404});
+  picked.push(found);
+ }
+ return picked;
 }
 // Suggestions while typing. The chapter and verse typed so far are kept when a book is chosen.
 export function suggestBooks(input){

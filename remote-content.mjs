@@ -6,7 +6,7 @@
 import {cleanDraft,snapshot,cleanTextSlide,getHighlights,nextHighlightColor} from './dist/core.mjs';
 import {songSlides,matchedSlide,songSlideId} from './dist/songs.mjs';
 import {applyBiblePassage,activeShow} from './dist/library.mjs';
-import {BIBLE_BOOKS,parseReference} from './dist/reference.mjs';
+import {BIBLE_BOOKS,parseReference,filterSelectedVerses} from './dist/reference.mjs';
 import {VERSE_COUNTS} from './dist/versification.mjs';
 import {TRANSLATIONS,adjacentVerse,adjacentByChapter} from './dist/scripture.mjs';
 import {lookupYoruba} from './dist/yoruba.mjs';
@@ -26,13 +26,13 @@ export function bibleBooks(){return BIBLE_BOOKS.map(b=>({id:b.id,name:b.english,
 export function phoneReference(input,onScreen=null){
  let text=String(input??'').trim().replace(/\s+/g,' ');
  if(text.length>100)throw fail(400,'That reference is too long.');
- const numbers=text.match(/^(\d+)(?:[:; ](\d+))?(?:-(\d+))?$/);
- if(numbers){
+ const numbers=text.match(/^(\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/);
+ const colonNums=text.match(/^(\d+)[:; ](\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)$/);
+ if(numbers||colonNums){
   if(!onScreen)throw fail(400,'Add the book name, such as John 3:16.');
-  const [,first,second,to]=numbers;
-  text=onScreen.bookId+' '+(second?first+':'+second:onScreen.chapter+':'+first)+(to?'-'+to:'');
+  text=colonNums?onScreen.bookId+' '+colonNums[1]+':'+colonNums[2]:onScreen.bookId+' '+onScreen.chapter+':'+numbers[1];
  }
- const spaced=text.match(/^(.*[^\d\s]\s*\d+) (\d+(?:-\d+)?)(?: (\d+))?$/);
+ const spaced=text.match(/^(.*[^\d\s]\s*\d+) (\d+(?:-\d+)?(?:,\s*\d+(?:-\d+)?)*)(?: (\d+))?$/);
  if(spaced)text=spaced[1]+':'+spaced[2]+(spaced[3]?'-'+spaced[3]:'');
  return parseReference(text);
 }
@@ -70,12 +70,15 @@ export function createBibleLookup({bibles,apiBible,search=null,request=fetch}){
   return online(yoruba?'https://bible.helloao.org/api/yor_bib/'+yoruba[1]+'/'+yoruba[2]+'.simple.json':'https://bible-api.com'+path);
  }
  async function lookup(version,p){
-  const range={bookId:p.book.id,chapter:p.chapter,verse:p.verse,endChapter:p.endChapter,endVerse:p.endVerse};
+  const range={bookId:p.book.id,chapter:p.chapter,verse:p.verse,endChapter:p.endChapter,endVerse:p.endVerse,...(p.verses?{verses:p.verses}:{})};
   if(AO_KEY.test(version))return lookupAO(version,p.reference,get);
   if(await bibles.installed(version))return bibles.passage(version,range);
   if(version==='nkjv')return await nkjvKey()?apiBible.passage(range):bollsPassage(p);
   if(version==='oycb')return lookupYoruba(p.reference,get);
-  return online('https://bible-api.com/'+encodeURIComponent(p.reference)+'?translation='+version+'&single_chapter_book_matching=indifferent');
+  const fetchRef=p.verses?p.book.english+' '+p.chapter+':'+p.verse+(p.endVerse>p.verse?'-'+p.endVerse:''):p.reference;
+  const data=await online('https://bible-api.com/'+encodeURIComponent(fetchRef)+'?translation='+version+'&single_chapter_book_matching=indifferent');
+  if(p.verses&&Array.isArray(data?.verses))return {...data,verses:filterSelectedVerses(data.verses,p,version.toUpperCase())};
+  return data;
  }
  return {
   // Versions pinned in the studio come first, in their order, then the rest with those installed on the laptop first:

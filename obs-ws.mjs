@@ -384,6 +384,14 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
    }catch(err){throw fail(err.status===400?400:502,err.message);}
    finally{link.close();}
   },
+  // Non-blocking OBS stream elapsed time in ms (for service log YouTube chapters). Returns null when not streaming or unavailable.
+  async getStreamElapsedMs(){
+   if(!connected||!session)return null;
+   try{
+    const data=await session.request('GetStreamStatus');
+    return data?.outputActive&&Number.isFinite(Number(data.outputDuration))?Math.max(0,Math.round(Number(data.outputDuration))):null;
+   }catch{return null;}
+  },
   close(){stopped=true;disconnect();}
  };
 }

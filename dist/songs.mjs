@@ -13,9 +13,10 @@ export const SONG_LIMITS={songsPerShow:60,sections:200,pagesPerSection:60,arrang
  titleLength:300,metaLength:2000,expandedSlidesPerSong:1000,expandedTextPerSong:300000,expandedSlidesPerShow:3000,expandedTextPerShow:2000000};
 const str=(v,max=500)=>typeof v==='string'?v.slice(0,max):'';
 export const SECTION_KINDS=['verse','chorus','pre-chorus','bridge','intro','outro','tag','vamp','spoken','interlude','ending'];
+const SECTION_ALIASES={prechorus:'pre-chorus',egbe:'chorus',refrain:'chorus',ese:'verse',afikun:'ending',ipari:'ending'};
 export function sectionKind(label){
- const word=String(label||'').toLowerCase().replace(/\s*\d+\s*$/,'').trim().replace(/\s+/g,'-');
- return SECTION_KINDS.includes(word)?word:word==='prechorus'?'pre-chorus':'other';
+ const word=String(label||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s*\d+\s*$/,'').trim().replace(/\s+/g,'-');
+ return SECTION_KINDS.includes(word)?word:SECTION_ALIASES[word]||'other';
 }
 export function sectionNumber(label){const m=String(label||'').match(/(\d+)\s*$/);return m?Number(m[1]):null;}
 const over=(what,count,limit)=>{if(count>limit)throw new Error('This song has '+count+' '+what+'; Wordlight supports up to '+limit+'. Nothing was imported.');};
@@ -129,13 +130,37 @@ export function songCredit(song){return [song.meta.copyright,song.meta.ccli?'CCL
 // Settings shared by the studio and the phone, kept by the companion. Song display settings change how songs look on
 // screen and never touch the stored words, so changing one back restores the song exactly.
 export const LINES_PER_SLIDE=[0,1,2,3,4,5,6,8];
-// Ready-made notices for the screen (welcome, offering, a car blocking the exit). The operator can change or clear them.
+export const QUICK_TEXT_TARGETS=['slide','ticker','stage'];
+// Ready-made notices for the screen, ticker or stage. Placeholders like {plate} or {name} ask for a value before sending.
 export const DEFAULT_QUICK_TEXTS=[
- {id:'welcome',label:'Welcome',heading:'Welcome to church',body:'We are glad you are worshipping with us today.'},
- {id:'phones',label:'Silence phones',heading:'',body:'Please place your phone on silent during the service.'},
- {id:'offering',label:'Offering',heading:'Tithes & Offering',body:'Give cheerfully as the Lord has blessed you.'},
- {id:'parking',label:'Car alert',heading:'Parking notice',body:'Will the owner of the vehicle blocking the exit please move it.'}
+ {id:'welcome',label:'Welcome',heading:'Welcome to church',body:'We are glad you are worshipping with us today.',target:'slide'},
+ {id:'phones',label:'Silence phones',heading:'',body:'Please place your phone on silent during the service.',target:'slide'},
+ {id:'offering',label:'Offering',heading:'Tithes & Offering',body:'Give cheerfully as the Lord has blessed you.',target:'slide'},
+ {id:'parking',label:'Car alert',heading:'Parking notice',body:'Will the owner of the vehicle blocking the exit please move it.',target:'slide'},
+ {id:'car-plate',label:'Car plate',heading:'Parking notice',body:'Will the owner of car {plate} blocking the gate please see the ushers.',target:'ticker'},
+ {id:'usher-call',label:'Call someone',heading:'',body:'{name}, please come to {place}.',target:'ticker'}
 ];
+const BLANK_TOKEN=/\{([A-Za-z0-9 _-]{1,24})\}/g;
+// Lists unique placeholder names inside a quick-text preset (e.g. ['plate'] or ['name', 'place']).
+export function templateBlanks(item){
+ const text=typeof item==='string'?item:[item?.heading||'',item?.body||''].join(' ');
+ const found=[],seen=new Set();
+ for(const m of String(text).matchAll(BLANK_TOKEN)){
+  const name=m[1].trim();const key=name.toLowerCase();
+  if(!name||seen.has(key))continue;
+  seen.add(key);found.push(name);
+  if(found.length>=6)break;
+ }
+ return found;
+}
+// Replaces {token} blanks with the values typed by the operator (case-insensitive token match).
+export function fillTemplate(text,values={}){
+ const lookup=new Map(Object.entries(values&&typeof values==='object'?values:{}).map(([k,v])=>[k.trim().toLowerCase(),String(v??'').trim()]));
+ return String(text??'').replace(BLANK_TOKEN,(whole,raw)=>{
+  const val=lookup.get(raw.trim().toLowerCase());
+  return val!==undefined&&val!==''?val:whole;
+ });
+}
 const copyQuickTexts=list=>list.map(item=>({...item}));
 export const MAX_STANDBY_PRESETS=24;
 export const DEFAULT_SETTINGS={linesPerSlide:0,hideRepeatMarks:true,allCaps:false,songFooter:true,resultClick:'preview',phoneTap:'select',checkFirst:true,searchFreeShow:true,searchReserve:true,secondVersion:'',fadeSlides:true,stageNextLines:2,
@@ -181,7 +206,8 @@ function cleanQuickTexts(list){
   if(!label||!(heading||body))continue;
   let id=trimmed(item.id,32).replace(/[^A-Za-z0-9_-]/g,'');
   for(let n=out.length+1;!id||ids.has(id);n++)id='quick-'+n;
-  ids.add(id);out.push({id,label,heading,body});
+  const target=QUICK_TEXT_TARGETS.includes(item.target)?item.target:'slide';
+  ids.add(id);out.push({id,label,heading,body,target});
  }
  return out;
 }
@@ -320,9 +346,10 @@ function readLyrics(text){
  for(const raw of String(text).replace(/\r\n?/g,'\n').split('\n')){
   const header=raw.trim().match(/^\[(.+)\]$/);
   if(header){closePage();open(header[1].trim().slice(0,60));continue;}
-  // The same plain headings the song importer reads (Verse 1, Chorus, Pre-chorus 2, Bridge:), so a typed song
+  // The same plain headings the song importer reads (Verse 1, Chorus, Pre-chorus 2, Bridge:, Ègbè/Egbe, Ẹsẹ/Ese), so a typed song
   // matches an imported one and the names never show on screen as lyrics.
-  if(raw.trim().length<=60&&PLAIN_HEADING.test(raw.trim())){closePage();open(raw.trim().replace(/\s*:\s*$/,'').replace(/^./,c=>c.toUpperCase()));continue;}
+  const foldedHead=raw.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  if(raw.trim().length<=60&&PLAIN_HEADING.test(foldedHead)){closePage();open(raw.trim().replace(/\s*:\s*$/,'').replace(/^./,c=>c.toUpperCase()));continue;}
   if(!raw.trim()){closePage();continue;}
   if(!current)open('Verse 1');
   // trimEnd, not /\s+$/: that pattern rescans every long run of spaces that is not at the end of the line.
@@ -369,8 +396,8 @@ export function editSong(song,{title,meta={},lyrics,arrangement}){
  return cleanSong({...song,title:String(title||'').trim()||song.title,meta:{...Object.fromEntries(Object.entries(song.meta).filter(([k])=>!(k in meta))),...kept},
   sections,arrangements:[{...current,order,hidden:unchanged?current.hidden:{}},...others],arrangementId:current.id,edited:true});
 }
-// A line that is only a section name, as lyric sheets write them. Kept in step with HEADING_PATTERN in song-import.mjs.
-const PLAIN_HEADING=/^(verse|chorus|bridge|pre-?chorus|refrain|tag|ending|intro|outro|interlude|instrumental|vamp|misc|coda|slide)(?:\s*\d+)?\s*(?::\s*)?$/i;
+// A line that is only a section name, as lyric sheets write them (including Yoruba Ègbè/Egbe and Ẹsẹ/Ese). Kept in step with HEADING_PATTERN in song-import.mjs.
+const PLAIN_HEADING=/^(verse|chorus|bridge|pre-?chorus|refrain|tag|ending|intro|outro|interlude|instrumental|vamp|misc|coda|slide|egbe|ese)(?:\s*\d+)?\s*(?::\s*)?$/i;
 export function newSong(title='New song'){
  return cleanSong({format:'wordlight-song',version:1,id:'native-'+(globalThis.crypto?.randomUUID?.()||Date.now()),title,meta:{},category:'',source:{app:'wordlight'},sections:[{id:'s1',label:'Verse 1',slides:['']}],arrangements:[{id:'main',name:'Default',order:['s1'],hidden:{}}],arrangementId:'main',skipped:[]});
 }

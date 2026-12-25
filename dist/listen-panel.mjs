@@ -90,12 +90,14 @@ export function paintBar(){
  bar.hidden=false;
  const last=state.partial||state.phrases?.at(-1)?.text||'';
  const heard=state.listening?(state.waitingForMemory?'The speech process stopped. Waiting for free memory to start it again (closing other programs helps)…':state.restarting?'The speech process stopped; starting it again shortly…':state.ready?last||'Listening…':'Starting the speech model…'):state.error||'Listening is off';
- const look=JSON.stringify([state.listening,state.skipped,items.map(s=>[s.id,s.confidence])]);
+ const healthMsg=state.listening&&state.health&&state.health.status!=='ok'?state.health.message:'';
+ const look=JSON.stringify([state.listening,state.skipped,healthMsg,items.map(s=>[s.id,s.confidence])]);
  if(bar.dataset.look!==look||!bar.querySelector('.listen-heard')){
   bar.dataset.look=look;
   bar.innerHTML='<div class="listen-head"><span class="listen-dot'+(state.listening?' on':'')+'" id="listenLevel" title="Sound level"></span>'+
    '<span class="listen-heard" title="What Wordlight heard last"></span>'+
    (state.skipped?'<span class="listen-warn">Catching up: a moment of sound was skipped</span>':'')+
+   (healthMsg?'<span class="listen-warn" role="status">'+e(healthMsg)+'</span>':'')+
    '<button class="icon-button" data-listen="clear" title="Clear the suggestions" aria-label="Clear the suggestions">×</button>'+
    (state.listening?'<button class="button" data-listen="stop">Stop listening</button>':'<button class="button" data-listen="start">Listen</button>')+'</div>'+
    (items.length?'<div class="listen-suggestions" role="list">'+items.map((s,i)=>'<button class="listen-suggestion'+(i===0?' newest':'')+'" role="listitem" data-listen="pick" data-reference="'+e(s.reference)+'" title="'+e((s.source==='said'?'Said: ':'Read: ')+'“'+s.heard+'”')+'. Click to preview, double-click to send.">'+
@@ -115,7 +117,7 @@ async function paintDialog(force=false){
  const s=state;
  // Only rebuild the dialog when opened or when its controls/progress change, never on partial speech updates,
  // so an open sound-input dropdown is not closed mid-selection and older async paints cannot win.
- const look=JSON.stringify([!!s,s?.installed,s?.installing,s?.progress?.what,s?.progress?.doneMB,s?.progress?.totalMB,s?.listening,s?.error,dialogNote]);
+ const look=JSON.stringify([!!s,s?.installed,s?.installing,s?.progress?.what,s?.progress?.doneMB,s?.progress?.totalMB,s?.listening,s?.error,s?.health?.message||'',dialogNote]);
  if(!force&&look===dialogLook)return;
  const mine=++dialogRenderId;
  const devices=s?.installed?await inputs():[];
@@ -133,6 +135,7 @@ async function paintDialog(force=false){
   '<p class="small-note">Choose the sound desk (for example USB Audio CODEC), not the laptop microphone. Names appear after Wordlight has been allowed to use audio once.</p>'+
   '<div class="remote-actions">'+(s.listening?'<button class="button" data-listen="stop">Stop listening</button>':'<button class="button primary" data-listen="start">Start listening</button>')+'</div>'+
   '<details class="source-note"><summary>Remove the download</summary><p class="small-note">Frees about '+s.downloadMB+' MB. Download it again to listen.</p><button class="button danger" data-listen="remove">Remove verse listening</button></details>')+
+ (s?.listening&&s?.health&&s.health.status!=='ok'?'<p class="small-note status-error">'+e(s.health.message)+'</p>':'')+
  (s?.error?'<p class="small-note status-error">'+e(s.error)+'</p>':'')+(dialogNote?'<p class="small-note status-error">'+e(dialogNote)+'</p>':'');
 }
 export async function openListening(){

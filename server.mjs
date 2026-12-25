@@ -7,7 +7,7 @@ import {freeShowToSong,searchSongs,foldText,cleanSong,songToText,asksCatalog,set
 import {createSongStore,nativeId} from './song-store.mjs';
 import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';
-import {cleanGraphics} from './dist/graphics.mjs';
+import {cleanGraphics,GRAPHICS_KINDS,tickerShowing} from './dist/graphics.mjs';
 import {settleTimer} from './dist/timer.mjs';
 import {cleanLowerThird} from './dist/lowerthird.mjs';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
@@ -30,6 +30,7 @@ import {stageState,cleanStageMessage} from './dist/stage.mjs';
 import {createUpdater} from './updates.mjs';
 import {createObsWs} from './obs-ws.mjs';
 import {buildDiagnostics,listBackups,readBackupForRestore} from './diagnostics.mjs';
+import {createServiceLog} from './service-log.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const port=Number(process.env.WORDLIGHT_PORT)||18765;
 const dataDir=process.env.WORDLIGHT_DATA_DIR||path.join(root,'.wordlight-data');
@@ -42,7 +43,7 @@ const initialLibrary=cleanLibrary(null,DEFAULT);initialLibrary.shows.forEach(s=>
 let state={app:'wordlight',library:initialLibrary,draft:activeShow(initialLibrary).draft,live:{...snapshot(DEFAULT),slides:[],index:0,blank:true}};
 // A new install starts with nothing on screen (not a hidden sample verse), so the studio says "Nothing sent yet".
 let liveFromDisk=false;
-function loadSaved(saved){if(saved.library||saved.draft){state.library=cleanLibrary(saved.library,saved.draft);state.draft=activeShow(state.library).draft;}if(validLive(saved.live)){liveFromDisk=true;state.live=saved.live;try{state.live.graphics=cleanGraphics(saved.live.graphics);}catch(err){console.error('Saved graphics settings were not valid and were reset: '+err.message);state.live.graphics=cleanGraphics();}state.live.standby=cleanStandby(saved.live.standby);state.live.blankBlack=!!(saved.live.blank&&saved.live.blankBlack);}}
+function loadSaved(saved){if(saved.library||saved.draft){state.library=cleanLibrary(saved.library,saved.draft);state.draft=activeShow(state.library).draft;}if(validLive(saved.live)){liveFromDisk=true;state.live=saved.live;try{state.live.graphics=cleanGraphics(saved.live.graphics);}catch(err){console.error('Saved graphics settings were not valid and were reset: '+err.message);state.live.graphics=cleanGraphics();}state.live.standby=cleanStandby(saved.live.standby);state.live.blankBlack=!!(saved.live.blank&&saved.live.blankBlack);state.live.clearText=!!(!saved.live.blank&&saved.live.clearText);}}
 // Windows can refuse a read or rename for a moment while another program (OneDrive, antivirus, an indexer) holds
 // the file. This tries again a few times over about 1.5 s before giving up.
 async function retryBusy(work){
@@ -473,7 +474,7 @@ const bibleLibrary=createBibleLibrary({dataDir,seedDir,...(testBase?{base:testBa
 const bibleSearch=createBibleSearch({root:path.join(dataDir,'bibles'),listInstalled:()=>bibleLibrary.list()});
 // Verse listening: suggestions from what the preacher says, for the local studio (listen.mjs). Off until turned on.
 const listenClients=new Set();
-const listener=createListener({dataDir,search:bibleSearch,notify:state=>{
+const listener=createListener({dataDir,search:bibleSearch,onSuggest:item=>serviceLog.noteListenVerse(item),notify:state=>{
  const message='data: '+JSON.stringify(state)+'\n\n';
  for(const client of listenClients)sendEvent(client,message,1e6);
 }});
@@ -498,7 +499,9 @@ async function handleBibles(req,res,url,trusted=false){
   if(url.pathname==='/api/bibles/search'&&req.method==='GET'){await jsonFor(req,res,200,await bibleSearch.search(q.get('q')||''));return;}
   if(url.pathname==='/api/bibles/passage'&&req.method==='GET'){
    const chapter=int('chapter'),verse=int('verse'),endChapter=int('endChapter')??chapter,endVerse=int('endVerse')??(verse!==null&&endChapter===chapter?verse:null);
-   await jsonFor(req,res,200,await bibleLibrary.passage(q.get('translation')||'',{bookId:q.get('book')||'',chapter,verse,endChapter,endVerse}));return;
+   const rawVerses=q.get('verses')||'';
+   const verses=rawVerses?rawVerses.split(',').map(Number).filter(n=>Number.isInteger(n)&&n>0&&n<=200).slice(0,200):null;
+   await jsonFor(req,res,200,await bibleLibrary.passage(q.get('translation')||'',{bookId:q.get('book')||'',chapter,verse,endChapter,endVerse,...(verses?.length?{verses}:{})}));return;
   }
   json(res,404,{error:'Not found'});
  }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.status?err.message:'The Bible lookup failed.'});}
@@ -517,7 +520,9 @@ async function handleBible(req,res,url,trusted=false){
   if(url.pathname==='/api/bible/nkjv'&&req.method==='GET'){
    // One verse stays one verse when no end is sent; whole chapters are sent without a verse.
    const chapter=int('chapter'),verse=int('verse'),endChapter=int('endChapter')??chapter,endVerse=int('endVerse')??(verse!==null&&endChapter===chapter?verse:null);
-   json(res,200,await apiBible.passage({bookId:q.get('book')||'',chapter,verse,endChapter,endVerse}));return;
+   const rawVerses=q.get('verses')||'';
+   const verses=rawVerses?rawVerses.split(',').map(Number).filter(n=>Number.isInteger(n)&&n>0&&n<=200).slice(0,200):null;
+   json(res,200,await apiBible.passage({bookId:q.get('book')||'',chapter,verse,endChapter,endVerse,...(verses?.length?{verses}:{})}));return;
   }
   json(res,404,{error:'Not found'});
  }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.status?err.message:'The NKJV lookup failed.'});}
@@ -576,9 +581,11 @@ async function handleBridge(req,res,url){
    const undoesHide=state.live.blank&&(!update.live.blank||(state.live.blankBlack&&!update.live.blankBlack));
    if(undoesHide&&!freshSince(state.live,bridgeSaw,['screen'])){json(res,409,{error:'The screen was hidden from another studio. Check it, then send again.',liveUpdated:state.live.updated||0},cors);return;}
    // Graphics and standby belong to the local studio (they refer to images/scenes here), so a web studio screen keeps them.
-   state={...state,live:noteLive(state.live,{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack)})};
+   const prev=state.live;
+   const incoming=prepareLive(prev,{...update.live,graphics:state.live.graphics,standby:cleanStandby(state.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack),clearText:!!(!update.live.blank&&update.live.clearText)},false);
+   state={...state,live:noteLive(prev,incoming)};
    // The screen goes up at once. Its save is waited for after the queue, so a slow disk never holds up a Hide.
-   bridgeSaw=Number(state.live.updated||0);broadcast();sent={liveUpdated:state.live.updated,saved:keepScreen()};
+   bridgeSaw=Number(state.live.updated||0);broadcast(null,prev);sent={liveUpdated:state.live.updated,saved:keepScreen()};
   });
   if(sent){const saved=await sent.saved;json(res,200,{ok:true,liveUpdated:sent.liveUpdated,viewers,...(saved?{}:{saveFailed:true})},cors);}
   return;
@@ -619,7 +626,8 @@ async function handleLocalAdmin(req,res,url){
      // Only the Bibles installed here count; the list also names the ones that could be installed.
      bibles:await bibleLibrary.list().then(list=>list.filter(b=>b.installed)).catch(()=>[]),
      songCount:await songStore.count().catch(()=>0),listenState:listener.state(),updateStatus:await updater.status().catch(()=>null),
-     live:state.live,library:state.library,uptimeSeconds:Math.round(process.uptime())}));
+     live:state.live,library:state.library,uptimeSeconds:Math.round(process.uptime()),
+     serviceLogToday:(await serviceLog.summary().catch(()=>null))?.totalEvents||0}));
     return;
    }
    if(url.pathname==='/api/backups'){await jsonFor(req,res,200,{backups:await listBackups(dataDir)});return;}
@@ -658,7 +666,7 @@ const BRIDGE_ROUTES=[['GET',/^\/api\/songs(\/categories|\/item)?$/],['POST',/^\/
 // A page that stopped reading its live stream (a frozen OBS, a sleeping computer) would make every screen pile up in
 // memory here. Past 16 MB unread, its stream is closed; the browser reconnects and gets the latest screen.
 const STUDIO_UNREAD_BYTES=16e6;
-function broadcast(liveOp=null){
+function broadcast(liveOp=null,prevLive=null){
  let fullMessage=null;
  const deltaMessage=liveOp?'data: '+JSON.stringify({liveOp})+'\n\n':null;
  for(const client of clients){
@@ -666,7 +674,139 @@ function broadcast(liveOp=null){
   if(fullMessage===null)fullMessage='data: '+JSON.stringify({live:state.live})+'\n\n';
   sendEvent(client,fullMessage,STUDIO_UNREAD_BYTES);
  }
+ syncCameraOnlyState(state.live);
  remote.liveChanged(state.live);obsWs.liveChanged(state.live);broadcastStage();refreshStageNextVerse(state.live);
+ serviceLog.noteLiveChange(prevLive,state.live);
+ scheduleAutoHides(state.live);
+}
+// ---- Server-side auto-hide timers (lower third, title card, name) + Camera-only clear group ----
+let ltAutoHideTimer=null,ltAutoHideKey='';
+const gfxAutoHideTimers={card:null,name:null},gfxAutoHideKeys={card:'',name:''};
+let cameraOnlyRestore=null;
+function clearAutoHideTimers(){
+ clearTimeout(ltAutoHideTimer);ltAutoHideTimer=null;ltAutoHideKey='';
+ for(const kind of ['card','name']){clearTimeout(gfxAutoHideTimers[kind]);gfxAutoHideTimers[kind]=null;gfxAutoHideKeys[kind]='';}
+}
+function liveSlideKey(live){
+ if(!live||live.blank||live.clearText)return '';
+ const slide=Array.isArray(live.slides)?live.slides[live.index]:null;
+ if(!slide)return '';
+ return (live.showId||'')+'|'+(live.sceneId||'')+'|'+live.index+'|'+(slide.id||'')+'|'+(slide.text||'');
+}
+// Restores an auto-hidden lower third when a new slide goes live (unless the operator explicitly changed lower third).
+function prepareLive(prev,next,explicitLowerThird=false){
+ const nextLt=cleanLowerThird(next.lowerThird);
+ if(explicitLowerThird){
+  if(nextLt.autoHidden)return {...next,lowerThird:{...nextLt,autoHidden:false}};
+  return {...next,lowerThird:nextLt};
+ }
+ const prevKey=liveSlideKey(prev),nextKey=liveSlideKey(next);
+ if(nextLt.autoHidden&&!nextLt.visible&&nextKey&&nextKey!==prevKey){
+  return {...next,lowerThird:{...nextLt,visible:true,autoHidden:false}};
+ }
+ return next;
+}
+function scheduleAutoHides(live){
+ const slideKey=liveSlideKey(live),lt=cleanLowerThird(live?.lowerThird);
+ const nextLtKey=slideKey&&lt.visible&&lt.autoHideSeconds>0?slideKey+'|'+lt.autoHideSeconds:'';
+ if(nextLtKey!==ltAutoHideKey){
+  clearTimeout(ltAutoHideTimer);ltAutoHideTimer=null;ltAutoHideKey=nextLtKey;
+  if(nextLtKey){
+   const expectedSlide=slideKey,secs=lt.autoHideSeconds;
+   ltAutoHideTimer=setTimeout(()=>{
+    ltAutoHideTimer=null;ltAutoHideKey='';
+    inStateQueue(async()=>{
+     if(liveSlideKey(state.live)!==expectedSlide)return;
+     const cur=cleanLowerThird(state.live.lowerThird);
+     if(!cur.visible||cur.autoHideSeconds!==secs)return;
+     const prev=state.live;
+     const updated={...prev,lowerThird:{...cur,visible:false,autoHidden:true},updated:Math.max(Date.now(),Number(prev.updated||0)+1)};
+     state={...state,live:noteLive(prev,updated)};
+     broadcast(diffLiveOp(prev,updated),prev);keepScreen();
+    }).catch(()=>{});
+   },secs*1000);
+   ltAutoHideTimer.unref?.();
+  }
+ }
+ const g=cleanGraphics(live?.graphics);
+ for(const kind of ['card','name']){
+  const item=g[kind];
+  const nextKey=item.visible&&item.autoHideSeconds>0?JSON.stringify([item.title,item.subtitle,item.savedId,item.autoHideSeconds]):'';
+  if(nextKey!==gfxAutoHideKeys[kind]){
+   clearTimeout(gfxAutoHideTimers[kind]);gfxAutoHideTimers[kind]=null;gfxAutoHideKeys[kind]=nextKey;
+   if(nextKey){
+    const targetKey=nextKey;
+    gfxAutoHideTimers[kind]=setTimeout(()=>{
+     gfxAutoHideTimers[kind]=null;gfxAutoHideKeys[kind]='';
+     inStateQueue(async()=>{
+      const curG=cleanGraphics(state.live.graphics),curItem=curG[kind];
+      const curKey=curItem.visible&&curItem.autoHideSeconds>0?JSON.stringify([curItem.title,curItem.subtitle,curItem.savedId,curItem.autoHideSeconds]):'';
+      if(curKey!==targetKey)return;
+      const prev=state.live;
+      const updated={...prev,graphics:{...curG,[kind]:{...curItem,visible:false,savedId:''}},updated:Math.max(Date.now(),Number(prev.updated||0)+1)};
+      state={...state,live:noteLive(prev,updated)};
+      broadcast(diffLiveOp(prev,updated),prev);keepScreen();
+     }).catch(()=>{});
+    },item.autoHideSeconds*1000);
+    gfxAutoHideTimers[kind].unref?.();
+   }
+  }
+ }
+}
+function hasCameraOverlays(live,now=Date.now()){
+ const lt=cleanLowerThird(live?.lowerThird);
+ if(lt.visible||lt.autoHidden)return true;
+ const g=cleanGraphics(live?.graphics);
+ return GRAPHICS_KINDS.some(k=>g[k].onObs!==false&&(k==='ticker'?tickerShowing(g.ticker,now):g[k].visible));
+}
+function announceCameraOnly(){
+ if(!studioClients.size)return;
+ const message='data: '+JSON.stringify({cameraOnly:!!cameraOnlyRestore})+'\n\n';
+ for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
+}
+function syncCameraOnlyState(live){
+ if(cameraOnlyRestore&&hasCameraOverlays(live)){cameraOnlyRestore=null;announceCameraOnly();}
+}
+// wantedOn: true clears overlays (idempotent if already in camera-only), false restores saved overlays (idempotent if
+// not in camera-only), null toggles for backward-compatible callers.
+async function toggleCameraOnly(wantedOn=null){
+ let changed=false,restored=false,saved=null;
+ await inStateQueue(async()=>{
+  const prev=state.live,now=Date.now(),lt=cleanLowerThird(prev.lowerThird),g=cleanGraphics(prev.graphics);
+  const canRestore=!!cameraOnlyRestore&&!hasCameraOverlays(prev,now);
+  if(wantedOn===false||(wantedOn===null&&canRestore)){
+   if(!canRestore){cameraOnlyRestore=null;announceCameraOnly();remote.liveChanged(state.live);return;}
+   const snap=cameraOnlyRestore;cameraOnlyRestore=null;
+   const nextG={...g};
+   for(const kind of GRAPHICS_KINDS){
+    const s=snap.graphics?.[kind];
+    if(s?.visible)nextG[kind]={...nextG[kind],visible:true,savedId:s.savedId||'',...(kind==='ticker'?{startedAt:now}:{})};
+   }
+   const nextLt=snap.lowerThird?{...lt,visible:true,autoHidden:false}:{...lt,autoHidden:!!snap.lowerThirdAutoHidden};
+   const next={...prev,lowerThird:nextLt,graphics:cleanGraphics(nextG),updated:Math.max(now,Number(prev.updated||0)+1)};
+   state={...state,live:noteLive(prev,next)};
+   changed=true;restored=true;
+   broadcast(diffLiveOp(prev,next),prev);announceCameraOnly();saved=keepScreen();
+   return;
+  }
+  if(!hasCameraOverlays(prev,now)){
+   if(wantedOn===true&&cameraOnlyRestore){announceCameraOnly();remote.liveChanged(state.live);return;}
+   cameraOnlyRestore=null;announceCameraOnly();remote.liveChanged(state.live);return;
+  }
+  const snap={lowerThird:lt.visible,lowerThirdAutoHidden:lt.autoHidden,graphics:{}};
+  const nextG={...g};
+  for(const kind of GRAPHICS_KINDS){
+   const on=g[kind].onObs!==false&&(kind==='ticker'?tickerShowing(g.ticker,now):g[kind].visible);
+   if(on){snap.graphics[kind]={visible:true,savedId:g[kind].savedId||''};nextG[kind]={...g[kind],visible:false,savedId:''};}
+  }
+  cameraOnlyRestore=snap;
+  const next={...prev,lowerThird:{...lt,visible:false,autoHidden:false},graphics:cleanGraphics(nextG),updated:Math.max(now,Number(prev.updated||0)+1)};
+  state={...state,live:noteLive(prev,next)};
+  changed=true;
+  broadcast(diffLiveOp(prev,next),prev);announceCameraOnly();saved=keepScreen();
+ });
+ if(saved)await saved;
+ return {ok:true,cameraOnly:!!cameraOnlyRestore,changed,restored};
 }
 // Other open studios (the second laptop) hear about each save, so they follow it and their next edit starts from it.
 function announceShowsSaved(){
@@ -700,18 +840,19 @@ function syncHeartbeat(){
 }
 // Stage display: the live screen plus the operator's message, for screens facing the singers or the preacher. The message
 // is kept in memory only: it is for this moment of the service, not for saving.
-let stageMessage=null;const stageClients=new Set();
+let stageMessage=null,stageFlashAt=0;const stageClients=new Set();
 // The verse after a single verse on screen, so the preacher sees what comes next even when the deck ends there.
 // It belongs to one screen (updated) and is only shown while that screen is still live.
 let stageNextVerse={updated:0,value:null};
-const stageNow=()=>stageState(state.live,stageMessage,{nextLines:settings().stageNextLines,nextVerse:stageNextVerse.updated===Number(state.live?.updated||0)?stageNextVerse.value:null});
+const stageNow=()=>stageState(state.live,stageMessage,{nextLines:settings().stageNextLines,nextVerse:stageNextVerse.updated===Number(state.live?.updated||0)?stageNextVerse.value:null,flashAt:stageFlashAt});
 function broadcastStage(){
  if(!stageClients.size)return;
  const message='data: '+JSON.stringify(stageNow())+'\n\n';
  for(const client of stageClients)sendEvent(client,message,1e6);
 }
-// Sets or hides the stage message, the same way for the studio and the phone. Callers then tell the stage screens.
+// Sets or hides the stage message, or pulses attention flash, the same way for the studio and the phone. Callers then tell the stage screens.
 function applyStageMessage(body){
+ if(body?.flash===true){stageFlashAt=Date.now();return;}
  if(body?.message===undefined&&typeof body?.hidden==='boolean'){if(stageMessage)stageMessage={...stageMessage,hidden:body.hidden,at:body.hidden?stageMessage.at:Date.now()};}
  else{const text=cleanStageMessage(body?.message);stageMessage=text?{text,at:Date.now(),hidden:false}:null;}
 }
@@ -751,7 +892,7 @@ async function refreshStageNextVerse(live){
   broadcastStage();(remote.stageScreensChanged||remote.stageChanged)();
  }catch{}
 }
-const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
+const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/service-log-panel.mjs','service-log-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip'};
 // Pre-compressed static asset cache (ETag + br/gzip + 304). Packaged builds stay cached in RAM;
 // dev checkouts re-stat files at most once per second so edits appear immediately.
@@ -798,7 +939,30 @@ async function handle(req,res){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'Only the local studio can quit Wordlight.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   json(res,200,{ok:true});
-  server.close();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,settingsQueue]);await songSearch.close();songStore.close();setTimeout(()=>process.exit(0),100);return;
+  server.close();clearAutoHideTimers();listener.stop();obsWs.close();await remote.close();await remote.idle();await Promise.allSettled([stateQueue,writes,assetQueue,settingsQueue,serviceLog.idle()]);await songSearch.close();songStore.close();setTimeout(()=>process.exit(0),100);return;
+ }
+ // Dated service log & clip markers (local studio only).
+ if(url.pathname==='/api/service-log'||url.pathname.startsWith('/api/service-log/')){
+  const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'The service log is only available in the local studio.'});return;}
+  try{
+   if(url.pathname==='/api/service-log/days'&&req.method==='GET'){json(res,200,{days:await serviceLog.listDays()});return;}
+   if(url.pathname==='/api/service-log'&&req.method==='GET'){await jsonFor(req,res,200,await serviceLog.summary(url.searchParams.get('date')||''));return;}
+   if(url.pathname==='/api/service-log/mark'&&req.method==='POST'){
+    if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
+    let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
+    const entry=await serviceLog.markMoment(body?.label||'',state.live);
+    json(res,200,{ok:true,entry});return;
+   }
+   json(res,404,{error:'Not found'});return;
+  }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.message||'The service log could not be read.'});return;}
+ }
+ // Camera-only clear group: takes all stream overlays off in one press and restores them on the next.
+ if(url.pathname==='/api/camera-only'&&req.method==='POST'){
+  const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This is only available in the local studio.'});return;}
+  if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
+  let body={};try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
+  const wanted=typeof body?.on==='boolean'?body.on:null;
+  json(res,200,await toggleCameraOnly(wanted));return;
  }
  if(url.pathname==='/api/diagnostics'||url.pathname==='/api/backups'||url.pathname.startsWith('/api/backups/')||url.pathname.startsWith('/api/obs/')){await handleLocalAdmin(req,res,url);return;}
  if(url.pathname.startsWith('/api/projector/')){
@@ -821,14 +985,14 @@ async function handle(req,res){
  }
  if(url.pathname==='/api/assets'||url.pathname.startsWith('/api/assets/')){await handleAssets(req,res,url);return;}
  // Output pages (OBS, the projector) ask for the screen only, so a large library is never sent to each of them.
- if(req.method==='GET'&&url.pathname==='/api/state'){await jsonFor(req,res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live,serverNow:Date.now()}:{...state,writeId:lastWriteId,serverNow:Date.now()});return;}
+ if(req.method==='GET'&&url.pathname==='/api/state'){await jsonFor(req,res,200,url.searchParams.get('only')==='live'?{app:state.app,live:state.live,serverNow:Date.now()}:{...state,writeId:lastWriteId,cameraOnly:!!cameraOnlyRestore,serverNow:Date.now()});return;}
  if(req.method==='GET'&&url.pathname==='/api/events'){
   const view=['output','lower','graphics'].includes(url.searchParams.get('view'))?url.searchParams.get('view'):'studio',isProjector=view==='output'&&url.searchParams.has('projector'),isWindow=view==='output'&&!isProjector&&url.searchParams.has('window');
   const wantsDelta=url.searchParams.get('delta')==='1';
   viewers[view]++;if(isProjector)viewers.projector++;if(isWindow)viewers.window++;
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
   // "retry" makes a page that lost the stream try again after half a second, not the browser's usual three.
-  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,serverNow:Date.now(),settings:settings(),build:APP_BUILD,...(view==='studio'?{obs:obsWs.status(),viewers:{...viewers},...(saveProblem?{saveProblem:true}:{})}:{})})+'\n\n');
+  res.write('retry: 500\ndata: '+JSON.stringify({live:state.live,serverNow:Date.now(),settings:settings(),build:APP_BUILD,...(view==='studio'?{obs:obsWs.status(),viewers:{...viewers},cameraOnly:!!cameraOnlyRestore,...(saveProblem?{saveProblem:true}:{})}:{})})+'\n\n');
   clients.add(res);if(wantsDelta)deltaClients.add(res);if(view==='studio')studioClients.add(res);
   scheduleViewersPush();
   syncHeartbeat();
@@ -842,13 +1006,13 @@ async function handle(req,res){
  }
  // The stage message: read it and the number of stage screens, or set it (an empty text clears it). {hidden:true} takes
  // it off the stage screens but keeps it, and {hidden:false} shows it again. Local studio only.
- if(url.pathname==='/api/stage'&&req.method==='GET'){json(res,200,{message:stageMessage,screens:stageClients.size+remote.stageScreens()});return;}
+ if(url.pathname==='/api/stage'&&req.method==='GET'){json(res,200,{message:stageMessage,flashAt:stageFlashAt,screens:stageClients.size+remote.stageScreens()});return;}
  if(url.pathname==='/api/stage'&&req.method==='POST'){
   const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'This request must come from the local studio.'});return;}
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   let body;try{body=await readJSON(req,2000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
   applyStageMessage(body);broadcastStage();remote.stageChanged();
-  json(res,200,{message:stageMessage,screens:stageClients.size+remote.stageScreens()});return;
+  json(res,200,{message:stageMessage,flashAt:stageFlashAt,screens:stageClients.size+remote.stageScreens()});return;
  }
  // Updates (local studio only): status, check now, download, restart into the update, go back to the previous version.
  if(url.pathname==='/api/update'&&req.method==='GET'){json(res,200,await updater.status());return;}
@@ -913,7 +1077,7 @@ async function handle(req,res){
   if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
   let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:err.status?'Too large.':'Invalid JSON.'});return;}
   if(typeof body?.visible!=='boolean'){json(res,400,{error:'Choose on or off.'});return;}
-  await commitLive(({live})=>cleanLowerThird(live.lowerThird).visible===body.visible?null:{...live,lowerThird:cleanLowerThird({...live.lowerThird,visible:body.visible}),updated:Math.max(Date.now(),Number(live.updated||0)+1)});
+  await commitLive(({live})=>{const cur=cleanLowerThird(live.lowerThird);return cur.visible===body.visible&&!cur.autoHidden?null:{...live,lowerThird:{...cur,visible:body.visible,autoHidden:false},updated:Math.max(Date.now(),Number(live.updated||0)+1)};});
   json(res,200,{ok:true,visible:body.visible});return;
  }
  if(req.method==='POST'&&url.pathname==='/api/state'){
@@ -947,36 +1111,41 @@ async function handle(req,res){
     else if(update.draft){nextDraft=cleanDraft(update.draft);nextLibrary=cleanLibrary(state.library);activeShow(nextLibrary).draft=nextDraft;}
     if(update.live){
      if(!validLive(update.live))throw new Error('Invalid live slide data.');
-     nextLive={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack),updated:stamp};
+     nextLive={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack),clearText:!!(!update.live.blank&&update.live.clearText),updated:stamp};
      if(nextLive.timer!==undefined)nextLive.timer=settleTimer(state.live.timer,nextLive.timer,update.clientNow);
      // A timer, lower third, graphic or standby screen changed since the base stays as it is now.
      if(based)for(const part of ['timer','lowerThird','graphics','standby'])if(!freshSince(state.live,update.base,[part]))nextLive[part]=state.live[part];
+     nextLive=prepareLive(state.live,nextLive,false);
     }
     else if(update.liveOp){
      const rawOp=update.liveOp;
      const cleanOp={...rawOp,base:current,updated:stamp};
      if(cleanOp.timer!==undefined)cleanOp.timer=settleTimer(state.live.timer,cleanOp.timer,update.clientNow);
-     if(cleanOp.lowerThird!==undefined)cleanOp.lowerThird=cleanLowerThird(cleanOp.lowerThird);
+     if(cleanOp.lowerThird!==undefined)cleanOp.lowerThird=cleanLowerThird({...cleanOp.lowerThird,autoHidden:false});
      if(cleanOp.graphics!==undefined)cleanOp.graphics=cleanGraphics(cleanOp.graphics);
      if(cleanOp.standby!==undefined)cleanOp.standby=cleanStandby(cleanOp.standby);
      if(cleanOp.blankBlack!==undefined)cleanOp.blankBlack=!!cleanOp.blankBlack;
+     if(cleanOp.clearText===true&&state.live.blank&&cleanOp.blank!==false)cleanOp.clearText=false;
+     if(cleanOp.clearText!==undefined)cleanOp.clearText=!!cleanOp.clearText;
      const applied=applyLiveOp(state.live,cleanOp);
      if(!applied||!validLive(applied))throw new Error('Invalid live delta.');
-     nextLive=applied;liveOpToSend=cleanOp;
+     const prepared=prepareLive(state.live,applied,cleanOp.lowerThird!==undefined);
+     nextLive=prepared;
+     liveOpToSend=prepared!==applied?{...cleanOp,lowerThird:prepared.lowerThird}:cleanOp;
     }
     else nextLive=wordsOnLive(state.live,state.library,nextLibrary);
     noteLive(state.live,nextLive);
     const previous=state,previousWrite=lastWriteId;state={app:'wordlight',library:nextLibrary,draft:nextDraft,live:nextLive};if(update.library)lastWriteId=String(update.writeId||'').slice(0,64);
     // A screen change goes out first: a locked or full disk must never stop the projector. Shows are saved first,
     // because a library that could not be written must not be reported as saved.
-    if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend);
+    if((update.live||update.liveOp)&&!update.library&&!update.draft){broadcast(liveOpToSend,previous.live);
      // base, and the change as it was made here, let the sender see whether another change went in just before its own.
      // The save is waited for outside the queue, so a Hide or Blackout pressed meanwhile is never held up by it.
      answer={ok:true,updated:nextLive.updated,base:current,...(liveOpToSend?{liveOp:liveOpToSend}:{timer:nextLive.timer})};screenSaved=keepScreen();return;}
     // A disk that refused the save is the companion's problem, not a bad request, so it is answered with 500.
     try{await persist();}catch(err){state=previous;lastWriteId=previousWrite;throw Object.assign(new Error('Your session could not be saved to disk.'),{status:500});}
     if(update.library||update.draft){remote.showsChanged?.();announceShowsSaved();}
-    if(nextLive!==previous.live)broadcast(liveOpToSend||diffLiveOp(previous.live,nextLive));
+    if(nextLive!==previous.live)broadcast(liveOpToSend||diffLiveOp(previous.live,nextLive),previous.live);
    });
    if(screenSaved)answer.saveFailed=!await screenSaved;
    if(answer.stale){json(res,409,{error:'Another tab saved newer changes.',stale:true,savedAt:Number(state.library?.savedAt||0),writeId:lastWriteId});return;}
@@ -1005,7 +1174,7 @@ for(const file of ['remote-setup.mjs','qr.mjs'])allowed.set('/'+file,file);
 // to leave it alone). A failed save puts the previous state back.
 // The phone is answered once the screen is saved, but the save is waited for outside the queue, so a Hide or Blackout
 // from a studio is never held up by it.
-async function commitLive(change){let saved=null;await inStateQueue(async()=>{const prev=state.live,live=change(state);if(!live)return;state={...state,live:noteLive(prev,live)};broadcast(diffLiveOp(prev,live));saved=keepScreen();});if(saved)await saved;}
+async function commitLive(change){let saved=null;await inStateQueue(async()=>{const prev=state.live,raw=change(state);if(!raw)return;const prevLt=cleanLowerThird(prev.lowerThird),rawLt=cleanLowerThird(raw.lowerThird);const explicitLt=prevLt.visible!==rawLt.visible||prevLt.autoHideSeconds!==rawLt.autoHideSeconds;const live=prepareLive(prev,{...raw,clearText:!!(!raw.blank&&raw.clearText)},explicitLt);state={...state,live:noteLive(prev,live)};broadcast(diffLiveOp(prev,live),prev);saved=keepScreen();});if(saved)await saved;}
 // The screen has already changed when this runs. A failed save keeps trying, and open studios are told.
 let saveRetry=null,saveProblem=false;
 const SAVE_WAIT_MS=2000;
@@ -1028,9 +1197,11 @@ const updater=createUpdater({root,dataDir,version:APP_VERSION,build:APP_BUILD,po
 const bibleLookup=createBibleLookup({bibles:bibleLibrary,apiBible,search:bibleSearch});
 // The phone can set the stage message too. remote-server.mjs tells its own stage screens and phones after set().
 const stageControl={get:()=>stageMessage,set(body){applyStageMessage(body);broadcastStage();return {message:stageMessage,screens:stageClients.size+remote.stageScreens()};}};
-const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,onStageConnect:()=>refreshStageNextVerse(state.live),findSongs,readSong,settings:{get:settings,change:changeSettings}});
 // OBS scene sync over OBS WebSocket: off until turned on in Settings. It never holds up or stops the companion.
 const obsWs=createObsWs({dataDir,onStatusChange:broadcastObsStatus});
+// Dated service log: writes after live changes so disk work never delays slides; reads OBS stream elapsed time when connected.
+const serviceLog=createServiceLog({dataDir,getStreamMs:()=>obsWs.getStreamElapsedMs()});
+const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,cameraOnly:{get:()=>!!cameraOnlyRestore,toggle:toggleCameraOnly},markMoment:(label)=>serviceLog.markMoment(label,state.live),onStageConnect:()=>refreshStageNextVerse(state.live),findSongs,readSong,settings:{get:settings,change:changeSettings}});
 // Any unexpected failure answers this request with an error instead of stopping the companion.
 const server=http.createServer((req,res)=>{handle(req,res).catch(err=>{console.error(err?.message||err);if(!res.headersSent)json(res,500,{error:'The companion hit an error. Try again.'});else res.end();});});
 server.on('error',err=>{if(err.code==='EADDRINUSE')console.error('Wordlight is already running, or port '+port+' is in use. Open http://127.0.0.1:'+port);else console.error(err.message);process.exitCode=1;});
@@ -1062,9 +1233,11 @@ server.listen(port,'127.0.0.1',()=>{
 process.on('SIGINT',async()=>{
  server.close(()=>process.exit(0));
  for(const set of [clients,stageClients,listenClients])for(const res of set)res.end();
+ clearAutoHideTimers();
  listener.stop();
  obsWs.close();
  await remote.close().catch(()=>{});
+ await serviceLog.idle();
  await songSearch.close();
  songStore.close();
  server.closeAllConnections?.();

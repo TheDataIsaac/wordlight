@@ -24,7 +24,11 @@
    <select id="standbyPick" aria-label="Standby screen"></select>
    <button id="blackout" type="button" aria-label="Solid black screen" hidden>Black</button>
   </div>
-  <button id="lowerThird" class="wide lower-switch" type="button" aria-pressed="false">Lower third: Off</button>
+  <div class="live-quick-row">
+   <button id="lowerThird" class="lower-switch" type="button" aria-pressed="false">Lower third: Off</button>
+   <button id="clearText" type="button" aria-pressed="false">Clear words</button>
+   <button id="cameraOnly" type="button" aria-pressed="false">Camera only</button>
+  </div>
   <button id="back" class="wide back" type="button" hidden></button>
  </section>
  <nav class="tabs" role="tablist" aria-label="Remote sections">
@@ -88,6 +92,7 @@
   <section class="card" aria-labelledby="textTitle">
    <h2 id="textTitle">Text on screen</h2>
    <div id="quickTexts" class="chips" aria-label="Saved texts"></div>
+   <form id="templateFill" class="template-fill" hidden></form>
    <form id="textForm">
     <label for="textHeading">Heading</label><input id="textHeading" type="text" maxlength="400" autocomplete="off">
     <label for="textBody">Text</label><textarea id="textBody" rows="3" maxlength="5000"></textarea>
@@ -104,7 +109,17 @@
     <button class="primary" type="submit">Send to stage</button>
    </form>
    <p id="stageMessageStatus" class="muted small" role="status">No message on stage.</p>
-   <div id="stageButtons" class="stage-buttons" hidden><button id="stageToggle" type="button" hidden>Hide</button><button id="stageClear" type="button" hidden>Clear</button></div>
+   <div id="stageButtons" class="stage-buttons"><button id="stageFlash" type="button">Flash stage</button><button id="stageToggle" type="button" hidden>Hide</button><button id="stageClear" type="button" hidden>Clear</button></div>
+  </section>
+  <section class="card" aria-labelledby="markTitle">
+   <h2 id="markTitle">Mark this moment</h2>
+   <p class="muted small">Save a timestamp in today’s service log for sermon clips and YouTube chapters.</p>
+   <form id="markForm" class="stage-row">
+    <label for="markLabel" class="sr-only">Moment note</label>
+    <input id="markLabel" type="text" maxlength="160" placeholder="Optional note (e.g. Strong quote)" autocomplete="off" enterkeyhint="done">
+    <button id="markBtn" class="primary" type="submit">Mark</button>
+   </form>
+   <p id="markStatus" class="muted small" role="status"></p>
   </section>
   <section class="card" aria-labelledby="settingsTitle">
    <h2 id="settingsTitle">Song settings</h2>

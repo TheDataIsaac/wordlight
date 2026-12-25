@@ -136,20 +136,28 @@ export function createApiBible({dataDir,env=process.env,request=fetch,base=API_B
   inflight.set(id,run);
   try{return await run;}finally{inflight.delete(id);}
  }
- // A parsed reference: whole chapters, one verse, or a range within or across chapters of one book.
- async function passage({bookId,chapter:first,verse=null,endChapter=first,endVerse=null}){
+ // A parsed reference: whole chapters, one verse, comma-separated verses, or a range within or across chapters of one book.
+ async function passage({bookId,chapter:first,verse=null,endChapter=first,endVerse=null,verses:selected=null}){
   // A verse with no end is that one verse; no verse means whole chapters.
   if(verse!==null&&endVerse===null&&endChapter===first)endVerse=verse;
   const book=BOOKS.get(bookId),ints=[first,endChapter].every(Number.isInteger)&&[verse,endVerse].every(v=>v===null||Number.isInteger(v)&&v>0);
   if(!book||!ints||first<1||endChapter<first||endChapter>book.chapters)throw fail(400,'Check the book, chapter and verses.');
   if(endChapter-first+1>MAX_CHAPTERS)throw fail(400,'Look up at most '+MAX_CHAPTERS+' chapters at a time.');
   const c=await load(),verses=[];let copyright='';
-  for(let number=first;number<=endChapter;number++){
-   const result=await chapter(bookId,number),last=result.verses.length;copyright||=result.copyright;
-   const from=number===first&&verse!==null?verse:1,to=number===endChapter&&endVerse!==null?endVerse:last;
-   if(from>last||to>last)throw fail(404,book.english+' '+number+' has '+last+' verses in NKJV.');
-   if(to<from)throw fail(400,'The end must come after the start.');
-   for(let v=from;v<=to;v++)verses.push({book_id:bookId,book:book.english,chapter:number,verse:v,text:result.verses[v-1].text});
+  if(Array.isArray(selected)&&selected.length){
+   const result=await chapter(bookId,first),last=result.verses.length;copyright=result.copyright;
+   for(const v of selected){
+    if(!Number.isInteger(v)||v<1||v>last)throw fail(404,book.english+' '+first+' has '+last+' verses in NKJV.');
+    verses.push({book_id:bookId,book:book.english,chapter:first,verse:v,text:result.verses[v-1].text});
+   }
+  }else{
+   for(let number=first;number<=endChapter;number++){
+    const result=await chapter(bookId,number),last=result.verses.length;copyright||=result.copyright;
+    const from=number===first&&verse!==null?verse:1,to=number===endChapter&&endVerse!==null?endVerse:last;
+    if(from>last||to>last)throw fail(404,book.english+' '+number+' has '+last+' verses in NKJV.');
+    if(to<from)throw fail(400,'The end must come after the start.');
+    for(let v=from;v<=to;v++)verses.push({book_id:bookId,book:book.english,chapter:number,verse:v,text:result.verses[v-1].text});
+   }
   }
   return {verses,copyright,source:{provider:'API.Bible',bibleId:c.bibleId,fetchedAt:Date.now()}};
  }
