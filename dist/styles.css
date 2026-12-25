@@ -322,6 +322,7 @@ html[data-ui-theme="light"] .item-kind.kind-presentation{color:#7c3aed}
 .song-tools{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .song-badge{flex:none;white-space:nowrap;font-weight:700;color:var(--preview);font-size:12px;letter-spacing:.03em}
 .song-badge.warn{color:var(--warn)}
+.song-badge.catalog{color:var(--muted)}
 .song-tool{border-top:1px solid var(--border);padding:7px 0}
 .song-tool summary{cursor:pointer;font-weight:600;font-size:12.5px;color:var(--ink-2)}
 .song-tool textarea{width:100%;margin:6px 0;font:13px 'DM Sans',sans-serif}
@@ -695,7 +696,7 @@ html[data-ui-theme="light"] .quick-text-words .standby-edit-tag{background:rgba(
 .backup-warning{color:var(--danger)}
 .obs-connection{display:grid;grid-template-columns:150px minmax(0,1fr) auto;align-items:center;gap:6px 10px;margin:8px 0}
 .obs-connection label,.obs-rules label{padding:0;font-size:12.5px}
-.obs-connection #obsWsUrl{grid-column:span 2}
+.obs-connection #obsWsUrl,.obs-connection .catalog-wide{grid-column:span 2}
 .obs-status-line{margin:4px 0 8px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
 .obs-status-line::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
 .obs-status-line[data-state=ok]::before{background:var(--ok)}

@@ -12,7 +12,7 @@ import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {SECTIONS,pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
-import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS} from './songs.mjs';
+import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,asksCatalog,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
@@ -84,7 +84,9 @@ let savedEditing='',savedForm={kind:'logo',name:''},graphicsSetupOpen=null;
 // Previous/Next verse clicks waiting to be applied, and whether a step is running.
 let verseSteps=0,verseStepping=false,verseIntent=0;
 let savedSongView='cards';try{const v=localStorage.getItem('wordlight-song-view');if(['cards','compact','split'].includes(v))savedSongView=v;}catch{}
-const songState={source:'all',native:undefined,freeshow:undefined,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,abort:null,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false};
+const songState={source:'all',native:undefined,freeshow:undefined,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,abort:null,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false,catalog:false,catalogPending:false,catalogBusy:false,catalogError:'',catalogTimer:0,shownFor:''};
+// How long the typing pauses before a connected song catalog is asked, because each search counts against its hourly limit.
+const CATALOG_WAIT_MS=500;
 const songPreviewCache=new Map();
 function cacheSong(id,song){songPreviewCache.delete(id);songPreviewCache.set(id,song);if(songPreviewCache.size>40)songPreviewCache.delete(songPreviewCache.keys().next().value);}
 // Non-destructive scratch preview when browsing songs from a Scripture or Presentation item (creates zero stray items).
@@ -2841,7 +2843,7 @@ function showCompanion(result){
  const state=$('#pairingState');if(state)state.textContent=companionText()||'Not connected.';
  const viewers=$('#pairingViewers');if(viewers&&isLocal)viewers.textContent=companion.state==='connected'?describeViewers(companion.viewers):'';
 }
-function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0});}
+function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0,catalogPending:false,catalogBusy:false,catalogError:''});}
 function forgetCompanionData(){installedBibles=null;nkjvState=null;designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
 async function mirrorCompanionLive(){
  const before=live,remote=await companionLive(pairing);
@@ -2977,13 +2979,13 @@ function renderSongs(){
  }
  panel.innerHTML='<div class="panel-head"><h3 class="section-title">Songs</h3><div id="songViewBar">'+songViewControlsMarkup(songState.view)+'</div></div>'+
   '<div class="lookup-row song-search-wrap">'+input('songQuery',songState.query,'placeholder="Search title, lyrics, or type what you hear…" maxlength="100" autocomplete="off" aria-label="Search songs by title, lyrics or what you hear"')+'<button type="button" id="songClear" class="song-clear" aria-label="Clear search" title="Clear search (Esc)"'+(songState.query?'':' hidden')+'>×</button></div>'+
-  '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow']].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
-  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div>'+
+  '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow'],...(songState.catalog?[['catalog','Catalog']]:[])].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
+  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div><p id="songCatalogNote" class="small-note" aria-live="polite" hidden></p>'+
   '<div id="songReviewBar"></div><div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
  const syncSongClear=()=>{const btn=$('#songClear');if(btn)btn.hidden=!songState.query;};
  const clearSongQuery=()=>{songState.query='';songState.highlight=0;clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
  $('#songClear').addEventListener('click',clearSongQuery);
- $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),25);});
+ $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),songState.source==='catalog'?CATALOG_WAIT_MS:25);});
  $('#songQuery').addEventListener('keydown',ev=>{
   if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();if(songState.query)clearSongQuery();else ev.target.blur();return;}
   if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
@@ -3010,21 +3012,68 @@ function bindSongEntries(){
  document.querySelectorAll('[data-song-arrangement]').forEach(el=>el.addEventListener('change',()=>{const entry=(draft.songs||[]).find(s=>s.entryId===el.dataset.songArrangement);if(!entry)return;entry.song.arrangementId=el.value;draft.previewId=deckFor(draft).find(x=>x.song?.entryId===entry.entryId)?.id||draft.previewId;remember();renderPreview();renderDeck();}));
 }
 async function searchSongLibrary(append){
- const request=++songState.request,offset=append?songState.items.length:0;
+ // Catalog songs sit after all of this computer's songs, so Show more goes in before them and does not count them.
+ const own=songState.items.filter(s=>s.source!=='catalog'),fromCatalog=songState.items.filter(s=>s.source==='catalog');
+ const request=++songState.request,offset=append?own.length:0,shownFor=songSearchKey();
  if(songState.abort)songState.abort.abort();
+ clearTimeout(songState.catalogTimer);songState.catalogBusy=songState.source==='catalog'&&asksCatalog(songState.query);paintCatalogNote();
  const ctrl=new AbortController();songState.abort=ctrl;
  try{
-  const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source='+songState.source+'&category='+encodeURIComponent(songState.category)+'&offset='+offset+'&limit=50',ctrl.signal);
+  const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source='+songState.source+'&category='+encodeURIComponent(songState.category)+'&offset='+offset+'&limit=50'+(songState.source==='all'?'&catalog=0':''),ctrl.signal);
   if(request!==songState.request)return false;
+  songState.catalog=!!d.catalog;
+  // Switched off since the source was chosen: back to all songs.
+  if(songState.source==='catalog'&&!d.catalog){songState.source='all';paintSongSources();return searchSongLibrary(false);}
+  if(!append){songState.catalogPending=!!d.catalogPending;songState.catalogError=d.catalogError||'';}
   songState.native=d.native;if('freeshow' in d){songState.freeshow=d.freeshow;songState.freeshowError=d.freeshowError||'';}
-  songState.items=append?[...songState.items,...d.items]:d.items;songState.total=d.total;songState.library=d.library;songState.error='';
+  songState.items=append?[...own,...d.items,...fromCatalog]:d.items;songState.total=d.total+(append?fromCatalog.length:0);songState.shownFor=shownFor;songState.library=d.library;songState.error='';
   if(!append)songState.highlight=0;
- }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.items=[];}}
- paintSongResults();paintSongSplit();
+ }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.items=[];songState.catalogPending=false;songState.catalogError='';}}
+ if(request===songState.request)songState.catalogBusy=false;
+ if(request===songState.request&&songState.catalogPending)songState.catalogTimer=setTimeout(searchCatalogSongs,CATALOG_WAIT_MS);
+ paintSongSources();paintSongResults();paintSongSplit();
  return request===songState.request;
+}
+const songSearchKey=()=>[songState.source,songState.category,songState.query].join('|');
+// The second half of a search when a song catalog is connected: its songs join the list below the ones already shown.
+// Typing on, or Show more, drops it, and the answer is then false. The companion already has the local answer, so one local row is enough here.
+async function searchCatalogSongs(){
+ clearTimeout(songState.catalogTimer);
+ if(!songState.catalogPending)return true;
+ const request=songState.request,ctrl=new AbortController();songState.abort=ctrl;
+ songState.catalogBusy=true;paintCatalogNote();
+ let found=[];const dropped=()=>request!==songState.request||!songState.catalogPending;
+ try{
+  const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source=all&category='+encodeURIComponent(songState.category)+'&offset=0&limit=1',ctrl.signal);
+  if(dropped())return false;
+  found=d.items.filter(s=>s.source==='catalog');songState.catalogError=d.catalogError||'';
+ }catch(err){if(dropped())return false;songState.catalogError=err.name==='TimeoutError'?'The song catalog did not answer in time.':err.message;}
+ songState.catalogPending=false;songState.catalogBusy=false;
+ if(found.length){songState.items=[...songState.items,...found];songState.total+=found.length;paintSongResults();}else paintCatalogNote();
+ return true;
+}
+function paintCatalogNote(){
+ const note=$('#songCatalogNote');if(!note)return;
+ const text=songState.catalogBusy?'Looking in the song catalog…':songState.catalogError;
+ note.textContent=text;note.hidden=!text;
+}
+// Catalog is in the source list only while a song catalog is connected and switched on.
+function paintSongSources(){
+ const list=$('#songSource');if(!list)return;
+ const option=list.querySelector('option[value=catalog]');
+ if(songState.catalog&&!option)list.append(new Option('Catalog','catalog'));else if(!songState.catalog)option?.remove();
+ list.value=songState.source;
+}
+// The song catalog was connected, switched or disconnected in Settings.
+function songCatalogChanged(on){
+ songState.catalog=on;if(!on&&songState.source==='catalog')songState.source='all';
+ for(const id of [...songPreviewCache.keys()])if(id.startsWith('cat:'))songPreviewCache.delete(id);
+ Object.assign(songState,{items:[],total:0,catalogPending:false,catalogBusy:false,catalogError:''});
+ if(tab==='songs'){paintSongSources();searchSongLibrary(false);}
 }
 function paintSongResults(){
  const list=$('#songResults'),status=$('#songStatus');if(!list)return;
+ paintCatalogNote();
  list.className='song-results view-'+songState.view;
  if(status)status.textContent=songState.error||(songState.native===undefined?'Loading the song library…':Number(songState.total||0).toLocaleString()+' found · '+Number(songState.native||0).toLocaleString()+' in library'+(songState.freeshow==null?(songState.freeshowError?' · '+songState.freeshowError:''):' · '+Number(songState.freeshow).toLocaleString()+' in FreeShow'));
  const selectedId=songScratch?.song?.id||songState.selected?.source?.id||songState.selected?.id||'';
@@ -3072,6 +3121,8 @@ function peekSong(hit,opts={}){
   const song=clone(loaded);
   if(mine!==songState.peekRequest||startedIn!==activeShow(library).id+':'+activeShow(library).activeSceneId)return false;
   songState.splitLoading=false;
+  // The song can take seconds to load too: nothing changes in the item once the operator has moved on.
+  if(opts.still&&!opts.still()){paintSongSplit();return false;}
   const show=activeShow(library),scene=activeScene(show),kind=itemSummary(draft,deckFor(draft)).kind;
   const existingOne=kind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
   const inPlace=!opts.scratchOnly&&(kind==='Empty'||!!existingOne);
@@ -3137,7 +3188,8 @@ async function sendPeeked(hit,base){
  if(sent){markSongUsed(hit.id);toast(sentMessage(hit.name,sent));}
  return !!sent;
 }
-async function keepSong(hit){
+// still is asked again once the song has loaded: false means the operator has moved on, and nothing is added.
+async function keepSong(hit,still=()=>true){
  if(songScratch&&songScratch.song.id===hit.id){
   const songCopy={...clone(songScratch.song),arrangementId:songScratch.arrangementId};
   clearSongScratch();
@@ -3145,15 +3197,26 @@ async function keepSong(hit){
  }
  const inItem=(draft.songs||[]).length===1&&draft.songs[0].song.id===hit.id;
  if(inItem){songState.peekEntryId='';markSongUsed(hit.id);toast(hit.name+' is in this item.');return;}
- const song=clone(await fetchSongCached(hit.id));
+ const showId=activeShow(library).id,song=clone(await fetchSongCached(hit.id));
+ if(activeShow(library).id!==showId||!still())return false;
  addSongEntry(song,false,hit);markSongUsed(hit.id);
 }
 // Enter in the search box looks at the highlighted (or top) match; Ctrl+Enter adds it as a new item.
 async function topResult(keep,send=false){
  if(!songState.query.trim()){if(send)sendPreview();return;}
- const base=live.updated;
+ const base=live.updated,startedIn=deckKey(),asked=songSearchKey();
+ // The catalog can take seconds. If the show, the item, the search or (for a send) the screen has changed meanwhile, this
+ // Enter was for something else: it does nothing, so it never replaces or sends from the item opened since.
+ const still=()=>deckKey()===startedIn&&songSearchKey()===asked&&(!send||live.updated===base);
  try{
-  if(!await searchSongLibrary(false))return;
+  // A catalog song marked with the arrow keys is used as it is: searching again would start with local songs only. With
+  // no local match, Enter asks the catalog at once instead of waiting for the typing to pause.
+  const marked=songState.items[songState.highlight];
+  if(marked?.source!=='catalog'||songState.shownFor!==songSearchKey()){
+   if(!await searchSongLibrary(false))return;
+   if(!songState.items.length&&!await searchCatalogSongs())return;
+   if(!still())return;
+  }
   const hit=songState.items[songState.highlight]||songState.items[0];if(!hit)return;
   const activeSongId=songScratch?.song?.id||(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId)?.song?.id||'';
   if(send&&activeSongId===hit.id){
@@ -3162,7 +3225,8 @@ async function topResult(keep,send=false){
    const qVal=$('#songQuery')?.value,sent=await sendPreview(base),q=$('#songQuery');if(sent&&q&&document.activeElement===q&&q.value===qVal)armSearchArrows(q);return;
   }
   const qVal=$('#songQuery')?.value;let sent=false;
-  if(keep)await keepSong(hit);else if(await peekSong(hit)&&(send||settings().resultClick==='send'))sent=await sendPeeked(hit,base);
+  if(keep){if(await keepSong(hit,still)===false)return;}
+  else if(await peekSong(hit,{still})&&(send||settings().resultClick==='send')&&still())sent=await sendPeeked(hit,base);
   const q=$('#songQuery');if(q){q.focus();if(sent&&q.value===qVal)armSearchArrows(q);}
  }catch(err){toast(err.message);}
 }
@@ -3423,7 +3487,7 @@ function renderSettings(){
  '<section class="settings-group"><h3>Songs on screen</h3><p class="small-note">Songs only: Bible verses and text slides are not affected. The saved words never change. The preview updates at once; a song already on screen changes when it is sent again.</p><label>Lines per slide <select id="setLines">'+LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join('')+'</select></label>'+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'</section>'+
  '<section class="settings-group"><h3>Sending</h3><label>One click on a search result <select id="setResultClick"><option value="preview" '+(s.resultClick==='preview'?'selected':'')+'>Shows it in the preview</option><option value="send" '+(s.resultClick==='send'?'selected':'')+'>Sends it to the screen</option></select></label><label>One tap on the phone <select id="setPhoneTap"><option value="select" '+(s.phoneTap==='select'?'selected':'')+'>Selects it</option><option value="send" '+(s.phoneTap==='send'?'selected':'')+'>Sends it to the screen</option></select></label>'+settingRow('setCheckFirst','Songs marked Check first always stop at the preview',s.checkFirst)+'</section>'+
  '<section class="settings-group"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'<div id="projectorSection"></div></section>'+
- '<section class="settings-group"><h3>Song search</h3>'+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs, by title',s.searchFreeShow))+settingRow('setReserve','Include Check first songs',s.searchReserve)+'</section>'+
+ '<section class="settings-group"><h3>Song search</h3>'+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs, by title',s.searchFreeShow))+settingRow('setReserve','Include Check first songs',s.searchReserve)+'</section><section class="settings-group" id="songCatalogSection"></section>'+
  '<section class="settings-group" id="standbySection"></section><section class="settings-group" id="quickTextsSection"></section><section class="settings-group" id="obsWsSection"></section><section class="settings-group" id="backupsSection"></section><section class="settings-group" id="diagnosticsSection"></section>'+
  '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Keys</h3>'+keysTable()+'</section><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
  const send=change=>changeSettings(change);
@@ -3433,7 +3497,7 @@ function renderSettings(){
  for(const [id,key] of [['setRepeat','hideRepeatMarks'],['setCaps','allCaps'],['setFooter','songFooter'],['setCheckFirst','checkFirst'],['setFreeShow','searchFreeShow'],['setReserve','searchReserve'],['setFade','fadeSlides']])$('#'+id)?.addEventListener('change',ev=>send({[key]:ev.target.checked}));
  showUpdates();
  lastSettingsStandbyKey=currentStandbyStateKey();
- mountSettingsExtras({settings,changeSettings,toast,sendQuickText,onObsStatus:paintLiveObsBar,getAssets:()=>graphicsAssets,getLiveStandby:()=>cleanStandby(live.standby),isStandbyShowing:()=>!!((live.blank||!live.slides[live.index])&&!live.blankBlack),selectStandby,syncStandbySection,uploadStandbyImage:()=>{graphicsUpload='standby-preset';chooseFile($('#graphicsFile'));}});
+ mountSettingsExtras({settings,changeSettings,toast,onCatalogChange:songCatalogChanged,sendQuickText,onObsStatus:paintLiveObsBar,getAssets:()=>graphicsAssets,getLiveStandby:()=>cleanStandby(live.standby),isStandbyShowing:()=>!!((live.blank||!live.slides[live.index])&&!live.blankBlack),selectStandby,syncStandbySection,uploadStandbyImage:()=>{graphicsUpload='standby-preset';chooseFile($('#graphicsFile'));}});
 }
 function openSettings(){if(!isLocal)return;if(!$('#settingsDialog').open){resetStandbyEdit();renderSettings();$('#settingsDialog').showModal();}else renderSettings();
  loadGraphicsAssets().then(()=>{if($('#settingsDialog').open)paintStandbySection();});
@@ -3671,6 +3735,8 @@ $('#songFile')?.addEventListener('change',async ev=>{
 });
 // A song made here has no library copy yet. Saving it keeps it, so it can be found next time.
 const notInLibrary=song=>/^native-/.test(song.id)&&companionReady();
+// A song from the connected catalog is edited in this show only; it is never copied into the song library.
+const catalogSong=song=>song.source.app==='catalog';
 // Song editor: Save writes the library and this show. Only for this show leaves the library alone. FreeShow files are never written.
 function openSongEditor(entryId){
  const isNew=entryId==='__new__'&&!!pendingNewSong,isLibrary=entryId==='__library__'&&!!libraryEdit;
@@ -3682,7 +3748,7 @@ function openSongEditor(entryId){
  const replacesInPlace=isNew&&(curKind==='Empty'||!!existingOne),isLiveNow=liveItemId(show)===show.activeSceneId;
  const newNote=existingOne?(isLiveNow?'This item is LIVE (screen stays unchanged until you send). Save song replaces “'+e(existingOne.song.title)+'” in this item with Undo, or choose Save to library only.':'Saves to your song library and replaces “'+e(existingOne.song.title)+'” in this item (no extra item added), or choose Save to library only.'):replacesInPlace?'Saves to your song library and loads into this empty item (no extra item added).':'Saves to your song library and adds to this show, or choose Save to library only.';
  $('#songDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SONG</span><button class="icon-button" data-action="song-editor-close" aria-label="Close song editor">×</button></div><h2 id="songDialogTitle">'+(fresh?'New song':'Edit song')+'</h2>'+
-  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isLibrary?'Fix the words and press Save. It changes your song library and marks the song as checked; songs already in a show keep their copy.':isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
+  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isLibrary?'Fix the words and press Save. It changes your song library and marks the song as checked; songs already in a show keep their copy.':isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':catalogSong(song)?'This song is from the connected song catalog. Your changes are kept in this show only.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
   '<div class="field-row"><div>'+label('Title','songTitle')+input('songTitle',fresh?'':song.title,'maxlength="200" placeholder="The song\'s title"')+'</div><div>'+label('Author','songAuthor')+input('songAuthor',song.meta.author||song.meta.artist||'','maxlength="300"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Copyright','songCopyright')+input('songCopyright',song.meta.copyright||'','maxlength="300"')+'</div><div>'+label('CCLI song number','songCcli')+input('songCcli',song.meta.ccli||'','maxlength="30"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Other names or spellings','songAliases')+input('songAliases',song.meta.aliases||'','maxlength="500"')+'</div><div>'+label('Status','songStatus')+'<select id="songStatus">'+[['','Not set'],['checked','Checked'],['book','From a songbook'],['draft','Draft'],['reserve','Check first']].map(([v,n])=>'<option value="'+v+'" '+(v===(song.meta.status||'')?'selected':'')+'>'+n+'</option>').join('')+'</select></div></div>'+
@@ -3691,7 +3757,7 @@ function openSongEditor(entryId){
   label('Arrangement'+(song.arrangements.length>1?' · '+e(arrangement.name):''),'songArrangementText')+input('songArrangementText',arrangementText(song),'maxlength="4000"')+
   tip('Section labels in the order they are sung, separated by commas. Repeats are fine: Verse 1, Chorus, Verse 2, Chorus.')+
   (hiddenPages?'<p class="small-note">This arrangement hides some slides for single repeats (from FreeShow). Changing the order shows all slides of each section.</p>':'')+
-  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':companionReady()?'Save':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(isLibrary?'<button class="button" data-action="song-editor-library-new" data-song-entry="__library__" hidden>Save as new song</button>':companionReady()&&!notInLibrary(song)?'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" title="Change this show and leave your song library as it is">Only for this show</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Only for this show</button>')+button('Cancel','song-editor-close')+'</div>';
+  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':companionReady()&&!catalogSong(song)?'Save':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(isLibrary?'<button class="button" data-action="song-editor-library-new" data-song-entry="__library__" hidden>Save as new song</button>':companionReady()&&!notInLibrary(song)&&!catalogSong(song)?'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" title="Change this show and leave your song library as it is">Only for this show</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Only for this show</button>')+button('Cancel','song-editor-close')+'</div>';
  songEdited=false;
  if(!$('#songDialog').open)$('#songDialog').showModal();
 }
@@ -3727,7 +3793,7 @@ document.addEventListener('click',async ev=>{
   if(isNew)cleanDraft({...draft,songs:[{entryId:'check',song}]});
   else cleanDraft({...draft,songs:draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x)});
   let note='saved in this show only';
-  if(t.dataset.action!=='song-editor-show-only'&&companionReady()){
+  if(t.dataset.action!=='song-editor-show-only'&&companionReady()&&!catalogSong(baseSong)){
    // A library song is updated only if the library still has the version this copy came from.
    if(entry&&entry.entryId===songState.peekEntryId)songState.peekEntryId='';
    const asNew=t.dataset.action==='song-editor-library-new',fromLibrary=song.source.app==='wordlight'&&!asNew;
@@ -4124,7 +4190,7 @@ if(!isOutput)setupPalette({
  getQuickTexts:()=>isLocal?(settings().quickTexts||[]):[],
  sendQuickText,
  lookupReference:(reference,sendNow)=>loadPickedReference(reference,'',sendNow),
- searchSongs:async query=>{const d=await songApi('/api/songs?q='+encodeURIComponent(query)+'&source=all&limit=8');return (d.items||[]).map(s=>({...s,category:s.artist||s.category||''}));},
+ searchSongs:async query=>{const d=await songApi('/api/songs?q='+encodeURIComponent(query)+'&source=all&limit=8&catalog=0');return (d.items||[]).map(s=>({...s,category:s.artist||s.category||''}));},
  openSong:async(hit,sendNow)=>{const base=live.updated;if(tab!=='songs'){tab='songs';render();}try{if(await peekSong(hit)&&sendNow)await sendPeeked(hit,base);}catch(err){toast(err.message);}},
  getObsStatus:()=>isLocal?getObsStatus():null,
  switchObsScene,

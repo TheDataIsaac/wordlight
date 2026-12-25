@@ -429,6 +429,9 @@ $('pickToggle').addEventListener('click',()=>{const open=$('picker').hidden;$('p
 
 // ---- Songs ----
 let songRequest=0,songTimer,songsShownFor=null;
+// A song catalog connected on the laptop is asked once the typing pauses, because each search counts against its limit.
+const CATALOG_WAIT_MS=500;
+let catalogTimer;
 function appendHighlighted(parent,text,query){
  const raw=String(text||'');
  if(!query||!raw){parent.append(raw);return;}
@@ -443,14 +446,29 @@ function appendHighlighted(parent,text,query){
  if(pos<raw.length)parent.append(raw.slice(pos));
 }
 async function searchSongs(){
- stopOpeningSong();const mine=++songRequest;
+ stopOpeningSong();const mine=++songRequest;clearTimeout(catalogTimer);
  const q=$('songSearch').value.trim();
- let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent(q));}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
+ let r;try{r=await request('/remote/api/songs?q='+encodeURIComponent(q)+'&catalog=0');}catch{if(mine===songRequest)say('Could not load the songs. Try again.');return;}
  if(mine!==songRequest)return;
  if(r.status!==200){say(r.data.error||'The song library could not be read.');return;}
- songsShownFor=q;$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
- const rows=r.data.songs.map(s=>{const li=element('li');li.className='song-row';li.append(songCard(s,q),songSendButton(s));return li;});
- $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted','No songs found.')]));
+ // Until the catalog has answered too, Back from a song searches again, so its songs are not left out.
+ songsShownFor=r.data.catalogPending?null:q;$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
+ const rows=r.data.songs.map(s=>songRow(s,q));
+ $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted',r.data.catalogPending?'Looking in the song catalog…':'No songs found.')]),...catalogProblem(r.data));
+ if(r.data.catalogPending)catalogTimer=setTimeout(()=>addCatalogSongs(mine,q),CATALOG_WAIT_MS);
+}
+function songRow(s,q){const li=element('li','song-row');li.append(songCard(s,q),songSendButton(s));return li;}
+const catalogProblem=data=>data.catalogError?[element('li','muted',data.catalogError)]:[];
+// The catalog's songs go below the ones already listed, so nothing moves under a finger. A new search or an opened song
+// drops them.
+async function addCatalogSongs(mine,q){
+ if(mine!==songRequest)return;
+ let data;try{const r=await request('/remote/api/songs?q='+encodeURIComponent(q));data=r.status===200?r.data:{songs:[],catalogError:r.data.error};}catch{data={songs:[],catalogError:'The song catalog did not answer in time.'};}
+ if(mine!==songRequest)return;
+ songsShownFor=q;
+ const list=$('songResults'),rows=(data.songs||[]).filter(s=>s.source==='catalog').map(s=>songRow(s,q));
+ if(!list.querySelector('.song-row'))list.replaceChildren(...(rows.length||data.catalogError?[]:[element('li','muted','No songs found.')]));
+ list.append(...rows,...catalogProblem(data));
 }
 // A song result: its title (and Check first for songs still to be checked), the singer, then the lyric line that
 // matched, or the opening line and chorus when browsing, and the order of its sections.
@@ -458,6 +476,7 @@ function songCard(s,query=''){
  const b=element('button','song-card');b.type='button';b.setAttribute('aria-pressed','false');
  const title=element('span','title');
  appendHighlighted(title,s.name,query);
+ if(s.source==='catalog')title.append(element('span','match-kind','Catalog'));
  if(s.status==='reserve')title.append(element('span','check-first','Check first'));
  if(s.match==='heard')title.append(element('span','match-kind','Sounds like'));
  else if(s.match==='close')title.append(element('span','match-kind close','Close match'));
@@ -501,7 +520,7 @@ async function openSong(s,arrangement=''){
  // A search still on its way must not close the song again; Back runs it if its answer is still wanted.
  const mine=++songOpening;songRequest++;clearTimeout(songTimer);
  const {id,name,category,fullLine,status}=s,matched=arrangement?-1:s.position;
- let r;try{r=await request('/remote/api/song?id='+encodeURIComponent(id)+(arrangement?'&arrangement='+encodeURIComponent(arrangement):''));}catch{if(mine===songOpening)say('Could not open the song. Try again.');return;}
+ let r;try{r=await request('/remote/api/song?id='+encodeURIComponent(id)+(arrangement?'&arrangement='+encodeURIComponent(arrangement):''),undefined,id.startsWith('cat:')?9000:undefined);}catch{if(mine===songOpening)say('Could not open the song. Try again.');return;}
  if(mine!==songOpening)return;
  if(r.status!==200){say(r.data.error||'Could not open the song.');return;}
  songOpenedAt=Date.now();

@@ -680,10 +680,13 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
     send(res,200,{reference:found.reference,version:version.replace(/^ao:/,'').toUpperCase(),total:data.verses.length,verses:data.verses.slice(0,20).map(v=>({chapter:v.chapter,verse:v.verse,text:clip(v.text,300)}))});return;
    }
    if(p==='/remote/api/songs'){
-    const found=await findSongs(String(url.searchParams.get('q')||'').slice(0,100),Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)));
-    send(res,200,{total:found.total,offset:found.offset,songs:found.items.map(s=>({id:s.id,name:clip(s.name,100),category:clip(s.artist||s.category,60),status:s.status||'',
+    const found=await findSongs(String(url.searchParams.get('q')||'').slice(0,100),Math.max(0,Math.floor(Number(url.searchParams.get('offset'))||0)),url.searchParams.get('catalog')!=='0');
+    send(res,200,{total:found.total,offset:found.offset,...(found.catalog?{catalog:true}:{}),...(found.catalogPending?{catalogPending:true}:{}),...(found.catalogError?{catalogError:clip(found.catalogError,200)}:{}),songs:found.items.map(s=>({id:s.id,name:clip(s.name,100),category:clip(s.artist||s.category,60),status:s.status||'',
+     ...(s.source==='catalog'?{source:'catalog'}:{}),
      ...(s.match?{match:s.match}:{}),
-     ...(s.line?{line:clip(s.line,90),fullLine:clip(s.line,300),position:s.position,...(s.section?{section:clip(s.section,40)}:{}),...(s.nextLine?{nextLine:clip(s.nextLine,90)}:{})}:{}),
+     // A catalog names the part that matched without its words, so Send still opens that part.
+     ...(Number.isInteger(s.position)&&s.position>=0?{position:s.position}:{}),...(s.section?{section:clip(s.section,40)}:{}),
+     ...(s.line?{line:clip(s.line,90),fullLine:clip(s.line,300),...(s.nextLine?{nextLine:clip(s.nextLine,90)}:{})}:{}),
      ...(s.preview?{preview:songPreview(s.preview)}:{})}))});return;
    }
    if(p==='/remote/api/song'){

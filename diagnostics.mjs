@@ -14,7 +14,7 @@ const count=value=>Array.isArray(value)?value.length:Math.max(0,Number(value)||0
 const text=(value,max=200)=>typeof value==='string'?value.slice(0,max):'';
 
 // Masks anything that would let someone else in: Bearer tokens, pairing codes (ABCD-EFGH-JKLM), password, token,
-// API key and cookie values, and common API key shapes. Names stay so the log still makes sense.
+// API key and cookie values, song catalog keys and connection codes, and common API key shapes. Names stay so the log still makes sense.
 export function redactSecrets(input){
  return String(input??'')
   .replace(/\b(authorization|cookie|set-cookie)(\s*:\s*)[^\r\n]*/gi,'$1$2[hidden]')
@@ -23,6 +23,8 @@ export function redactSecrets(input){
    (match,label,value)=>label+(value[0]==='"'||value[0]==="'"?value[0]+'[hidden]'+value[0]:'[hidden]'))
   .replace(/([?&](?:key|api-key|token|code)=)[^&\s"']+/gi,'$1[hidden]')
   .replace(/\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b/g,'[code hidden]')
+  .replace(/\bwlc1:[A-Za-z0-9_=-]+/gi,'[code hidden]')
+  .replace(/\bwlc_[A-Za-z0-9_-]+/gi,'[key hidden]')
   .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g,'[key hidden]')
   .replace(/\bAIza[0-9A-Za-z_-]{30,}\b/g,'[key hidden]')
   .replace(/\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}\b/g,'[key hidden]')

@@ -48,7 +48,7 @@ test('applyLiveOp and diffLiveOp handle small live changes without cloning slide
 });
 
 test('All packaged server and dist modules resolve every relative import',async()=>{
- const top=['server.mjs','apibible.mjs','bibles.mjs','psalm-titles.json','ziputil.mjs','remote-server.mjs','remote-content.mjs','projector.mjs','song-search.mjs','song-store.mjs','song-search-worker.mjs','bible-search.mjs','listen.mjs','listen-worker.mjs','easyworship.mjs','notices.mjs','updates.mjs','obs-ws.mjs','diagnostics.mjs','tools/launcher/start.mjs','tools/launcher/supervisor.mjs','tools/launcher/shared.mjs','tools/launcher/update.mjs'];
+ const top=['server.mjs','apibible.mjs','bibles.mjs','psalm-titles.json','ziputil.mjs','remote-server.mjs','remote-content.mjs','projector.mjs','song-search.mjs','song-store.mjs','song-catalog.mjs','song-search-worker.mjs','bible-search.mjs','listen.mjs','listen-worker.mjs','easyworship.mjs','notices.mjs','updates.mjs','obs-ws.mjs','diagnostics.mjs','tools/launcher/start.mjs','tools/launcher/supervisor.mjs','tools/launcher/shared.mjs','tools/launcher/update.mjs'];
  const distFiles=(await readdir(path.join(root,'dist'))).filter(n=>/\.(html|css|js|mjs)$/.test(n)).map(n=>'dist/'+n);
  const files={};
  for(const rel of [...top,...distFiles])files[rel]=await readFile(path.join(root,rel));

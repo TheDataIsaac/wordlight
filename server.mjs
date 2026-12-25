@@ -3,7 +3,7 @@ import {brotliCompressSync,gzip,gzipSync,constants as zlibConstants} from 'node:
 import {promisify} from 'node:util';
 import {readFile,writeFile,mkdir,rename,copyFile,readdir,unlink,stat,rm,open} from 'node:fs/promises';
 import os from 'node:os';
-import {freeShowToSong,searchSongs,foldText,cleanSong,songToText,settings,applySettings,cleanSettings} from './dist/songs.mjs';
+import {freeShowToSong,searchSongs,foldText,cleanSong,songToText,asksCatalog,settings,applySettings,cleanSettings} from './dist/songs.mjs';
 import {createSongStore,nativeId} from './song-store.mjs';
 import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';
@@ -17,6 +17,7 @@ import {spawn} from 'node:child_process';
 import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,noteLive,freshSince,liveOpParts,lateHide,sameDeck} from './dist/core.mjs';
 import {cleanLibrary,activeShow,backgroundAssetIds} from './dist/library.mjs';
 import {createApiBible} from './apibible.mjs';
+import {createSongCatalog,catalogId} from './song-catalog.mjs';
 import {createBibleLibrary} from './bibles.mjs';
 import {createBibleSearch} from './bible-search.mjs';
 import {createListener} from './listen.mjs';
@@ -310,8 +311,18 @@ const songStore=createSongStore({dataDir,limit:SONG_LIBRARY_LIMIT,maxExportBytes
 async function writeAtomic(file,text){const tmp=file+'.'+process.pid+'.'+Date.now()+'.tmp';try{await writeFile(tmp,text,'utf8');await retryBusy(()=>rename(tmp,file));}catch(err){await unlink(tmp).catch(()=>{});throw err;}}
 // Searches run on their own thread, so typing a song never holds up a slide.
 const songSearch=createSongSearch({dataDir,store:songStore});
-const saveNativeSong=async(raw,expectedModified)=>{const result=await songStore.save(raw,expectedModified);if(result.code<300)songSearch.songsChanged();return result;};
-const importNativeSongs=async rows=>{const result=await songStore.importSongs(rows);if(result.body.added)songSearch.songsChanged();return result;};
+// Songs from a connected catalog stay in the shows that use them. They are never copied into this library, because its
+// export is a file churches pass on.
+const songCatalog=createSongCatalog({dataDir});
+const fromCatalog=song=>song?.source?.app==='catalog'||catalogId(song?.id);
+const CATALOG_ONLY='Songs from the song catalog stay in your shows and are not copied into the song library.';
+const saveNativeSong=async(raw,expectedModified)=>{if(fromCatalog(raw))return {code:409,body:{error:CATALOG_ONLY}};const result=await songStore.save(raw,expectedModified);if(result.code<300)songSearch.songsChanged();return result;};
+const importNativeSongs=async rows=>{
+ const own=rows.filter(song=>!fromCatalog(song)),result=await songStore.importSongs(own),left=rows.length-own.length;
+ if(result.body.added)songSearch.songsChanged();
+ if(left)result.body={...result.body,failed:(result.body.failed||0)+left,errors:[CATALOG_ONLY,...(result.body.errors||[])].slice(0,10)};
+ return result;
+};
 const exportNativeSongs=()=>songStore.exportAll();
 const removeNativeSong=async id=>{const removed=await songStore.remove(id);songSearch.songsMoved();return removed;};
 const readNativeSong=id=>songStore.read(id);
@@ -322,10 +333,11 @@ async function freeShowCatalogue(){
  try{return {library:await loadSongLibrary(),error:''};}
  catch(err){return {library:null,error:err.status===404?'':'The FreeShow library could not be read.'};}
 }
-// One song by id, from the Wordlight library or FreeShow. A problem carries the status and message to show.
+// One song by id, from the Wordlight library, a connected catalog or FreeShow. A problem carries the status and message to show.
 async function readSong(id){
  const problem=(status,message)=>Object.assign(new Error(message),{status});
  if(nativeId(id)){const item=await readNativeSong(id);if(!item)throw problem(404,'That song is not in the library.');return item;}
+ if(String(id).startsWith('cat:'))return {song:await songCatalog.getSong(id)};
  const {library:lib,error}=await freeShowCatalogue();if(!lib)throw problem(error?500:404,error||'No FreeShow song library was found on this computer.');
  const entry=lib.byId.get(id);if(!entry)throw problem(404,'That song is not in the FreeShow library.');
  // FreeShow names each file after the show. Refuse names that would leave the Shows folder.
@@ -336,18 +348,33 @@ async function readSong(id){
  return {song:freeShowToSong(raw,{categoryName:entry.category})};
 }
 // Library songs by any lyric line, best first, then FreeShow songs by title. "Drafts" lists songs still to be checked.
-async function songResults({query='',source='all',category='',offset=0,limit=50},signal){
+// A connected catalog is searched at the same time, and its songs come after all of this computer's songs, on the first
+// page only (total counts them; offset counts only this computer's songs). A catalog that is slow, away or out of
+// searches never holds back or hides local songs: what went wrong is in catalogError. catalog=false leaves it out and
+// says in catalogPending whether it is worth asking, so a page can show local songs on every letter and ask the catalog
+// once the typing pauses.
+async function songResults({query='',source='all',category='',offset=0,limit=50,catalog=true},signal){
  const size=Math.min(100,Math.max(1,limit));
  const {searchFreeShow,searchReserve}=settings();
- const native=source==='freeshow'?{total:0,items:[]}:await songSearch.search({query,source,category,searchReserve,offset,limit:size},signal);
+ const connected=await songCatalog.active(),askCatalog=connected&&(source==='all'||source==='catalog')&&offset===0&&asksCatalog(query);
+ const fromCatalogSearch=askCatalog&&catalog?songCatalog.search(query,{},signal).catch(err=>({items:[],error:err.message||'The song catalog could not be searched.'})):null;
+ const native=source==='freeshow'||source==='catalog'?{total:0,items:[]}:await songSearch.search({query,source,category,searchReserve,offset,limit:size},signal);
  const items=native.items;
  const wanted=source==='freeshow'||(source==='all'&&searchFreeShow);
  const catalogue=source==='wordlight'||source==='drafts'||!wanted?null:await freeShowCatalogue(),list=catalogue?.library?.list||[];
  const freeshow=catalogue?searchSongs(list,{query,category,offset:Math.max(0,offset-native.total),limit:size-items.length||1}):{total:0,items:[]};
- return {total:native.total+freeshow.total,offset,items:[...items,...(items.length<size?freeshow.items:[])],catalogue};
+ const found=await fromCatalogSearch,extra=[];
+ for(const song of found?.items||[]){
+  if(category&&song.category!==category)continue;
+  // All songs follows the same rules for catalog songs, and shows a song this library already has only once.
+  if(source==='all'&&(song.status==='reserve'&&!searchReserve||await songStore.has(song.id.slice(4))))continue;
+  extra.push(song);
+ }
+ return {total:native.total+freeshow.total+extra.length,offset,items:[...items,...(items.length<size?freeshow.items:[]),...extra],catalogue,
+  ...(connected?{catalog:true}:{}),...(askCatalog&&!catalog?{catalogPending:true}:{}),...(found?.error?{catalogError:found.error}:{})};
 }
-// The phone's song search: the same two sources as the studio.
-async function findSongs(query,offset){return songResults({query,offset,limit:30});}
+// The phone's song search: the same sources as the studio.
+async function findSongs(query,offset,catalog=true){return songResults({query,offset,limit:30,catalog});}
 async function handleSongs(req,res,url,trusted=false){
  const origin=req.headers.origin;if(!trusted&&origin&&!localOrigins().includes(origin)){json(res,403,{error:'The song library is only available in the local studio.'});return;}
  try{
@@ -396,6 +423,8 @@ async function handleSongs(req,res,url,trusted=false){
   }
   if(url.pathname==='/api/songs/library/used'&&req.method==='POST'){
    let body;try{body=await readJSON(req,1000);}catch(err){json(res,err.status||400,{error:'Invalid JSON.'});return;}
+   // Uses are counted for library songs only.
+   if(String(body?.id||'').startsWith('cat:')){json(res,200,{ok:true});return;}
    if(!nativeId(body?.id)||!await songStore.has(body.id)){json(res,404,{error:'That song is not in the library.'});return;}
    await markSongUsed(body.id);json(res,200,{ok:true});return;
   }
@@ -422,7 +451,7 @@ async function handleSongs(req,res,url,trusted=false){
   if(url.pathname==='/api/songs'){
    // The studio drops a search when the next letter is typed.
    const gone=new AbortController();res.on('close',()=>gone.abort());
-   const {catalogue,...found}=await songResults({query:q.get('q')||'',source,category:q.get('category')||'',offset:Math.max(0,Number(q.get('offset'))||0),limit:Number(q.get('limit'))||50},gone.signal);
+   const {catalogue,...found}=await songResults({query:q.get('q')||'',source,category:q.get('category')||'',offset:Math.max(0,Number(q.get('offset'))||0),limit:Number(q.get('limit'))||50,catalog:q.get('catalog')!=='0'},gone.signal);
    await jsonFor(req,res,200,{...found,...counts(catalogue)});return;
   }
   if(url.pathname==='/api/songs/categories'){
@@ -492,6 +521,23 @@ async function handleBible(req,res,url,trusted=false){
   }
   json(res,404,{error:'Not found'});
  }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.status?err.message:'The NKJV lookup failed.'});}
+}
+// The connected song catalog's settings, local studio only: these paths are not in BRIDGE_ROUTES and the phone remote runs
+// on its own port. The key goes in and is never sent back.
+async function handleCatalog(req,res,url){
+ const origin=req.headers.origin;if(origin&&!localOrigins().includes(origin)){json(res,403,{error:'The song catalog is only set up in the local studio.'});return;}
+ try{
+  if(url.pathname==='/api/catalog/status'&&req.method==='GET'){json(res,200,await songCatalog.status({refresh:url.searchParams.get('refresh')==='1'}));return;}
+  const action={'/api/catalog/connect':'connect','/api/catalog/toggle':'toggle','/api/catalog/disconnect':'disconnect'}[url.pathname];
+  if(!action){json(res,404,{error:'Not found'});return;}
+  if(req.method!=='POST'){json(res,405,{error:'Method not allowed.'});return;}
+  if(!req.headers['content-type']?.startsWith('application/json')){json(res,415,{error:'JSON is required.'});return;}
+  let body;try{body=await readJSON(req,4000);}catch(err){json(res,err.status||400,{error:err.status?'That is too long to be a connection code.':'Invalid JSON.'});return;}
+  if(action==='connect'){json(res,200,await songCatalog.connect({code:body?.code,url:body?.url,key:body?.key}));return;}
+  if(action==='disconnect'){json(res,200,await songCatalog.disconnect());return;}
+  if(typeof body?.enabled!=='boolean'){json(res,400,{error:'Choose on or off.'});return;}
+  json(res,200,await songCatalog.setEnabled(body.enabled));
+ }catch(err){json(res,err.status>=400&&err.status<600?err.status:500,{error:err.status?err.message:'The song catalog settings could not be saved.'});}
 }
 // /api/bridge/*: for the hosted studio (allowed origin + pairing code) and the local studio (local origin).
 async function handleBridge(req,res,url){
@@ -740,6 +786,7 @@ async function handle(req,res){
  if(url.pathname.startsWith('/api/bridge/')){await handleBridge(req,res,url);return;}
  if(url.pathname==='/api/songs'||url.pathname.startsWith('/api/songs/')){await handleSongs(req,res,url);return;}
  if(url.pathname.startsWith('/api/bible/')){await handleBible(req,res,url);return;}
+ if(url.pathname.startsWith('/api/catalog/')){await handleCatalog(req,res,url);return;}
  if(url.pathname.startsWith('/api/remote/')){await remote.handleAdmin(req,res,url);return;}
  if(url.pathname==='/api/bibles'||url.pathname.startsWith('/api/bibles/')){await handleBibles(req,res,url);return;}
  // Identity for launchers: which app and version answers on this port.

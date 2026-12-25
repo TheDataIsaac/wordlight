@@ -249,6 +249,9 @@ const ASCII_ONLY=/^[\x00-\x7f]*$/;
 export const foldText=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase():v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/['‘’ʼ`]/g,'').toLowerCase();};
 // The same, for matching lyric lines: anything that is not a letter or a number separates words.
 export const foldWords=s=>{const v=String(s||'');return ASCII_ONLY.test(v)?v.replace(/['`]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim():foldText(v).replace(/[^\p{L}\p{N}]+/gu,' ').trim();};
+// A connected song catalog (song-catalog.mjs) is asked only once at least three letters are typed. Numbers and
+// apostrophes do not count, and only the first 120 characters are sent: the catalog refuses anything else.
+export const asksCatalog=q=>(foldWords(String(q??'').trim().slice(0,120)).match(/\p{L}/gu)||[]).length>=3;
 export function searchSongs(index,{query='',category='',offset=0,limit=50}={}){
  const words=foldText(query).split(/\s+/).filter(Boolean);
  const pool=category?index.filter(s=>s.category===category):index;

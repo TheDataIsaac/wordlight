@@ -1,5 +1,5 @@
 // The newer Settings sections of the local studio: which display the projector opens on, quick-text presets, OBS scene
-// sync over WebSocket, backups of the shows, and the pre-service checks with a problem report. app.js puts empty
+// sync over WebSocket, a connected song catalog, backups of the shows, and the pre-service checks with a problem report. app.js puts empty
 // containers in the Settings dialog and calls mountSettingsExtras() each time it draws the dialog; this file fills them.
 // Everything here talks only to the loopback companion.
 import {scenePanelMarkup,usableScenes,isBlockedScene,blockedSceneMessage} from './obs-scenes.mjs';
@@ -19,6 +19,9 @@ const quickForm={label:'',heading:'',body:''};
 const standbyForm={name:'',assetId:'',obsScene:''};
 let editingStandbyId='';
 let obsNote='',obsBusy=false;
+// Song catalog: the last status, and what has been typed but not sent yet.
+const catalogForm={code:'',url:'',key:'',manual:false};
+let catalogData=null,catalogAt=0,catalogNote='',catalogBusy='',catalogTurn=0;
 let screensData=null,screensAt=0,screensError='';
 let backupsData=null,backupsAt=0,backupsError='',confirmName='',restoring='';
 let diagData=null,diagAt=0,diagError='',copyNote='';
@@ -41,9 +44,10 @@ export function updateObsStatus(status){
 
 export function mountSettingsExtras(h){
  hooks=h;
- paintProjector();paintStandby();paintQuickTexts();paintObs();paintBackups();paintDiagnostics();
+ paintProjector();paintStandby();paintQuickTexts();paintObs();paintCatalog();paintBackups();paintDiagnostics();
  if(!fresh(screensAt))loadScreens();
  if(!obsStatus)loadObs();
+ if(!fresh(catalogAt))loadCatalog();
  if(!fresh(backupsAt))loadBackups();
  if(!fresh(diagAt))loadDiagnostics();
 }
@@ -272,6 +276,62 @@ async function obsAction(kind){
  if(kind==='test'&&offered&&!obsStatus?.scenes?.length){const options=$('obsSceneOptions');if(options)options.innerHTML=offered;}
 }
 
+// ---- Connected song catalog ----
+// The saved state is shown at once; the usage then comes from the catalog itself, if one is connected and switched on.
+async function loadCatalog(){
+ catalogAt=Date.now();
+ // An answer that arrives after Connect, the switch or Disconnect was pressed is out of date.
+ const mine=catalogTurn,show=data=>{if(mine!==catalogTurn)return;catalogData=data;catalogNote='';paintCatalog();};
+ try{
+  const saved=await call('/api/catalog/status');show(saved);
+  if(saved.enabled)show(await call('/api/catalog/status?refresh=1'));
+ }catch(err){if(mine===catalogTurn){catalogNote=err.message;paintCatalog();}}
+}
+function catalogUsage(l){
+ const part=(used,most,what)=>Number.isFinite(used)?used+(Number.isFinite(most)?' / '+most:'')+what:'';
+ return l?[part(l.usedToday,l.songsPerDay,' songs today'),part(l.usedThisMonth,l.songsPerMonth,' this month')].filter(Boolean).join(' · '):'';
+}
+function paintCatalog(){
+ const box=$('songCatalogSection');if(!box)return;
+ const s=catalogData,busy=catalogBusy?' disabled':'',note=catalogNote||(s?.configured?s.lastError:'');
+ const line='<p class="small-note'+(catalogBusy?'':' status-error')+'" id="catalogNote" role="status">'+e(catalogBusy||note)+'</p>';
+ const head='<h3>Song catalog <span class="settings-optional">optional</span></h3>';
+ if(!s&&!note){box.innerHTML=head+'<p class="small-note">Checking…</p>';return;}
+ if(!s?.configured){
+  box.innerHTML=head+'<p class="small-note">Connect an invite-only remote song catalog with a code from its administrator.</p>'+
+   '<div class="obs-connection"><label for="catalogCode">Connection code</label><input class="input" id="catalogCode" type="password" autocomplete="off" spellcheck="false" maxlength="2000" value="'+e(catalogForm.code)+'"><button class="button" type="button" data-extras="catalog-connect"'+busy+'>Connect</button></div>'+
+   '<details id="catalogManual"'+(catalogForm.manual?' open':'')+'><summary class="small-note">Or enter server URL and key separately</summary><div class="obs-connection">'+
+   '<label for="catalogUrl">Server URL</label><input class="input catalog-wide" id="catalogUrl" autocomplete="off" spellcheck="false" maxlength="500" placeholder="https://" value="'+e(catalogForm.url)+'">'+
+   '<label for="catalogKey">Key</label><input class="input" id="catalogKey" type="password" autocomplete="off" spellcheck="false" maxlength="300" value="'+e(catalogForm.key)+'"><button class="button" type="button" data-extras="catalog-connect-manual"'+busy+'>Connect</button></div></details>'+line;
+  for(const [id,key] of [['catalogCode','code'],['catalogUrl','url'],['catalogKey','key']]){
+   $(id).addEventListener('input',ev=>{catalogForm[key]=ev.target.value;});
+   $(id).addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();connectCatalog(key!=='code');}});
+  }
+  $('catalogManual').addEventListener('toggle',ev=>{catalogForm.manual=ev.target.open;});
+  return;
+ }
+ const usage=catalogUsage(s.limits);
+ box.innerHTML=head+'<p class="catalog-connected"><strong>'+e(s.church||'Connected')+'</strong> <span class="small-note">'+e(s.host)+'</span></p>'+(usage?'<p class="small-note" id="catalogUsage">'+e(usage)+'</p>':'')+
+  '<label><input type="checkbox" id="catalogEnabled"'+(s.enabled?' checked':'')+busy+'> Search the catalog with your own songs</label>'+line+
+  '<div class="remote-actions"><button class="button" type="button" data-extras="catalog-refresh"'+busy+'>Refresh status</button><button class="button" type="button" data-extras="catalog-disconnect"'+busy+'>Disconnect</button></div>';
+ $('catalogEnabled').addEventListener('change',ev=>catalogAction('Saving…','/api/catalog/toggle',{enabled:ev.target.checked}));
+}
+// A change to the connection. The Songs tab hears about it, so its Catalog source and results follow at once.
+async function catalogAction(busy,path,body){
+ if(catalogBusy)return false;
+ catalogTurn++;catalogBusy=busy;catalogNote='';paintCatalog();
+ let done=false;
+ try{catalogData=await call(path,body);catalogAt=Date.now();done=true;}catch(err){catalogNote=err.message;}
+ catalogBusy='';paintCatalog();
+ if(done&&body)hooks?.onCatalogChange?.(!!catalogData.enabled);
+ return done;
+}
+async function connectCatalog(manual){
+ const code=catalogForm.code.trim(),url=catalogForm.url.trim(),key=catalogForm.key.trim();
+ if(manual?!url||!key:!code){catalogNote=manual?'Enter the server URL and the key.':'Paste the connection code first.';paintCatalog();return;}
+ if(await catalogAction('Connecting…','/api/catalog/connect',manual?{url,key}:{code}))Object.assign(catalogForm,{code:'',url:'',key:'',manual:false});
+}
+
 // ---- Backups ----
 async function loadBackups(){
  backupsAt=Date.now();
@@ -364,6 +424,9 @@ document.addEventListener('click',ev=>{
  else if(a==='obs-test')obsAction('test');
  else if(a==='obs-save')obsAction('save');
  else if(a==='obs-clear-password')obsAction('clear');
+ else if(a==='catalog-connect'||a==='catalog-connect-manual')connectCatalog(a==='catalog-connect-manual');
+ else if(a==='catalog-refresh')catalogAction('Checking…','/api/catalog/status?refresh=1');
+ else if(a==='catalog-disconnect')catalogAction('Disconnecting…','/api/catalog/disconnect',{});
  else if(a==='backups-refresh')loadBackups();
  else if(a==='backup-restore'){confirmName=t.dataset.backup;paintBackups();}
  else if(a==='backup-cancel'){confirmName='';paintBackups();}

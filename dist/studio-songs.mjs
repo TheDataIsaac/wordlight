@@ -1,6 +1,6 @@
 // Studio Songs tab view helpers: Cards (with lyric previews + chorus + clickable section pills),
 // Compact list, and Split preview (live full-lyrics inspector with click-to-preview & double-click-to-send).
-import {songSlides} from './songs.mjs';
+import {songSlides,asksCatalog} from './songs.mjs';
 import {highlightRanges} from './phonetic.mjs';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,6 +22,7 @@ export function highlightText(text,query){
 }
 
 export function songBadge(s){
+ if(s.source==='catalog')return '<b class="song-badge catalog">Catalog</b> '+(s.status==='reserve'?'<b class="song-badge warn">Check first</b> ':'');
  return s.source!=='wordlight'?'':s.status==='reserve'?'<b class="song-badge warn">Check first</b> ':s.status==='draft'?'<b class="song-badge warn">Draft</b> ':'<b class="song-badge">Library</b> ';
 }
 
@@ -64,12 +65,13 @@ function cardSnippet(s,query){
 }
 
 export function songResultsMarkup({state,view,selectedId,highlightIndex,button}){
- if(!state.error&&state.native!==undefined&&!state.native&&!state.freeshow&&!state.query){
+ if(!state.error&&state.source!=='catalog'&&state.native!==undefined&&!state.native&&!state.freeshow&&!state.query){
   return '<div class="empty-songs"><p><strong>No songs yet.</strong> Import songs from EasyWorship, ProPresenter, SongSelect, OpenLyrics, ChordPro, plain text or a Wordlight library file, or type a new one.</p>'+button('Import songs','song-import-open','upload','primary')+' '+button('New song','song-new','plus')+'</div>';
  }
  if(state.error)return button('Retry','song-retry');
+ if(state.source==='catalog'&&!state.items.length&&!asksCatalog(state.query))return '<p class="small-note">Type at least 3 letters to search the song catalog.</p>';
  if(!state.items.length&&state.query.trim()&&state.native!==undefined){
-  return '<p class="small-note">Not in the library.</p>'+button('Put these words on screen','song-capture-query','arrow','primary');
+  return '<p class="small-note">'+(state.source==='catalog'?'Not found in the song catalog.':'Not in the library.')+'</p>'+button('Put these words on screen','song-capture-query','arrow','primary');
  }
  const q=state.query||'';
  const rows=state.items.map((s,i)=>{
