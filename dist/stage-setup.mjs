@@ -40,7 +40,7 @@ function render(){
  '<div class="remote-actions"><button class="button primary" data-stage="show">Show on stage</button>'+
  (current?'<button class="button" data-stage="'+(hidden?'unhide':'hide')+'">'+(hidden?'Show again':'Hide')+'</button>':'')+
  '<button class="button" data-stage="clear"'+(current?'':' disabled')+'>Clear message</button>'+
- '<button class="button" data-stage="flash" title="Flashes a gold border on the stage monitor to catch the speaker’s eye">Flash stage</button></div>'+
+ '<button class="button" data-stage="flash" title="Flashes a bright sky-blue border on the stage monitor to catch the speaker’s eye">Flash stage</button></div>'+
  (current?'<p class="small-note">'+(hidden?'Hidden, kept for later: ':'On the stage now: ')+'<strong>'+e(current)+'</strong></p>':'<p class="small-note">Only the stage screens show it. The projector and OBS never do.</p>')+'</div>'+
  '<div class="remote-section"><label class="label" for="stageNextLines">Next slide on the stage</label>'+
  '<select class="input" id="stageNextLines">'+[[1,'First line'],[2,'First two lines'],[0,'Whole slide']].map(([n,name])=>'<option value="'+n+'"'+(n===lines?' selected':'')+'>'+name+'</option>').join('')+'</select></div>'+

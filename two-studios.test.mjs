@@ -17,6 +17,7 @@ const browserPath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Appli
 if(!browserPath&&process.env.WORDLIGHT_RELEASE_CHECK)throw new Error('The release check needs Chrome or Edge for the studio tests. Install one or set CHROME_PATH.');
 const skip=browserPath?false:'No Chrome or Edge on this computer';
 let dir,server,desk,church;
+const outAc=new AbortController();
 
 // One computer: its own browser profile and one studio page.
 async function openStudio(name,debugPort){
@@ -56,7 +57,7 @@ before(async()=>{
  [desk,church]=await Promise.all([openStudio('desk',18951),openStudio('church',18952)]);
 });
 after(async()=>{
- if(skip)return;
+ outAc.abort();if(skip)return;
  await Promise.all([desk?.close(),church?.close()]);server?.kill();await wait(500);await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});
 });
 
@@ -176,6 +177,11 @@ const onScreenCards=async(s,title)=>{
  return live;
 };
 let showsBefore=0;
+// An open audience output, as an OBS full-screen source holds it: its own event stream, read until the tests end.
+async function openOutput(){
+ const r=await fetch(site+'api/events?view=output',{signal:outAc.signal});assert.ok(r.ok);
+ (async()=>{for await(const _ of r.body);})().catch(()=>{});
+}
 
 test('On screen with nothing sent shows a clean empty strip and a way back to the item',{skip},async()=>{
  for(const [title,lyrics,arrangement] of [['Morning Light Song','[Verse 1]\nMorning first words\n\n[Chorus]\nMorning chorus words\n\n[Verse 2]\nMorning second words','Verse 1, Chorus, Verse 2'],
@@ -207,6 +213,13 @@ test('A song the church laptop sends from its own item appears on Desk\u2019s On
  await church.newItem();await previewSong(church,'Morning Light Song');await sendFrom(church,'Morning Light Song');
  const live=await onScreenCards(desk,'Morning Light Song');
  assert.equal(live.slides.length,3);
+ // Nothing that shows a slide is open yet, so the mark says only that it was sent. It changes by itself when one opens.
+ await desk.until("document.querySelector('#liveTally').textContent==='SENT · No output open'",'the tally to say no output is open');
+ assert.deepEqual(await liveCard(desk),{index:0,pin:'SENT',muted:false});await markStrip(desk);
+ assert.equal(await desk.run("document.querySelector('#deckCount').textContent"),'1 / 3 · Sent');
+ await openOutput();
+ await desk.until("document.querySelector('#deck .slide-card.live-current .live-pin')?.textContent==='ON SCREEN'",'the mark to change once an output opens');
+ assert.equal(await sameStrip(desk),true,'the strip is not drawn again');
  assert.deepEqual(await deckTitles(desk),['Verse 1 · Morning Light Song','Chorus · Morning Light Song','Verse 2 · Morning Light Song']);
  assert.equal(await desk.run("document.querySelector('#deckHeadingTitle').textContent"),'On screen · Morning Light Song');
  assert.equal(await desk.run("document.querySelector('#deckCount').textContent"),'1 / 3 · On screen');

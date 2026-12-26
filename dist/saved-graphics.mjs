@@ -5,7 +5,7 @@
 import {GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS,cleanGraphics,graphicsTimerShown,tickerShowing} from './graphics.mjs';
 import {cleanTimer,changeTimer,timerValue} from './timer.mjs';
 export const MAX_SAVED_GRAPHICS=24;
-export const KIND_NAMES={logo:'Logo',background:'Full-screen picture or colour',timer:'Timer',card:'Title',name:'Name and role',ticker:'Ticker'};
+export const KIND_NAMES={logo:'Logo',background:'Full-screen picture or color',timer:'Timer',card:'Title',name:'Name and role',ticker:'Ticker'};
 // Kinds whose words are typed each time, so one saved without words is kept.
 const isText=kind=>kind==='card'||kind==='name'||kind==='ticker';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -39,7 +39,7 @@ export function savedIsOn(item,live,now=Date.now()){
 // Whether a graphic has what it needs to show: a title, a name or a ticker needs words.
 export const hasWords=item=>!isText(item.kind)||(item.kind==='ticker'?!!item.look.text.trim():!!(item.look.title.trim()||item.look.subtitle.trim()));
 // The live graphics and timer with this graphic switched on or off. A saved countdown starts from its own minutes, but
-// a clock that is counting, or paused on the stream, is left alone: a countdown can be edited, or move from the centre to
+// a clock that is counting, or paused on the stream, is left alone: a countdown can be edited, or move from the center to
 // a corner, without restarting.
 export function switchSaved(item,live,on,now=Date.now()){
  const air=cleanGraphics(live.graphics);let timer=cleanTimer(live.timer);

@@ -63,7 +63,7 @@ for(const name of ['start.mjs','supervisor.mjs','shared.mjs','update.mjs'])await
 await add('tools/install.ps1','app/tools/install.ps1');
 await add('tools/portable/Install Wordlight.cmd','Install Wordlight.cmd');
 await add('tools/portable/Wordlight.ico','Wordlight.ico');
-for(const name of (await readdir(path.join(repo,'dist'))).filter(n=>/\.(html|css|js|mjs)$/.test(n)).sort())await add('dist/'+name,'app/dist/'+name);
+for(const name of (await readdir(path.join(repo,'dist'))).filter(n=>/\.(html|css|js|mjs|woff2)$/.test(n)).sort())await add('dist/'+name,'app/dist/'+name);
 // The .cmd files do the same as the .vbs ones, for computers where VBScript is off or blocked (they show a window).
 for(const name of ['Start Wordlight.vbs','Stop Wordlight.vbs','Start with Windows.vbs'])await add('tools/portable/'+name,name);
 for(const name of ['Start Wordlight.cmd','Stop Wordlight.cmd'])await add('tools/portable/'+name,'Other ways to start/'+name);

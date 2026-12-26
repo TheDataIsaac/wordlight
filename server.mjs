@@ -23,7 +23,7 @@ import {createBibleSearch} from './bible-search.mjs';
 import {createListener} from './listen.mjs';
 import {readNotices,addNotice,dismissNotice} from './notices.mjs';
 import {readEasyWorship} from './easyworship.mjs';
-import {createRemote} from './remote-server.mjs';
+import {createRemote,FONT_FILES} from './remote-server.mjs';
 import {createBibleLookup,wordsOnLive,slideVersion} from './remote-content.mjs';
 import {createProjector} from './projector.mjs';
 import {stageState,cleanStageMessage} from './dist/stage.mjs';
@@ -102,7 +102,7 @@ let viewerTimer=null;
 function scheduleViewersPush(){
  if(viewerTimer)return;
  viewerTimer=setTimeout(()=>{
-  viewerTimer=null;
+  viewerTimer=null;remote.outputsChanged?.();
   if(!studioClients.size)return;
   const message='data: '+JSON.stringify({viewers:{...viewers}})+'\n\n';
   for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
@@ -892,8 +892,8 @@ async function refreshStageNextVerse(live){
   broadcastStage();(remote.stageScreensChanged||remote.stageChanged)();
  }catch{}
 }
-const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/service-log-panel.mjs','service-log-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip'};
+const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/service-log-panel.mjs','service-log-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/fonts.css','fonts.css'],...FONT_FILES.map(name=>['/'+name,name]),['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip','.woff2':'font/woff2'};
 // Pre-compressed static asset cache (ETag + br/gzip + 304). Packaged builds stay cached in RAM;
 // dev checkouts re-stat files at most once per second so edits appear immediately.
 const staticCache=new Map(),COMPRESSIBLE=new Set(['.html','.js','.mjs','.css']);
@@ -1201,7 +1201,7 @@ const stageControl={get:()=>stageMessage,set(body){applyStageMessage(body);broad
 const obsWs=createObsWs({dataDir,onStatusChange:broadcastObsStatus});
 // Dated service log: writes after live changes so disk work never delays slides; reads OBS stream elapsed time when connected.
 const serviceLog=createServiceLog({dataDir,getStreamMs:()=>obsWs.getStreamElapsedMs()});
-const remote=createRemote({getState:()=>state,commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,cameraOnly:{get:()=>!!cameraOnlyRestore,toggle:toggleCameraOnly},markMoment:(label)=>serviceLog.markMoment(label,state.live),onStageConnect:()=>refreshStageNextVerse(state.live),findSongs,readSong,settings:{get:settings,change:changeSettings}});
+const remote=createRemote({getState:()=>state,getViewers:()=>({...viewers}),commitLive,dataDir,root,localOrigins,bible:bibleLookup,stage:()=>stageNow(),stageControl,cameraOnly:{get:()=>!!cameraOnlyRestore,toggle:toggleCameraOnly},markMoment:(label)=>serviceLog.markMoment(label,state.live),onStageConnect:()=>refreshStageNextVerse(state.live),findSongs,readSong,settings:{get:settings,change:changeSettings}});
 // Any unexpected failure answers this request with an error instead of stopping the companion.
 const server=http.createServer((req,res)=>{handle(req,res).catch(err=>{console.error(err?.message||err);if(!res.headersSent)json(res,500,{error:'The companion hit an error. Try again.'});else res.end();});});
 server.on('error',err=>{if(err.code==='EADDRINUSE')console.error('Wordlight is already running, or port '+port+' is in use. Open http://127.0.0.1:'+port);else console.error(err.message);process.exitCode=1;});

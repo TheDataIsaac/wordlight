@@ -3,11 +3,10 @@
 //
 // Manual mode (the default) only shrinks text that would overflow, using binary search instead of linear steps.
 // Fit to screen mode picks the largest size that fits inside the padded content box: short text grows and
-// long text shrinks. Repeated slides in real browser frames reuse cached fit results until fonts change.
-export const FIT_LIMITS={verseMin:28,verseMax:160,scaleMin:.22,largestText:200,lowerMin:16};
+// long text shrinks. Song lyrics keep each authored line on one line while the text stays at songLineMin px or
+// larger. Repeated slides in real browser frames reuse cached fit results until fonts change.
+export const FIT_LIMITS={verseMin:28,verseMax:160,scaleMin:.22,largestText:200,lowerMin:16,songLineMin:56};
 
-// Largest value in [low, high] for which fits(value) is true, assuming smaller values fit more easily.
-// Returns low when even low does not fit, so text never vanishes.
 // Largest value in [low, high] for which fits(value) is true, assuming smaller values fit more easily.
 // Returns low when even low does not fit, so text never vanishes.
 export function largestFitting(low,high,fits,steps=12,epsilon=0){
@@ -54,9 +53,25 @@ function cacheSet(key,value){
  if(fitCache.size>FIT_CACHE_MAX)fitCache.delete(fitCache.keys().next().value);
 }
 function canvasFont(frame){return frame?.firstElementChild?.style?.getPropertyValue?.('--slide-font')||'';}
+// True when an authored lyric line takes more than one visual line. Layout heights ignore the preview's transform.
+function lineWraps(el,lineHeight){return el.offsetHeight>lineHeight*1.45;}
+// Largest scale at which the box fits and no lyric line wraps, or undefined when the box does not fit at the
+// readable floor. A line too long for one line even at the floor may wrap (balanced); the others still may not.
+function songLineScale(body,high,fits){
+ const lines=[...body.querySelectorAll('.song-line')];
+ if(!lines.length)return undefined;
+ const low=Math.min(FIT_LIMITS.songLineMin/(Number(body.dataset.baseSize)||FIT_LIMITS.songLineMin),high);
+ if(!fits(low))return undefined;
+ const lineHeight=()=>parseFloat(getComputedStyle(lines[0]).lineHeight)||Infinity;
+ const floorHeight=lineHeight(),keep=lines.filter(el=>!lineWraps(el,floorHeight));
+ const whole=s=>{if(!fits(s))return false;const h=lineHeight();return !keep.some(el=>lineWraps(el,h));};
+ return Math.max(low,Math.floor(largestFitting(low,high,whole,10,0.005)*100)/100);
+}
 export function fitStage(frame){
  let reduced=false,fitted=false;
  const useCache=isBrowserEl(frame),fontKey=useCache?fontEpoch+'|'+canvasFont(frame):'';
+ // Never measure or cache a hidden (display:none) frame, where clientWidth/Height are 0 and fits() trivially passes.
+ if(useCache&&(!frame.clientWidth||!frame.clientHeight))return;
  const content=frame.querySelector('.text-slide-layout');
  if(content){
   const parts=[...content.querySelectorAll('[data-base-size]')];
@@ -70,10 +85,13 @@ export function fitStage(frame){
    scale=hit.scale;reduced=hit.reduced;fitted=hit.fitted;
   }else{
    const fits=s=>{setScale(s);return content.scrollHeight<=content.clientHeight+2&&content.scrollWidth<=content.clientWidth+2;};
-   if(isFit){
-    // Keep heading, subheading and body in proportion; cap the largest part at a readable maximum.
-    const largest=Math.max(...baseSizes);
-    scale=Math.floor(largestFitting(FIT_LIMITS.scaleMin,Math.max(1,FIT_LIMITS.largestText/largest),fits,10,0.005)*100)/100;fitted=true;
+   // Keep heading, subheading and body in proportion; cap the largest part at a readable maximum.
+   const high=isFit?Math.max(1,FIT_LIMITS.largestText/Math.max(...baseSizes)):1;
+   const songBody=content.querySelector?.('[data-song-fit]'),songScale=songBody?songLineScale(songBody,high,fits):undefined;
+   if(songScale!==undefined){
+    scale=songScale;fitted=isFit;reduced=!isFit&&scale<1;
+   }else if(isFit){
+    scale=Math.floor(largestFitting(FIT_LIMITS.scaleMin,high,fits,10,0.005)*100)/100;fitted=true;
    }else{
     if(!fits(1)){
      scale=Math.floor(largestFitting(FIT_LIMITS.scaleMin,1,fits,8,0.01)*100)/100;

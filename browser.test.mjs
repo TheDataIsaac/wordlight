@@ -1034,9 +1034,9 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  await key('Enter',{modifiers:SHIFT});
  await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.blank&&s.live.slides[s.live.index]?.text==='Sample verse 16')",'John 3:16 on screen');
  await until("document.activeElement?.id==='referenceLookup'",'focus kept in Bible box');
- // Single-slide Preview hides its side arrows, while single-verse Live enables both side arrows for adjacent verses.
+ // Single-slide Preview hides its side arrows, while single-verse Live enables Previous live and Next live for adjacent verses.
  assert.equal(await run("document.querySelector('#previewPrev').hidden&&document.querySelector('#previewNext').hidden"),true,'single-slide preview hides side arrows');
- assert.equal(await run("!document.querySelector('#livePrevArrow').hidden&&!document.querySelector('#liveNextArrow').hidden&&!document.querySelector('#liveNextArrow').disabled&&!document.querySelector('#livePrevArrow').disabled"),true,'single-verse live shows both side arrows');
+ assert.equal(await run("document.querySelector('#toolbarPrev').checkVisibility()&&document.querySelector('#toolbarNext').checkVisibility()&&!document.querySelector('#toolbarNext').disabled&&!document.querySelector('#toolbarPrev').disabled"),true,'single-verse live can step both ways');
  // Press → right from #referenceLookup -> moves to John 3:17, then → again -> 3:18, then ← -> 3:17.
  await key('ArrowRight');
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 17')",'ArrowRight from Bible box to 3:17');
@@ -1044,13 +1044,13 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 18')",'second ArrowRight to 3:18');
  await key('ArrowLeft');
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 17')",'ArrowLeft back to 3:17');
- // Real click on the Live side arrow steps to 3:18.
- await clickOn('#liveNextArrow');
- await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 18')",'Live side arrow click to 3:18');
+ // A real click on Next live steps to 3:18.
+ await clickOn('#toolbarNext');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 18')",'Next live click to 3:18');
  // Hiding the screen and pressing → steps the verse while keeping the screen hidden.
  await run("document.querySelector('[data-action=blank]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===true)",'screen hidden');
- await clickOn('#liveNextArrow');
+ await clickOn('#toolbarNext');
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 19'&&s.live.blank===true)",'verse step stays hidden');
  await run("document.querySelector('[data-action=blank]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===false)",'screen restored');
@@ -1081,7 +1081,7 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  await until("document.querySelector('#preview').innerText.includes('Sample verse 14')",'verse selected in mixed deck');
  await run("document.querySelector('[data-action=send]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides.length===2&&s.live.index===1&&s.live.slides[1]?.text==='Sample verse 14')",'mixed deck live on its last slide');
- assert.equal(await run("document.querySelector('#liveNextArrow').disabled&&document.querySelector('#toolbarNext').disabled"),true,'mixed deck disables Next at its last slide');
+ assert.equal(await run("document.querySelector('#toolbarNext').disabled"),true,'mixed deck disables Next at its last slide');
  await key('ArrowRight');await wait(250);
  assert.deepEqual(await run("fetch('/api/state').then(r=>r.json()).then(s=>({len:s.live.slides.length,index:s.live.index,text:s.live.slides[s.live.index]?.text}))"),{len:2,index:1,text:'Sample verse 14'},'ArrowRight at end of mixed deck keeps the mixed deck intact');
 
@@ -1121,12 +1121,12 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  assert.deepEqual(await liveState(),liveBeforePreview,'preview side arrow never changes Live');
  await clickOn('#previewPrev');
  await until("document.querySelector('#preview').innerText.includes('First unique')",'preview left arrow moves preview back to Verse 1');
- // Live side arrows step Live without touching Preview.
- await clickOn('#liveNextArrow');
- await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Third unique'))",'Live side arrow moves Live to Verse 3');
- assert.match(await run("document.querySelector('#preview').innerText"),/First unique/,'Live side arrow leaves Preview alone');
- await clickOn('#livePrevArrow');
- await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Second unique'))",'Live left arrow moves Live back to Verse 2');
+ // Next live and Previous live step Live without touching Preview.
+ await clickOn('#toolbarNext');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Third unique'))",'Next live moves Live to Verse 3');
+ assert.match(await run("document.querySelector('#preview').innerText"),/First unique/,'Next live leaves Preview alone');
+ await clickOn('#toolbarPrev');
+ await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('Second unique'))",'Previous live moves Live back to Verse 2');
  // Arrows pause while a dialog is open.
  await run("document.querySelector('[data-action=settings-open]').click()");
  await until("document.querySelector('#settingsDialog')?.open",'Settings open');
@@ -1160,4 +1160,65 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  await fetch(site+'api/remote/enabled',{method:'POST',headers:{'Content-Type':'application/json',Origin:site.slice(0,-1)},body:JSON.stringify({enabled:false})});
  assert.deepEqual(pageErrors,[],'no script error in the page');
  await open();
+});
+
+test('The message after a send names what was sent, even when the next item is opened before it arrives, and stays while pointed at',{skip},async()=>{
+ await open();
+ const lookUp=async(reference,text)=>{
+  await run("document.querySelector('[data-action=item-new]').click()");await run("document.querySelector('[data-tab=passage]').click()");
+  await until("[...(document.querySelector('#lookupTranslation')?.options||[])].some(o=>o.value==='kjv')",'KJV option');
+  await run("{const s=document.querySelector('#lookupTranslation');s.value='kjv';s.dispatchEvent(new Event('change',{bubbles:true}));const b=document.querySelector('#referenceLookup');b.focus();b.select();}");
+  await cdp('Input.insertText',{text:reference});await key('Enter');
+  await until("document.querySelector('#preview').innerText.includes("+JSON.stringify(text)+")",reference+' in the preview');
+ };
+ await lookUp('John 3:5','Sample verse 5');
+ await lookUp('John 3:7-8','Sample verse 7');
+ const toastNow="document.querySelector('#toast').textContent";
+ // An open output, so the message says what is on it.
+ await run("window.testOutput=new EventSource('/api/events?view=output')");
+ await until("fetch('/api/bridge/code').then(r=>r.json()).then(d=>d.viewers.output===1)",'the output to be counted');
+ // The studio hears of it a moment later, and until then says that no screen is open.
+ await until("document.body.dataset.outputs==='open'",'the studio to know an output is open');
+ await run("window.realFetch=window.fetch;window.holdSends=()=>{window.held=0;window.gate=new Promise(r=>{window.openGate=r;});};window.holdSends();window.fetch=async(u,o)=>{if(u==='/api/state'&&/\"(live|liveOp)\":/.test(o?.body||'')){window.held++;await window.gate;}return window.realFetch(u,o);}");
+ const openOther=async()=>{
+  await run("[...document.querySelectorAll('#rundown .item-row .item-name')].findLast(n=>n.textContent.includes('John 3:5')).click()");
+  await until("document.querySelector('#preview').innerText.includes('Sample verse 5')",'the other item in the preview');
+ };
+ await run("document.querySelector('[data-action=send]').click()");
+ await openOther();
+ await run('window.openGate()');
+ await until(toastNow+".includes('is now on screen')",'the message');
+ assert.equal(await run(toastNow),'John 3:7\u20138 is now on screen.');
+ // A reference typed in the Bible box and sent with Shift+Enter is named the same way.
+ await run("window.holdSends();document.querySelector('[data-action=item-new]').click()");await run("document.querySelector('[data-tab=passage]').click()");
+ await until("[...(document.querySelector('#lookupTranslation')?.options||[])].some(o=>o.value==='kjv')",'KJV option');
+ await run("{const s=document.querySelector('#lookupTranslation');s.value='kjv';s.dispatchEvent(new Event('change',{bubbles:true}));const b=document.querySelector('#referenceLookup');b.focus();b.select();}");
+ await cdp('Input.insertText',{text:'John 3:16'});await key('Enter',{modifiers:SHIFT});
+ await until("window.held>0&&document.querySelector('#preview').innerText.includes('Sample verse 16')",'the typed verse on its way to the screen');
+ await openOther();
+ // The real pointer, away from the message first.
+ const point=(x,y)=>cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});await point(5,900);
+ await run('window.openGate()');
+ await until(toastNow+"==='John 3:16 is now on screen.'",'the message to name the verse that was sent');
+ // It would go after four seconds; pointing at it keeps it, and it goes shortly after the pointer leaves.
+ const visible="document.querySelector('#toast').classList.contains('visible')";
+ const at=await run("(()=>{const r=document.querySelector('#toast').getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:!!document.elementFromPoint(x,y)?.closest('#toast')};})()");
+ assert.equal(at.hit,true,'the pointer can reach the message in the full studio');
+ await point(at.x,at.y);await wait(4500);
+ assert.equal(await run(visible),true,'kept while pointed at');
+ await point(5,900);
+ await until('!('+visible+')','the message to go');
+ // A long message, with or without a button, stays on one line in the tool row and covers nothing that can be clicked.
+ for(const [width,height] of [[1366,690],[1100,700],[1440,900],[1600,1000]]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await wait(150);
+  for(const action of [false,true]){
+   const place=await run("(()=>{const box=document.querySelector('#toast'),said=document.createElement('span');said.className='toast-text';said.textContent='A very long song title '.repeat(8)+'is now on screen.';box.replaceChildren(said);if("+action+"){const b=document.createElement('button');b.className='toast-action';b.textContent='Show it now';box.append(b);}box.style.transition='none';box.classList.add('visible');const r=box.getBoundingClientRect(),x=r.x+20,y=r.y+r.height/2;const out={bottom:r.bottom,headers:Math.min(...[...document.querySelectorAll('.preview-header,#previewPrev,#previewNext')].filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect().top)),lines:said.getClientRects().length,cut:said.scrollWidth>said.clientWidth,hit:!!document.elementFromPoint(x,y)?.closest('#toast'),covered:[...document.querySelectorAll('button,summary,.preview-header')].filter(e=>!box.contains(e)&&e.checkVisibility()).filter(e=>{const q=e.getBoundingClientRect();return q.width&&q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top;}).map(e=>e.id||e.dataset.action||e.className)};box.classList.remove('visible');box.style.transition='';return out;})()");
+   const where=width+'x'+height+(action?' with a button':'');
+   assert.ok(place.bottom<=place.headers,where+': ends at '+place.bottom+', above the Preview and LIVE headers at '+place.headers);
+   assert.deepEqual([place.lines,place.cut,place.hit,place.covered],[1,true,true,[]],where);
+  }
+ }
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await run(restoreFetch);await run('window.testOutput.close()');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
 });

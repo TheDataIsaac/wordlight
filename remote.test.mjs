@@ -915,3 +915,270 @@ test('Phone remote selects saved standby presets, toggles blackout safely, and r
   await command(cookie,{action:'blank',blank:false});
  }
 });
+
+// A Bible deck as the studio sends it, with a word study after the verses.
+const verseSlide=verse=>({id:'passage-JHN-3-'+verse,type:'passage',text:'Studio verse '+verse,reference:'John 3:'+verse,translation:'KJV',versePoint:{bookId:'JHN',chapter:3,verse},title:'John 3:'+verse});
+const studySlide={id:'study-loved',type:'study',text:'Sample meaning',reference:'John 3:16',translation:'KJV',title:'Word study: loved',note:{id:'loved',word:'loved'}};
+async function studioDeck(slides,index){
+ const {live}=await state();
+ const r=await request(port,'POST','/api/state',{body:{live:{...live,bibleVersion:undefined,blank:false,clearText:false,slides,index,showTitle:'Studio deck',updated:Math.max(Date.now(),live.updated)+5}},headers:{Origin:'http://127.0.0.1:'+port}});
+ assert.equal(r.status,200,JSON.stringify(r.body));
+}
+
+test('Next verse skips a word study: to the next verse in the deck, then on to the next one in the Bible',async()=>{
+ const cookie=await login(),verse=async delta=>command(cookie,{action:'verse',delta,base:(await state()).live.updated});
+ // A study between two verses is passed over both ways.
+ await studioDeck([verseSlide(15),studySlide,verseSlide(16)],0);
+ const seen=(await remote('GET','/remote/api/live',{cookie})).body;
+ assert.deepEqual([seen.currentIsVerse,seen.hasNextVerse,seen.nextVerseTitle,seen.next.title],[true,true,'John 3:16','Word study: loved']);
+ assert.equal((await verse(1)).body.live.index,2);
+ assert.equal((await verse(-1)).body.live.index,0);
+ // After the last verse of the deck the next one is looked up, though a study slide follows.
+ await studioDeck([verseSlide(15),verseSlide(16),studySlide],1);
+ const over=await verse(1);
+ assert.equal(over.status,200,JSON.stringify(over.body));
+ assert.equal(over.body.live.current.title,'John 3:17');assert.equal(over.body.live.backTo,'John 3:16');
+ assert.equal((await verse(-1)).body.live.current.title,'John 3:16');
+ // Refused: no direction, a stale screen, and past the last verse of the Bible.
+ const before=(await state()).live;
+ assert.equal((await verse(2)).status,400);assert.equal((await verse(undefined)).status,400);
+ assert.equal((await command(cookie,{action:'verse',delta:1,base:1})).status,409);
+ assert.equal((await state()).live.updated,before.updated);
+ await command(cookie,{action:'bible',reference:'Revelation 22 21',version:'kjv'});
+ const past=await verse(1);
+ assert.equal(past.status,409);assert.match(past.body.error,/last verse in this translation/);
+});
+
+test('Next and Previous step slide by slide off a verse, and never look up a verse',async()=>{
+ const cookie=await login(),step=async action=>(await command(cookie,{action,base:(await state()).live.updated})).body.live;
+ // A verse whose version cannot be looked up here still names its neighbours in the deck, and stops at the ends.
+ const own=verse=>({...verseSlide(verse),translation:'Own version'});
+ assert.deepEqual((({currentIsVerse,hasPrevVerse,hasNextVerse})=>[currentIsVerse,hasPrevVerse,hasNextVerse])(liveSummary({slides:[own(15),own(16),studySlide],index:1})),[true,true,false]);
+ await studioDeck([own(16),studySlide],0);
+ const stuck=await command(cookie,{action:'verse',delta:1,base:(await state()).live.updated});
+ assert.equal(stuck.status,409);assert.match(stuck.body.error,/no next verse/);
+ // From a word study, ordinary steps.
+ await studioDeck([verseSlide(16),studySlide,verseSlide(17)],1);
+ assert.equal((await remote('GET','/remote/api/live',{cookie})).body.currentIsVerse,false);
+ assert.equal((await step('next')).index,2);assert.equal((await step('previous')).index,1);
+ // Text slides: one at a time, staying on the first and last.
+ await command(cookie,{action:'send',showId:fixture.service.id,sceneId:fixture.service.activeSceneId,slideId:'text-w'});
+ const start=(await remote('GET','/remote/api/live',{cookie})).body;
+ assert.deepEqual([start.currentIsVerse,start.hasPrevVerse,start.hasNextVerse,start.nextVerseTitle],[false,false,false,'']);
+ assert.equal((await step('next')).index,1);assert.equal((await step('next')).index,2);assert.equal((await step('next')).index,2);
+ assert.equal((await step('previous')).index,1);
+});
+
+test('The phone calls a slide live only on a live connection, with an open output that shows it',async()=>{
+ // The counts from the laptop: an OBS graphics source is open, but nothing that shows the slide.
+ const cookie=await login(),outputs=async()=>(await remote('GET','/remote/api/live',{cookie})).body.outputs;
+ assert.deepEqual(await outputs(),{screen:0,obsLower:0,obsGraphics:0,total:0});
+ const graphics=await stream(port,'/api/events?view=graphics');
+ assert.deepEqual(await outputs(),{screen:0,obsLower:0,obsGraphics:1,total:1});
+ graphics.close();
+ assert.ok(await until(async()=>(await outputs()).total===0));
+ // The page's own rule, read from its source, because the page itself needs a browser.
+ const source=await readFile(path.join(cwd,'dist','remote.mjs'),'utf8'),rule=source.match(/function airState\([\s\S]*?\r?\n\}/);
+ assert.ok(rule);const airState=new Function(rule[0]+';return airState;')();
+ const on={count:1,lowerThird:true},counts=(screen,obsLower,total)=>({screen,obsLower,total});
+ assert.equal(airState({...on,outputs:counts(1,0,1)},true),'live');
+ assert.equal(airState({...on,outputs:counts(0,1,1)},true),'live');
+ assert.equal(airState({...on,lowerThird:false,outputs:counts(0,1,1)},true),'unseen');
+ assert.equal(airState({...on,outputs:counts(0,0,1)},true),'unseen');
+ assert.equal(airState({...on,outputs:counts(0,0,0)},true),'none');
+ assert.equal(airState({...on,outputs:null},true),'unknown');
+ assert.equal(airState({...on,blank:true,outputs:counts(1,0,1)},true),'hidden');
+ assert.equal(airState({...on,clearText:true,outputs:counts(1,0,1)},true),'cleared');
+ assert.equal(airState({...on,outputs:counts(1,0,1)},false),'stale','a dropped connection is never live');
+});
+
+// ---- Output counts and replies that arrive late or out of order ----
+const pageSource=()=>readFile(path.join(cwd,'dist','remote.mjs'),'utf8');
+const outputCounts=screen=>({screen,obsLower:0,obsGraphics:0,total:screen});
+// The page's own merge and on-air rules, read from its source. take() is what the page does with each summary.
+async function phoneRules(){
+ const source=await pageSource(),rules=['mergeLive','airState'].map(name=>source.match(new RegExp('function '+name+'\\([\\s\\S]*?\\r?\\n\\}'))?.[0]);
+ assert.ok(rules.every(Boolean));
+ const {mergeLive,airState}=new Function(rules.join('\n')+';return {mergeLive,airState};')();
+ let known={live:null,sessionId:'',pastSessionId:'',outputsRev:0};
+ return {take(incoming){known=mergeLive(known,incoming);return known;},air:()=>airState(known.live,true),get live(){return known.live;},get rev(){return known.outputsRev;}};
+}
+const summaryOf=(updated,outputsRev,screen,extra={})=>({sessionId:'run-one',updated,outputsRev,outputs:outputCounts(screen),count:1,...extra});
+
+test('A late command reply never brings back LIVE after the output closed, on the same slide',async()=>{
+ const phone=await phoneRules();
+ phone.take(summaryOf(100,1,1));assert.equal(phone.air(),'live');
+ phone.take(summaryOf(100,2,0));assert.equal(phone.air(),'none');
+ phone.take(summaryOf(100,1,1));assert.equal(phone.air(),'none','same slide, older outputs');
+ phone.take(summaryOf(101,1,1));assert.equal(phone.live.updated,101,'a newer slide is taken');
+ assert.equal(phone.air(),'none','but not its older outputs');
+ // A summary with no revision cannot replace counts that have one.
+ const {outputsRev,...plain}=summaryOf(102,0,1);phone.take(plain);
+ assert.equal(phone.live.updated,102);assert.equal(phone.air(),'none');assert.equal(phone.rev,2);
+});
+
+test('A refusal brings a newer slide but never its older outputs, and never an older slide',async()=>{
+ const phone=await phoneRules();
+ phone.take(summaryOf(100,1,1));phone.take(summaryOf(100,2,0));
+ phone.take(summaryOf(105,1,1,{sceneName:'Newer'}));
+ assert.equal(phone.live.sceneName,'Newer');assert.deepEqual(phone.live.outputs,outputCounts(0));assert.equal(phone.air(),'none');
+ const late=phone.take(summaryOf(90,1,1,{sceneName:'Saved'}));
+ assert.deepEqual([late.slideChanged,late.outputsChanged],[false,false]);
+ assert.equal(phone.live.updated,105);assert.equal(phone.live.sceneName,'Newer');assert.equal(phone.air(),'none');
+});
+
+// A refusal (409) carries the screen as it was when the laptop answered. The live stream may have brought a newer one since.
+test('A refusal that arrives late never undoes a newer Hide, Clear words or Lower third off',async()=>{
+ const shown={blank:false,clearText:false,lowerThird:true};
+ for(const [name,change,air] of [['Hide',{blank:true},'hidden'],['Clear words',{clearText:true},'cleared'],['Lower third off',{lowerThird:false},'live']]){
+  const phone=await phoneRules();
+  phone.take(summaryOf(100,1,1,shown));assert.equal(phone.air(),'live',name);
+  phone.take(summaryOf(102,1,1,{...shown,...change}));assert.equal(phone.air(),air,name);
+  const late=phone.take(summaryOf(101,1,1,shown));
+  assert.equal(late.slideChanged,false,name);assert.equal(phone.live.updated,102,name);assert.equal(phone.air(),air,name);
+  for(const key of Object.keys(change))assert.equal(phone.live[key],change[key],name);
+ }
+});
+
+test('A refusal with the same or a newer screen is still taken with the newest outputs, and a restart still starts again',async()=>{
+ const phone=await phoneRules();
+ phone.take(summaryOf(100,1,1));phone.take(summaryOf(100,3,1));
+ phone.take(summaryOf(100,2,0,{sceneName:'Same screen'}));
+ assert.equal(phone.live.sceneName,'Same screen');assert.equal(phone.rev,3);assert.equal(phone.air(),'live');
+ phone.take(summaryOf(101,2,0,{blank:true}));
+ assert.equal(phone.live.updated,101);assert.equal(phone.air(),'hidden');assert.equal(phone.rev,3);assert.deepEqual(phone.live.outputs,outputCounts(1));
+ const again=phone.take(summaryOf(90,1,0,{sessionId:'run-two'}));
+ assert.equal(again.slideChanged,true);assert.equal(phone.live.updated,90);assert.equal(phone.rev,1);assert.equal(phone.air(),'none');
+});
+
+test('When an output reconnects, a late reply never hides LIVE, and newer outputs count on an older slide',async()=>{
+ const phone=await phoneRules();
+ phone.take(summaryOf(100,1,0));phone.take(summaryOf(100,2,1));assert.equal(phone.air(),'live');
+ phone.take(summaryOf(100,1,0));assert.equal(phone.air(),'live');
+ phone.take(summaryOf(100,3,0));assert.equal(phone.air(),'none','newer outputs on the same slide');
+ const late=phone.take(summaryOf(99,4,1,{sceneName:'Older'}));
+ assert.equal(phone.air(),'live','newer outputs on an older slide');
+ assert.equal(phone.live.updated,100);assert.equal(phone.live.sceneName,undefined);
+ assert.deepEqual([late.slideChanged,late.outputsChanged],[false,true]);
+});
+
+test('A restarted Wordlight starts the revisions again, and a late reply from the run before it is dropped',async()=>{
+ const phone=await phoneRules(),next={sessionId:'run-two'};
+ phone.take(summaryOf(100,9,1));
+ phone.take(summaryOf(95,1,0,next));
+ assert.equal(phone.live.updated,95,'it may have gone back to its last save');assert.equal(phone.rev,1);assert.equal(phone.air(),'none');
+ phone.take(summaryOf(101,10,1));
+ assert.equal(phone.live.updated,95);assert.equal(phone.air(),'none');
+ phone.take(summaryOf(95,2,1,next));assert.equal(phone.air(),'live');
+});
+
+test('Every live answer carries the session and outputs revision, and a repeated command gets the outputs open now',async()=>{
+ const cookie=await login(),live=async()=>(await remote('GET','/remote/api/live',{cookie})).body;
+ assert.ok(await until(async()=>(await live()).outputs.total===0));
+ const start=await live(),phone=await stream(remotePort,'/remote/api/events',{Cookie:cookie});
+ assert.match(start.sessionId,/^[a-f0-9]{16}$/);assert.ok(Number.isInteger(start.outputsRev)&&start.outputsRev>=1);
+ assert.equal((await live()).outputsRev,start.outputsRev,'reading the same counts changes nothing');
+ const output=await stream(port,'/api/events?view=output');
+ assert.ok(await until(()=>phone.messages.at(-1)?.outputs.screen===1));
+ const opened=phone.messages.at(-1);assert.equal(opened.outputsRev,start.outputsRev+1);assert.equal(opened.sessionId,start.sessionId);
+ const id='retry-outputs-0001',sent={action:'send',showId:fixture.service.id,sceneId:fixture.service.activeSceneId,slideId:'text-w'};
+ const first=await command(cookie,sent,id);
+ assert.equal(first.status,200);assert.equal(first.body.live.outputs.screen,1);assert.equal(first.body.live.outputsRev,opened.outputsRev);assert.equal(first.body.live.sessionId,start.sessionId);
+ output.close();
+ // Reading the change first must not swallow the push to the phones.
+ assert.ok(await until(async()=>(await live()).outputs.screen===0));
+ assert.ok(await until(()=>phone.messages.at(-1).outputs.screen===0));
+ const closed=phone.messages.at(-1);assert.equal(closed.outputsRev,opened.outputsRev+1);assert.equal(closed.updated,first.body.live.updated,'the slide did not change');
+ const repeat=await command(cookie,sent,id);
+ assert.equal(repeat.body.live.updated,first.body.live.updated,'applied once');
+ assert.deepEqual(repeat.body.live.outputs,outputCounts(0));assert.equal(repeat.body.live.outputsRev,closed.outputsRev);
+ const refused=await command(cookie,{action:'next',base:1});
+ assert.equal(refused.status,409);assert.equal(refused.body.live.outputsRev,closed.outputsRev);assert.equal(refused.body.live.sessionId,start.sessionId);
+ // On the phone, neither the repeat nor the first answer arriving late brings LIVE back.
+ const rules=await phoneRules();rules.take(opened);rules.take(closed);
+ for(const reply of [repeat,first]){rules.take(reply.body.live);assert.equal(rules.air(),'none');}
+ phone.close();
+});
+
+test('A restarted companion has a new session, which the phone takes even with a lower revision',async()=>{
+ const cookie=await login(),live=async()=>(await remote('GET','/remote/api/live',{cookie})).body,before=await live(),gone=new Promise(r=>server.once('exit',r));
+ assert.equal((await request(port,'POST','/api/app/quit',{body:{},headers:{Origin:'http://127.0.0.1:'+port}})).status,200);
+ await gone;await startServer();
+ assert.ok(await until(()=>portOpen(remotePort),3000));
+ const after=await live();
+ assert.notEqual(after.sessionId,before.sessionId);assert.equal(after.outputsRev,1);
+ const rules=await phoneRules();rules.take({...before,outputsRev:50,outputs:outputCounts(1)});rules.take(after);
+ assert.equal(rules.rev,1);assert.deepEqual(rules.live.outputs,outputCounts(0));
+});
+
+// Runs the real page script on stand-in elements, with the test holding the live stream and each command's reply.
+async function runPage(first){
+ class El{
+  constructor(){this.classes=new Set();this.children=[];this.options=[];this.dataset={};this.style={};this.handlers={};this.attributes={};this.textContent='';this.value='';this.hidden=false;this.disabled=false;
+   this.classList={add:(...c)=>c.forEach(x=>this.classes.add(x)),remove:(...c)=>c.forEach(x=>this.classes.delete(x)),contains:c=>this.classes.has(c),toggle:(c,on=!this.classes.has(c))=>{if(on)this.classes.add(c);else this.classes.delete(c);return on;}};}
+  addEventListener(name,fn){this.handlers[name]=fn;}
+  setAttribute(k,v){this.attributes[k]=v;}getAttribute(k){return this.attributes[k]??null;}removeAttribute(k){delete this.attributes[k];}
+  append(...c){this.children.push(...c);}after(){}replaceChildren(...c){this.children=c;}
+  querySelector(){return new El();}querySelectorAll(){return [];}closest(){return null;}matches(){return false;}
+  focus(){}blur(){}scrollIntoView(){}click(){return this.handlers.click?.({target:this});}
+ }
+ const byId=new Map(),el=id=>{if(!byId.has(id))byId.set(id,new El());return byId.get(id);},card=new El();
+ const document={documentElement:new El(),activeElement:null,hidden:false,getElementById:el,createElement:()=>new El(),createTextNode:text=>text,addEventListener(){},querySelector:q=>q==='.live'?card:null,querySelectorAll:()=>[]};
+ const page={el,card,stream:null,replies:[]};
+ class EventSource{static CLOSED=2;constructor(){this.readyState=1;page.stream=this;}addEventListener(){}close(){this.readyState=2;}}
+ const answer=(status,data)=>({status,json:async()=>data});
+ const fetch=async url=>url==='/remote/api/live'?answer(200,first):url==='/remote/api/command'?new Promise((done,fail)=>page.replies.push(Object.assign((status,data)=>done(answer(status,data)),{drop:()=>fail(new TypeError('Failed to fetch'))}))):answer(503,{});
+ const store={getItem:()=>null,setItem(){}},timeout=(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;};
+ const names={document,window:{addEventListener(){}},localStorage:store,EventSource,fetch,confirm:()=>false,setTimeout:timeout,setInterval:()=>0,timerSigned:()=>0,timerState:()=>'',formatTimer:()=>'',highlightRanges:()=>[]};
+ const source=(await pageSource()).replace(/^import .*$/gm,'');
+ new Function(...Object.keys(names),source)(...Object.values(names));
+ page.push=data=>page.stream.onmessage({data:JSON.stringify(data)});
+ page.label=()=>el('liveLabel').textContent;
+ assert.ok(await until(()=>page.stream));
+ return page;
+}
+
+test('On the page, a late reply never paints LIVE over SENT · No output or LAST KNOWN',async()=>{
+ // A real answer from the companion, with the revisions and counts each step needs.
+ const cookie=await login();
+ await command(cookie,{action:'send',showId:fixture.service.id,sceneId:fixture.service.activeSceneId,slideId:'text-w'});
+ const real=(await remote('GET','/remote/api/live',{cookie})).body,at=(outputsRev,screen,extra={})=>({...real,sessionId:'run-one',outputsRev,outputs:outputCounts(screen),...extra});
+ const page=await runPage(at(1,1)),settle=()=>wait(20);
+ assert.equal(page.label(),'LAST KNOWN','an HTTP answer alone is not a live connection');
+ page.stream.onopen();page.push(at(1,1));assert.equal(page.label(),'LIVE');
+ // The output closes while a command is still waiting for its answer.
+ page.el('next').click();page.push(at(2,0));assert.equal(page.label(),'SENT · No output');
+ page.replies.shift()(200,{ok:true,live:at(1,1)});await settle();assert.equal(page.label(),'SENT · No output');
+ page.el('next').click();page.replies.shift()(409,{error:'Sample refusal',live:at(1,1,{updated:real.updated+1,sceneName:'Newer'})});await settle();
+ assert.equal(page.label(),'SENT · No output');
+ // The slide is refused as older, but the newer outputs that came with it are painted.
+ page.push(at(3,1));assert.equal(page.label(),'LIVE');
+ page.el('next').click();page.stream.onerror();assert.equal(page.label(),'LAST KNOWN');assert.ok(page.card.classList.contains('stale'));
+ page.replies.shift()(200,{ok:true,live:at(4,1,{updated:real.updated+2})});await settle();
+ assert.equal(page.label(),'LAST KNOWN');assert.ok(page.card.classList.contains('stale'));
+ // Only a screen on the live stream makes it live again.
+ page.stream.onopen();assert.equal(page.label(),'LAST KNOWN');
+ page.push(at(4,1,{updated:real.updated+2}));assert.equal(page.label(),'LIVE');
+});
+
+test('On the page, a late refusal leaves a newer Hide, Clear words or Lower third off in place, and a laptop that cannot be reached ends LIVE at once',async()=>{
+ const cookie=await login();
+ await command(cookie,{action:'send',showId:fixture.service.id,sceneId:fixture.service.activeSceneId,slideId:'text-w'});
+ const real=(await remote('GET','/remote/api/live',{cookie})).body,at=(updated,extra={})=>({...real,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated,...extra});
+ const shown={blank:false,clearText:false,lowerThird:true};
+ for(const [change,label,button,text] of [[{blank:true},'HIDDEN','blank','Show screen'],[{clearText:true},'CLEARED','clearText','Show words'],[{lowerThird:false},'LIVE','lowerThird','Lower third: Off']]){
+  const phone=await runPage(at(100,shown));phone.stream.onopen();phone.push(at(100,shown));assert.equal(phone.label(),'LIVE');
+  phone.el('next').click();phone.push(at(102,{...shown,...change}));assert.equal(phone.label(),label);
+  phone.replies.shift()(409,{error:'Sample refusal',live:at(101,shown)});await wait(20);
+  assert.equal(phone.label(),label,text);assert.equal(phone.el(button).textContent,text);
+ }
+ const page=await runPage(at(100));page.stream.onopen();
+ // Three tries with no answer: the last known screen is no longer called live, and a new stream is opened.
+ page.push(at(103));assert.equal(page.label(),'LIVE');
+ const old=page.stream;page.el('next').click();
+ for(let i=0;i<3;i++){assert.ok(await until(()=>page.replies.length));assert.equal(page.label(),'LIVE');page.replies.shift().drop();}
+ assert.ok(await until(()=>page.label()==='LAST KNOWN'));
+ assert.equal(page.el('connection').textContent,'Reconnecting…');assert.match(page.el('message').textContent,/Could not reach Wordlight/);
+ assert.notEqual(page.stream,old);assert.equal(old.readyState,2,'the old stream is closed');
+ page.stream.onopen();page.push(at(103));assert.equal(page.label(),'LIVE');assert.equal(page.el('connection').textContent,'Connected');
+});

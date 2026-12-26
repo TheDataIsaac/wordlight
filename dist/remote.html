@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="en"><head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0f141b">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#131922">
 <meta name="referrer" content="no-referrer">
 <title>Wordlight remote</title>
+<link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="remote.css"></head><body>
 <header class="bar"><span class="brand">wordlight <span>REMOTE</span></span><span id="connection" class="connection" role="status">Connecting…</span><button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch to the light look">Light</button><button id="signOut" class="link" type="button" hidden>Sign out</button></header>
 <main>
@@ -16,20 +17,21 @@
 </form>
 <div id="remote" hidden>
  <section class="card live" aria-labelledby="liveLabel">
-  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="liveStandby" class="standby-chip" hidden></span><span id="livePlace" class="muted"></span><span id="liveTheme" class="theme-chip" title="Look on screen" hidden></span><span id="livePosition" class="muted"></span></div>
+  <div class="live-top"><span id="liveLabel" class="badge">LIVE</span><span id="liveStandby" class="standby-chip" hidden></span><span id="livePlace" class="muted"></span><span id="liveTheme" hidden></span><span id="livePosition" class="muted"></span></div>
   <h2 id="liveTitle"></h2>
   <div id="liveText" class="live-text"></div>
-  <p id="liveNext" class="muted small"></p>
+  <p id="liveNext" class="live-next"></p>
   <div id="standbyBar" class="standby-bar" hidden>
    <select id="standbyPick" aria-label="Standby screen"></select>
    <button id="blackout" type="button" aria-label="Solid black screen" hidden>Black</button>
   </div>
   <div class="live-quick-row">
-   <button id="lowerThird" class="lower-switch" type="button" aria-pressed="false">Lower third: Off</button>
-   <button id="clearText" type="button" aria-pressed="false">Clear words</button>
-   <button id="cameraOnly" type="button" aria-pressed="false">Camera only</button>
+   <button id="lowerThird" class="tally" type="button" aria-pressed="false">Lower third: Off</button>
+   <button id="clearText" class="tally" type="button" aria-pressed="false">Clear words</button>
+   <button id="cameraOnly" class="tally" type="button" aria-pressed="false">Camera only</button>
+   <button id="blank" class="tally hide" type="button">Hide screen</button>
   </div>
-  <button id="back" class="wide back" type="button" hidden></button>
+  <button id="back" class="wide back" type="button" hidden><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span id="backText"></span></button>
  </section>
  <nav class="tabs" role="tablist" aria-label="Remote sections">
   <button id="tab-bible" role="tab" type="button" data-tab="bible">Bible</button>
@@ -42,27 +44,34 @@
  <section id="panel-bible" class="card" role="tabpanel" aria-labelledby="tab-bible">
   <form id="bibleForm">
    <div class="bible-row">
-    <input id="reference" type="text" aria-label="Bible reference" placeholder="John 3 16" autocomplete="off" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="go" maxlength="100">
-    <select id="version" aria-label="Bible version"></select>
+    <input id="reference" type="text" aria-label="Bible reference" placeholder="John 3 16" autocomplete="off" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="send" maxlength="100">
+    <button id="bibleGo" class="primary" type="submit" aria-label="Send this reference to live">Send</button>
    </div>
-   <label class="second-row">Also show <select id="secondVersion" aria-label="Second version under each verse"><option value="">No second version</option></select></label>
+   <div class="version-row">
+    <select id="version" aria-label="Bible version"></select>
+    <label for="secondVersion">Also</label>
+    <select id="secondVersion" aria-label="Also show a second version under each verse"><option value="">None</option></select>
+   </div>
   </form>
   <div id="bookHints" class="chips"></div>
   <div id="preview" class="preview" aria-live="polite"></div>
   <div id="recent" class="chips"></div>
   <button id="pickToggle" class="wide" type="button" aria-expanded="false">Pick book, chapter and verse</button>
   <div id="picker" hidden>
-   <div class="picker-top"><button id="pickUp" class="link" type="button" hidden>‹ Back</button><span id="pickTitle" class="muted"></span></div>
+   <div class="picker-top"><button id="pickUp" class="link" type="button" hidden><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Back</button><span id="pickTitle" class="muted"></span></div>
    <div id="pickGrid" class="grid"></div>
   </div>
  </section>
 
  <section id="panel-songs" class="card" role="tabpanel" aria-labelledby="tab-songs" hidden>
-  <input id="songSearch" type="search" aria-label="Search songs" placeholder="Search title, lyrics, or what you hear" autocomplete="off" enterkeyhint="search" maxlength="100">
+  <div class="song-search-wrap">
+   <input id="songSearch" type="search" aria-label="Search songs" placeholder="Search title, lyrics, or what you hear" autocomplete="off" enterkeyhint="search" maxlength="100">
+   <button id="songClear" class="song-clear" type="button" aria-label="Clear search" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
   <div id="recentSongs" class="chips" aria-label="Songs opened recently"></div>
   <ol id="songResults" class="slides"></ol>
   <div id="songDetail" hidden>
-   <div class="picker-top"><button id="songBack" class="link" type="button">‹ Songs</button><span id="songTitle" class="muted"></span></div>
+   <div class="picker-top"><button id="songBack" class="link" type="button"><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Songs</button><span id="songTitle" class="muted"></span></div>
    <div id="songArrangements" class="chips" aria-label="Song arrangements"></div>
    <p class="muted small">Tap a part to check it. Double-tap to send it.</p>
    <ol id="songParts" class="slides"></ol>
@@ -89,14 +98,14 @@
  </section>
 
  <div id="panel-more" role="tabpanel" aria-labelledby="tab-more" hidden>
-  <section class="card" aria-labelledby="textTitle">
+  <section class="card text-card" aria-labelledby="textTitle">
    <h2 id="textTitle">Text on screen</h2>
    <div id="quickTexts" class="chips" aria-label="Saved texts"></div>
    <form id="templateFill" class="template-fill" hidden></form>
    <form id="textForm">
     <label for="textHeading">Heading</label><input id="textHeading" type="text" maxlength="400" autocomplete="off">
-    <label for="textBody">Text</label><textarea id="textBody" rows="3" maxlength="5000"></textarea>
-    <p class="muted small">Simple Markdown works: **bold**, - bullets, &gt; quote, ## heading.</p>
+    <label for="textBody">Text</label><textarea id="textBody" rows="2" maxlength="5000" aria-describedby="textHint"></textarea>
+    <p id="textHint" class="text-hint">**bold** &nbsp;·&nbsp; - bullet &nbsp;·&nbsp; &gt; quote &nbsp;·&nbsp; ## heading</p>
     <button class="primary wide" type="submit">Send to live</button>
    </form>
   </section>
@@ -155,7 +164,7 @@
   </section>
   <section class="card" aria-labelledby="tickerTitle">
    <h2 id="tickerTitle">Ticker</h2>
-   <p class="muted small">Words that scroll along the bottom of the stream, such as a quick announcement. Speed, colour and how many times it runs are set in Graphics on the laptop.</p>
+   <p class="muted small">Words that scroll along the bottom of the stream, such as a quick announcement. Speed, color and how many times it runs are set in Graphics on the laptop.</p>
    <form id="tickerForm">
     <label for="tickerText" class="sr-only">Ticker words</label><textarea id="tickerText" rows="2" maxlength="300" placeholder="Such as: The owner of the blue car at the gate, please see the ushers" autocomplete="off"></textarea>
     <button class="wide primary" type="submit" id="tickerSend">Send ticker</button>
@@ -169,9 +178,8 @@
 </main>
 <div id="sendBar" class="send-bar" hidden><span id="sendWhat"></span><button id="send" class="primary" type="button">Send to live</button></div>
 <div id="controls" class="controls" hidden>
- <button id="previous" class="step" type="button" aria-label="Previous slide on screen">‹ Previous</button>
- <button id="blank" class="step hide" type="button">Hide screen</button>
- <button id="next" class="step" type="button" aria-label="Next slide on screen">Next ›</button>
+ <button id="previous" class="step" type="button" aria-label="Previous slide on screen"><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span id="previousText">Previous</span></button>
+ <button id="next" class="step" type="button" aria-label="Next slide on screen"><span id="nextText">Next</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
 </div>
 <script type="module" src="remote.mjs"></script>
 </body></html>

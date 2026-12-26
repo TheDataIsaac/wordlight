@@ -1,193 +1,260 @@
 /* Phone remote: a dark control-booth look by default, a light one by choice (data-theme="light" on <html>).
-   Colours carry meaning only: red is on air, cyan is picked or previewing, cobalt sends, green is connected,
-   amber is a warning. */
+   The palette, type and corners match the studio. Colours carry meaning only: red is on air, cyan is picked or
+   previewing, cobalt sends, green is connected, amber is a warning or something held back. Corners: 4px badges, 8px
+   controls, 12px cards. Type: 12, 13, 15 and 18px, and 28px for the timer. Boxes to type in and lists stay at 16px, because iOS
+   zooms the page into anything smaller. */
 :root{
- --bg:#0f141b;--card:#161d27;--raised:#1e2736;--border:#2a3649;--border-strong:#3a4a63;
- --text:#f1f5f9;--muted:#94a3b8;--field:#0b1016;
- --live:#ef4444;--live-text:#fff;--live-soft:rgba(239,68,68,.14);
- --pick:#38bdf8;--pick-soft:rgba(56,189,248,.14);
+ --bg:#0c1016;--card:#131922;--raised:#1a2230;--raised-hover:#222d3f;--field:#0f151e;
+ --border:rgba(148,168,196,.15);--border-strong:rgba(148,168,196,.28);
+ --text:#f1f5f9;--text-2:#cbd5e1;--muted:#94a3b8;
+ --live:#dc2626;--live-bright:#ef4444;--live-text:#fff;--live-soft:rgba(220,38,38,.14);
+ --pick:#38bdf8;--pick-soft:rgba(56,189,248,.13);--pick-text:#082f49;
  --send:#2563eb;--send-hover:#1d4ed8;--send-text:#fff;
- --ok:#22c55e;--warn:#f59e0b;--idle:#64748b;
- --shadow:0 1px 2px rgba(0,0,0,.35);
+ --ok:#22c55e;--ok-soft:rgba(34,197,94,.14);--warn:#f59e0b;--warn-soft:rgba(245,158,11,.14);--idle:#64748b;
+ /* Heights the fixed and sticky bars share, so nothing hides behind them. */
+ --bar-h:calc(49px + env(safe-area-inset-top));--controls-h:calc(73px + env(safe-area-inset-bottom));
+ --gutter:max(14px,calc((100vw - 612px)/2));
  color-scheme:dark;
 }
 :root[data-theme="light"]{
- --bg:#f4f6f9;--card:#ffffff;--raised:#f1f5f9;--border:#e2e8f0;--border-strong:#cbd5e1;
- --text:#0f172a;--muted:#64748b;--field:#ffffff;
- --live:#dc2626;--live-soft:rgba(220,38,38,.1);
- --pick:#0284c7;--pick-soft:rgba(2,132,199,.1);
- --send:#2563eb;--send-hover:#1d4ed8;
- --ok:#16a34a;--warn:#d97706;--idle:#94a3b8;
- --shadow:0 1px 2px rgba(15,23,42,.08);
+ --bg:#eef2f6;--card:#ffffff;--raised:#f4f7fa;--raised-hover:#e5ecf4;--field:#ffffff;
+ --border:#d3dce7;--border-strong:#8090a6;
+ --text:#0f172a;--text-2:#334155;--muted:#475569;
+ --live:#b91c1c;--live-bright:#dc2626;--live-soft:rgba(185,28,28,.10);
+ --pick:#0369a1;--pick-soft:rgba(3,105,161,.10);--pick-text:#fff;
+ --send:#1d4ed8;--send-hover:#1e40af;
+ --ok:#157a3c;--ok-soft:rgba(21,122,60,.12);--warn:#9a4706;--warn-soft:rgba(154,71,6,.10);--idle:#64748b;
  color-scheme:light;
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding-bottom:calc(170px + env(safe-area-inset-bottom))}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 'Wordlight Sans',system-ui,-apple-system,'Segoe UI',sans-serif;padding-bottom:calc(156px + env(safe-area-inset-bottom))}
 [hidden]{display:none!important}
 button,select,input,textarea{font:inherit;color:inherit}
-button{min-height:48px;border-radius:12px;border:1px solid var(--border);background:var(--raised);padding:0 14px;cursor:pointer;touch-action:manipulation}
-button:active{border-color:var(--border-strong);filter:brightness(1.15)}
-button:disabled{opacity:.45}
+button{min-height:44px;border-radius:8px;border:1px solid var(--border-strong);background:var(--raised);padding:0 14px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:active{background:var(--raised-hover)}
+button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:2px solid var(--pick);outline-offset:2px}
-button.primary{background:var(--send);border-color:var(--send);color:var(--send-text);font-weight:700}
-button.primary:hover{background:var(--send-hover);border-color:var(--send-hover)}
-button.link{min-height:44px;border:0;background:none;text-decoration:underline;padding:0 4px;color:var(--muted)}
-button.on{background:var(--pick-soft);border-color:var(--pick);color:var(--text);font-weight:700;box-shadow:inset 0 0 0 1px var(--pick)}
+button.primary{background:var(--send);border-color:var(--send);color:var(--send-text);font-weight:600}
+button.primary:active{background:var(--send-hover);border-color:var(--send-hover)}
+button.link{border:0;background:none;padding:0 4px;color:var(--muted);font-weight:500}
+button.on{background:var(--pick-soft);border-color:var(--pick);font-weight:600}
 button.blocked{border-style:dashed;border-color:var(--warn);font-weight:600}
+@media(hover:hover){
+ button:not(:disabled):hover{background:var(--raised-hover)}
+ button.link:not(:disabled):hover{background:none;color:var(--text)}
+ button.primary:not(:disabled):hover,#next:not(:disabled):hover{background:var(--send-hover);border-color:var(--send-hover)}
+}
 .graphics-note{margin:6px 2px 0;font-size:13px;line-height:1.4;color:var(--warn)}
 
-/* Top bar */
-.bar{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:10px;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--border)}
-.brand{font-weight:700;letter-spacing:.02em}
-.brand span{font-size:12px;letter-spacing:.14em;color:var(--muted);margin-left:4px}
-.connection{margin-left:auto;font-size:13px;color:var(--muted)}
-.connection.ok::before,.connection.bad::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
-.connection.ok::before{background:var(--ok)}
+/* Top bar: one line at every phone width. The connection text is the only part that may shorten. */
+.bar{position:sticky;top:0;z-index:3;display:flex;flex-wrap:nowrap;align-items:center;gap:8px;height:var(--bar-h);padding:env(safe-area-inset-top) var(--gutter) 0;background:var(--card);border-bottom:1px solid var(--border);white-space:nowrap}
+.brand{flex-shrink:0;font-size:15px;font-weight:700}
+.brand span{margin-left:3px;font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--muted)}
+/* A block, not a flex box, so text that is still too long ends in an ellipsis. */
+.connection{display:block;min-width:0;margin-left:auto;overflow:hidden;text-overflow:ellipsis;font-size:13px;color:var(--muted)}
+.connection.ok::before,.connection.bad::before{content:'';display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--ok);vertical-align:1px}
 .connection.bad{color:var(--warn)}
 .connection.bad::before{background:var(--warn)}
-.theme-toggle{min-height:36px;min-width:44px;padding:0 10px;font-size:13px;border-radius:18px;color:var(--muted)}
-#signOut{min-height:44px}
+/* Shorter than 44px to sit in the bar; the ::after widens what a thumb can hit. */
+.theme-toggle{position:relative;flex-shrink:0;min-height:36px;min-width:44px;padding:0 8px;font-size:13px;font-weight:500;color:var(--text-2)}
+.theme-toggle::after{content:'';position:absolute;inset:-5px 0}
+#signOut{flex-shrink:0;padding:0;font-size:13px}
+@media(max-width:389px){.brand span{display:none}}
+/* While the connection is down its message matters more than the REMOTE tag. */
+@media(max-width:440px){.bar:has(.connection.bad) .brand span{display:none}}
+@media(max-width:340px){.connection{font-size:12px}}
 
-main{padding:12px 14px;max-width:640px;margin:0 auto}
-.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
-h1{font-size:22px;margin:0 0 8px}
-h2{font-size:18px;margin:6px 0}
+main{padding:12px var(--gutter)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px}
+h1{font-size:18px;margin:0 0 8px}
+h2{font-size:15px;font-weight:600;margin:2px 0 6px}
 label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-input,select,textarea{width:100%;min-height:48px;border-radius:10px;border:1px solid var(--border);background:var(--field);padding:0 12px}
+input,select,textarea{width:100%;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--border-strong);background-color:var(--field);padding:0 12px}
+select{appearance:none;-webkit-appearance:none;padding-right:30px;text-overflow:ellipsis;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%2378899f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center}
 input:focus,select:focus,textarea:focus{border-color:var(--pick);outline:none;box-shadow:0 0 0 3px var(--pick-soft)}
 textarea{padding:10px 12px;resize:vertical}
+::placeholder{color:var(--muted);opacity:1}
+.chev{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.back,.picker-top .link,.step{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0}
-.login button{width:100%;margin-top:14px}
-.error{color:var(--live);min-height:1.4em}
+.login{padding:16px}
+.login p{margin:0 0 4px;color:var(--text-2)}
+.login button{width:100%;min-height:48px;margin-top:14px}
+.login .error{margin:8px 0 0;color:var(--live-bright);min-height:1.4em}
 .muted{color:var(--muted)}
 .small{font-size:13px;margin:4px 0 0}
 .wide{width:100%;margin-top:10px;font-weight:600}
 
-/* Live card: a thin tally bar on top, red while on air and slate while hidden. */
-.live{position:relative;overflow:hidden;padding:14px 14px 10px}
-.live::before{content:'';position:absolute;left:0;right:0;top:0;height:4px;background:var(--live)}
-.live.blanked::before{background:var(--idle)}
-.live.standby::before{background:var(--pick)}
-.live-top{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
-.badge{background:var(--live);color:var(--live-text);font-weight:700;font-size:12px;letter-spacing:.1em;padding:3px 8px;border-radius:6px}
-.badge.hidden-screen{background:var(--idle)}
-.badge.standby-screen{background:var(--pick);color:#082f49}
-:root[data-theme="light"] .badge.standby-screen{background:#0369a1;color:#fff}
-.standby-chip{font-size:12px;font-weight:600;color:var(--pick)}
-:root[data-theme="light"] .standby-chip{color:#0369a1}
-.standby-bar{display:flex;gap:8px;align-items:center;margin-top:8px}
-.standby-bar select{flex:1;min-width:0;min-height:44px;font-size:14px}
-.standby-bar button{flex:none;min-height:44px;padding:0 14px;font-size:14px}
-.lower-switch.on{border-color:var(--live);box-shadow:inset 0 0 0 1px var(--live)}
-.live-quick-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
-.live-quick-row button{min-height:44px;padding:0 8px;font-size:13px;font-weight:600}
-.template-fill{margin:10px 0;padding:10px 12px;border:1px solid var(--pick);border-radius:12px;background:var(--raised)}
-.template-fill h3{margin:0 0 6px;font-size:15px}
-.standby-bar button.on{background:#111827;border-color:var(--live);color:#fff;box-shadow:none}
-.theme-chip{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:1px 7px}
+/* Live card: a plain 1px rim, as on the studio's live monitor. Red on air, amber when the words are cleared or no
+   open output shows them, neutral while hidden or while the phone is reconnecting (LAST KNOWN). Kept short, so the tab below has room. */
+.live{overflow:hidden;padding:12px;border-color:var(--live)}
+.live.blanked{border-color:var(--border-strong)}
+.live.standby{border-color:var(--pick)}
+.live.caution{border-color:var(--warn)}
+.live.stale{border-color:var(--border-strong)}
+.live-top{display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
+.live-top>*{flex:none}
+.badge{background:var(--live);color:var(--live-text);font-weight:700;font-size:12px;line-height:16px;letter-spacing:.06em;padding:2px 7px;border-radius:4px}
+.badge.hidden-screen,.slides .on-air.hidden-screen{background:var(--idle)}
+.badge.standby-screen{background:var(--pick);color:var(--pick-text)}
+/* Outlined, as in the studio. The tint sits on the card colour, so the amber keeps its contrast on a picked row too. */
+.badge.caution,.slides .on-air.caution{background:linear-gradient(var(--warn-soft),var(--warn-soft)) var(--card);color:var(--warn);box-shadow:inset 0 0 0 1px var(--warn)}
+.badge.stale,.slides .on-air.stale{background:var(--card);color:var(--muted);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.standby-chip{font-weight:600;color:var(--pick)}
+.live.caution .standby-chip{color:var(--warn)}
+.live.stale .standby-chip{color:var(--muted)}
+.live-top #livePlace{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 #livePosition{margin-left:auto;font-variant-numeric:tabular-nums}
-.live-text{white-space:pre-line;font-size:16px;max-height:5.6em;overflow:hidden;margin:4px 0}
+.live h2{margin:6px 0 2px;font-size:15px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-text{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;max-height:4.2em;font-size:13px;line-height:1.4;color:var(--text-2);white-space:pre-line}
 .live.blanked .live-text,.live.blanked h2{opacity:.65}
+/* The standby row takes a line's height, so the words give one up and the tab below stays where it was. */
+.live:has(#standbyBar:not([hidden])) .live-text{-webkit-line-clamp:2;max-height:2.8em}
+.live-next{margin:4px 0 0;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.live-next:empty{display:none}
 /* Markdown on the live slide: headings, quotes and list items laid out from plain text. */
-.live-text.live-blocks{white-space:normal;max-height:9.5em}
-.live-blocks>div{margin:0 0 3px}
-.live-blocks .md-h{font-weight:700;font-size:17px}
-.live-blocks .md-h1{font-size:18px}
-.live-blocks .md-quote{border-left:3px solid var(--border-strong);padding-left:8px;font-style:italic;color:var(--muted)}
+.live-text.live-blocks{white-space:normal}
+.live-blocks .md-h{font-weight:700;color:var(--text)}
+.live-blocks .md-quote{margin:2px 0;padding:2px 8px;border-radius:4px;background:var(--raised);font-style:italic;color:var(--muted)}
 .live-blocks .md-li{padding-left:1.2em;text-indent:-1.2em}
 .live-blocks .md-mark{color:var(--muted);font-variant-numeric:tabular-nums}
-.live-blocks .md-hr{height:1px;background:var(--border);margin:6px 0}
-.back{min-height:44px}
+.live-blocks .md-hr{height:1px;background:var(--border-strong);margin:6px 0}
+.standby-bar{display:flex;gap:8px;align-items:center;margin-top:8px}
+.standby-bar select{flex:1;min-width:0}
+.standby-bar button{flex:none;font-size:13px}
+/* Quick actions, two by two, each on one line with its light beside the words. Red: the lower third can be
+   seen in OBS. Amber: words
+   or overlays are being held back. Green: Show screen brings a hidden screen back. */
+.live-quick-row{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
+.live-quick-row button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:0;padding:0 8px;font-size:13px;font-weight:600;white-space:nowrap}
+.tally::before{content:'';flex:none;width:8px;height:8px;border-radius:50%;background:var(--idle)}
+#lowerThird.on,#blackout.on{background:var(--live-soft);border-color:var(--live)}
+#lowerThird.on::before{background:var(--live-bright)}
+#clearText.on,#cameraOnly.on{background:var(--warn-soft);border-color:var(--warn)}
+#clearText.on::before,#cameraOnly.on::before{background:var(--warn)}
+#blank.restore{background:var(--ok-soft);border-color:var(--ok)}
+#blank.restore::before{background:var(--ok)}
+.template-fill{margin:10px 0;padding:10px 12px;border:1px solid var(--pick);border-radius:8px;background:var(--raised)}
+.template-fill h3{margin:0 0 6px;font-size:15px}
 
-/* Tabs */
-.tabs{position:sticky;top:64px;z-index:2;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:0 -14px 12px;padding:6px 14px;background:var(--bg)}
-.tabs button{min-height:44px;padding:0 2px;font-size:14px;font-weight:600;border-radius:10px;color:var(--muted)}
-.tabs button[aria-selected="true"]{background:var(--pick-soft);border-color:var(--pick);color:var(--text);box-shadow:inset 0 -2px 0 var(--pick)}
+/* Tabs: they stick right under the top bar. */
+.tabs{position:sticky;top:var(--bar-h);z-index:2;display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:0 calc(-1*var(--gutter)) 6px;padding:6px var(--gutter);background:var(--bg)}
+.tabs button{padding:0 2px;font-size:13px;font-weight:600;border-color:transparent;background:none;color:var(--muted)}
+.tabs button[aria-selected="true"]{background:var(--pick-soft);border-color:var(--pick);color:var(--text)}
 
-.bible-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(132px,auto);gap:8px}
-.bible-row select{max-width:164px}
-.bible-row input{font-size:18px}
+/* Bible: the reference and Send on one row, the version and the second version under it. */
+.bible-row{display:grid;grid-template-columns:minmax(0,1fr) 72px;gap:8px}
+.bible-row input{font-size:18px;min-height:48px}
+.bible-row button{padding:0}
+.version-row{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:8px;align-items:center;margin-top:8px}
+.version-row label{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips:empty{display:none}
-.chips button{min-height:44px;padding:0 14px;font-size:14px;border-radius:22px}
+.chips button{padding:0 12px;font-size:13px;max-width:100%}
 .chips button[aria-pressed="true"]{background:var(--pick-soft);border-color:var(--pick)}
-#items button{min-height:48px;padding:8px 12px}
 .preview{margin-top:10px;max-height:34vh;overflow:auto}
 .preview:empty{display:none}
 .preview h3{font-size:15px;margin:0 0 4px;color:var(--pick)}
 .preview p{margin:0 0 6px;font-size:15px}
-.preview .note{color:var(--warn);font-size:14px}
+.preview .note{color:var(--warn);font-size:13px}
 .picker-top{display:flex;align-items:center;gap:8px;min-height:44px;margin-top:6px}
+.picker-top .link{flex:none;color:var(--pick)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:6px;margin-top:6px}
-.grid.names{grid-template-columns:repeat(auto-fill,minmax(96px,1fr))}
-.grid button{min-height:44px;padding:0 4px;font-size:14px;font-variant-numeric:tabular-nums}
+.grid.names{grid-template-columns:repeat(auto-fill,minmax(100px,1fr))}
+.grid button{padding:0 4px;font-size:13px;font-variant-numeric:tabular-nums}
 .grid button[aria-pressed="true"]{background:var(--pick-soft);border-color:var(--pick)}
 
 .timer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.timer-value{font-size:30px;font-variant-numeric:tabular-nums;font-weight:700;min-width:5ch}
+.timer-value{font-size:28px;font-variant-numeric:tabular-nums;font-weight:700;min-width:5ch}
+.timer-value[data-state=warning]{color:var(--warn)}
+.timer-value[data-state=expired],.timer-value[data-state=over]{color:var(--live-bright)}
 .timer-buttons{display:flex;gap:8px;flex:1}
 .timer-buttons button{flex:1}
-.field-row{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}
-.settings-list{display:grid;gap:10px;margin-top:10px}.settings-list label{display:flex;align-items:center;gap:10px;color:var(--text);font-size:15px}.settings-list input{width:24px;min-height:24px;margin:0;accent-color:var(--pick)}
-.toggles{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.field-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.settings-list{margin-top:8px}
+.settings-list label{display:flex;align-items:center;gap:10px;min-height:44px;margin:0;color:var(--text);font-size:15px}
+.settings-list input{flex:none;width:22px;height:22px;min-height:0;margin:0;accent-color:var(--pick)}
+.toggles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.toggles button{padding:4px 8px;font-size:13px;overflow-wrap:anywhere}
 
 /* Lists of slides, parts, items and songs */
-.slides{list-style:none;margin:12px 0 0;padding:0}
+.slides{list-style:none;margin:10px 0 0;padding:0}
 .slides:empty{display:none}
 .slides li{margin-bottom:8px}
-.slides button{width:100%;text-align:left;padding:10px 12px;min-height:56px;display:block}
-.slides button[aria-pressed="true"]{border-color:var(--pick);background:var(--pick-soft);box-shadow:inset 0 0 0 1px var(--pick)}
+.slides li:last-child{margin-bottom:0}
+.slides button{display:block;width:100%;min-height:56px;padding:10px 12px;border-color:var(--border);text-align:left}
+.slides button[aria-pressed="true"]{border-color:var(--pick);background:var(--pick-soft)}
+#items button{min-height:48px;padding:8px 12px}
 /* Room for the bars above and below when the live slide is brought into view. */
-#screenSlides button{scroll-margin:140px 0 170px}
+#screenSlides button{scroll-margin:120px 0 90px}
 .slides .title{display:block;font-weight:600}
 .slides .text{display:block;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.slides .on-air{float:right;background:var(--live);color:var(--live-text);font-size:12px;font-weight:700;letter-spacing:.08em;padding:2px 6px;border-radius:5px;margin-left:6px}
+.slides .on-air{float:right;background:var(--live);color:var(--live-text);font-size:12px;font-weight:700;letter-spacing:.06em;padding:2px 6px;border-radius:4px;margin-left:6px}
 /* Song parts show their first two lines. */
 #songParts .text{white-space:pre-line;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.song-row{display:flex;gap:8px;align-items:stretch}
-.song-row .song-card{flex:1;min-width:0}
-.slides .song-send{flex:none;width:76px;padding:0;text-align:center;background:var(--send);border-color:var(--send);color:var(--send-text);font-weight:700}
-.slides .song-send:hover{background:var(--send-hover);border-color:var(--send-hover)}
-/* Song search cards: title, singer, the matched lyric or the opening lines, and the section order. */
-.song-card .title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.song-card .check-first{font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--warn);border:1px solid var(--warn);border-radius:6px;padding:1px 6px}
-.song-card .match-kind{font-size:12px;font-weight:700;letter-spacing:.03em;color:var(--pick);border:1px solid var(--border);border-radius:6px;padding:1px 6px}
-.song-card .match-kind.close{color:var(--warn);border-color:var(--warn)}
-.song-card .match-hl{background:var(--pick-soft);color:var(--text);border-radius:3px;padding:0 2px;font-weight:600}
-.song-card .meta{display:block;font-size:12px;color:var(--muted);margin-top:1px}
-.song-card .lyric{display:block;font-size:14px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.song-card .lyric-next{display:block;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Verses found by their words: two lines of each verse, so the right one can be told apart. */
+.preview .slides .text{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* The × that empties the song search. The browser's own one is hidden, so there is never a second. */
+.song-search-wrap{position:relative}
+.song-search-wrap input{padding-right:46px}
+.song-search-wrap input::-webkit-search-cancel-button{display:none}
+.song-clear{position:absolute;top:0;right:0;display:grid;place-items:center;width:44px;padding:0;border:0;background:none;color:var(--muted)}
+.song-clear:not(:disabled):hover{background:none;color:var(--text)}
+.song-clear svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+/* Song search cards: title and singer beside a small, calm Send (cobalt is kept for Next and Send to live), then the matched lyric or the opening lines, and the section
+   order. Send sits in the corner and the head keeps clear of it, so scrolling down the list never brushes a tall button. */
+.song-row{position:relative}
+.slides .song-send{position:absolute;top:10px;right:10px;width:64px;min-height:44px;padding:0;text-align:center;font-size:13px;font-weight:600;background:var(--raised-hover);border-color:var(--border-strong);color:var(--text)}
+.guess .song-send{background:none;font-weight:500;color:var(--muted)}
+.slides .match-group{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--muted)}
+.slides .song-card{border-radius:12px}
+.song-head{display:block;min-height:44px;padding-right:76px}
+.song-card .title{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap}
+.song-name{min-width:0;overflow-wrap:anywhere}
+.song-card .check-first,.song-card .match-kind{font-size:12px;font-weight:600;line-height:16px;border:1px solid var(--border-strong);border-radius:4px;padding:1px 6px;color:var(--pick)}
+.song-card .check-first,.song-card .match-kind.close{color:var(--warn);border-color:var(--warn)}
+.song-card .match-hl{background:var(--pick-soft);color:var(--pick);border-radius:4px;padding:0 3px;font-weight:inherit}
+.song-card .meta{display:block;font-size:13px;color:var(--muted)}
+.song-card .lyric,.song-card .lyric-next{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.song-card .lyric{margin-top:6px;font-size:13px;color:var(--text-2)}
+.song-card .lyric-next{font-size:13px;color:var(--muted)}
 .song-card .section{color:var(--pick);font-weight:600}
-.song-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-.song-pills span{font-size:12px;line-height:18px;padding:0 7px;border-radius:9px;background:var(--bg);border:1px solid var(--border);color:var(--muted)}
+.song-pills{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.song-pills span{font-size:12px;line-height:18px;padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--border);color:var(--muted)}
 
 /* Words on screen */
 .words-top{display:flex;align-items:center;gap:10px}
 .words-top p{flex:1}
-.clear-words{min-height:44px;font-size:14px;white-space:nowrap}
+#cardSubtitle,#tickerText{margin-top:8px}
+.clear-words{font-size:13px;white-space:nowrap}
 
-.message{position:fixed;left:14px;right:14px;bottom:calc(152px + env(safe-area-inset-bottom));z-index:6;margin:0 auto;max-width:612px;padding:10px 14px;border-radius:12px;background:var(--raised);border:1px solid var(--pick);color:var(--text);text-align:center;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.3)}
-.message:empty{display:none}
-.send-bar{position:fixed;left:0;right:0;bottom:calc(76px + env(safe-area-inset-bottom));z-index:5;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--card);border-top:1px solid var(--pick)}
-.send-bar span{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.send-bar span::before{content:'PREVIEW';font-size:12px;font-weight:700;letter-spacing:.1em;color:var(--pick);margin-right:8px}
-.send-bar button{min-height:52px;padding:0 20px}
-.controls{position:fixed;left:0;right:0;bottom:0;z-index:4;display:grid;grid-template-columns:1fr 84px 1fr;gap:8px;padding:8px 14px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--border)}
-.step{min-height:60px;padding:0 6px;font-size:18px;font-weight:700;border-radius:14px}
-.step.hide{font-size:13px;font-weight:600;line-height:1.2}
-.step.hide.restore{background:rgba(34,197,94,.16);border-color:var(--ok);color:var(--text)}
-:root[data-theme="light"] .step.hide.restore{background:rgba(22,163,74,.14)}
-#next{background:var(--send);border-color:var(--send);color:var(--send-text)}
-#next:hover{background:var(--send-hover)}
-/* Verses found by their words: two lines of each verse, so the right one can be told apart. */
-.preview .slides .text{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-/* Second Bible version under each verse, beside the reference box. */
-.second-row{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:var(--muted)}
-.second-row select{flex:1;min-height:44px;font-size:14px}
+/* Text on screen: kept short, so Send to live shows above Previous and Next as soon as More opens, even
+   with the standby row on the live card. The saved texts wrap, so none is cut off at the edge: the six that come with
+   Wordlight take two rows. They look 36px tall, and each ::after makes the tap area taller without overlapping the next row. */
+.text-card{padding:10px 12px}
+.text-card h2{margin-top:0}
+.text-card label{margin:4px 0 2px}
+.text-card .chips{gap:6px;margin:0}
+.text-card .chips button{position:relative;min-height:36px;padding:0 11px;font-size:13px}
+.text-card .chips button::after{content:'';position:absolute;inset:-3px}
+#textBody{display:block;min-height:54px;padding:4px 12px;line-height:22px}
+.text-hint{margin:4px 0 0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#textForm .wide{margin-top:8px}
+
 /* Stage message: the box and its button on one row, Hide and Clear under it. */
-.stage-row{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:8px}
+.stage-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:8px}
 .stage-buttons{display:flex;gap:8px;margin-top:8px}
 .stage-buttons button{flex:1}
-/* Timer near zero (amber), at zero and past zero (red). */
-.timer-value[data-state=warning]{color:var(--warn)}.timer-value[data-state=expired],.timer-value[data-state=over]{color:var(--live)}
+
+/* Fixed at the bottom: Previous and Next, and above them whatever is picked and waiting to be sent. */
+.message{position:fixed;left:var(--gutter);right:var(--gutter);bottom:calc(74px + var(--controls-h));z-index:6;margin:0;padding:10px 14px;border-radius:8px;background:var(--raised);border:1px solid var(--pick);text-align:center;pointer-events:none;box-shadow:0 4px 12px rgba(0,0,0,.25)}
+.message:empty{display:none}
+.send-bar{position:fixed;left:0;right:0;bottom:var(--controls-h);z-index:5;display:flex;align-items:center;gap:10px;padding:8px var(--gutter);background:var(--card);border-top:1px solid var(--pick)}
+.send-bar span{flex:1;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.send-bar span::before{content:'PREVIEW';font-size:12px;font-weight:700;letter-spacing:.06em;color:var(--pick);margin-right:8px}
+.send-bar button{flex:none;min-height:48px;padding:0 18px}
+.controls{position:fixed;left:0;right:0;bottom:0;z-index:4;display:grid;grid-template-columns:1fr 1fr;gap:10px;height:var(--controls-h);padding:8px var(--gutter) calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--border)}
+.step{padding:0 6px;font-weight:600}
+#next{background:var(--send);border-color:var(--send);color:var(--send-text)}
+#next:active{background:var(--send-hover)}

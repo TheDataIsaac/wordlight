@@ -29,6 +29,18 @@ function formatDuration(sec){
  return m?m+'m '+(s?s+'s':''):s+'s';
 }
 
+// 2026-12-26 reads 26 Dec 2026. The API keeps the ISO date.
+function formatDate(iso){
+ const date=/^\d{4}-\d\d-\d\d$/.test(iso)?new Date(iso+'T00:00:00Z'):null;
+ return date&&!isNaN(date)?date.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}):iso;
+}
+// The API sends wall-clock times as 19:01:38. Show 7:01:38 PM. Stream timecodes are elapsed time, so they stay as they are.
+const clock12=label=>String(label??'').replace(/^(\d\d):(\d\d:\d\d)$/,(_,h,rest)=>(h%12||12)+':'+rest+(h<12?' AM':' PM'));
+const stampOf=entry=>entry?.streamTimecode||clock12(entry?.timeLabel);
+// John 3:16-18 reads John 3:16–18.
+const refText=text=>String(text??'').replace(/(\d+:\d+)-(?=\d)/g,'$1–');
+const count=(n,word)=>n+' '+word+(n===1?'':'s');
+
 async function refresh(date=selectedDate){
  loading=true;note='';render();
  try{
@@ -45,7 +57,7 @@ async function refresh(date=selectedDate){
 export async function markCurrentMoment(label=''){
  try{
   const r=await call('/api/service-log/mark',{label});
-  const stamp=r.entry?.streamTimecode||r.entry?.timeLabel||'';
+  const stamp=stampOf(r.entry);
   hooks?.toast?.('Moment marked'+(stamp?' at '+stamp:'')+(r.entry?.label&&r.entry.label!=='Marked moment'?' · '+r.entry.label:'')+'.');
   if(dialog?.open)await refresh(selectedDate);
   return r.entry;
@@ -57,21 +69,20 @@ function render(){
  const dateOpts=[...(days.length?days:selectedDate?[selectedDate]:[])];
  if(selectedDate&&!dateOpts.includes(selectedDate))dateOpts.unshift(selectedDate);
  const yt=data?.youtubeChapters;
- dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">SERVICE LOG</span><button class="icon-button" data-slog="close" aria-label="Close service log">×</button></div>'+
-  '<h2 id="serviceLogTitle">Service log</h2>'+
-  '<p class="small-note">Dated record of every song, verse, slide and marked moment that went live. Written after the screen changes, so it never delays a slide.</p>'+
-  '<div class="field-row compact-row"><label class="label" for="slogDate">Service date</label><select id="slogDate" class="input">'+(dateOpts.length?dateOpts.map(d=>'<option value="'+e(d)+'"'+(d===selectedDate?' selected':'')+'>'+e(d)+'</option>').join(''):'<option value="">Today</option>')+'</select><button class="button" type="button" data-slog="refresh">Refresh</button></div>'+
+ dialog.innerHTML='<div class="dialog-top"><h2 id="serviceLogTitle">Service log</h2><button class="icon-button" type="button" data-slog="close" aria-label="Close service log">×</button></div>'+
+  '<p class="small-note">Every song, verse, slide and marked moment that went live, by date.</p>'+
+  '<div class="slog-date-row"><label class="label" for="slogDate">Service date</label><select id="slogDate" class="input">'+(dateOpts.length?dateOpts.map(d=>'<option value="'+e(d)+'"'+(d===selectedDate?' selected':'')+'>'+e(formatDate(d))+'</option>').join(''):'<option value="">Today</option>')+'</select><button class="button" type="button" data-slog="refresh">Refresh</button></div>'+
   '<div class="remote-section"><label class="label" for="slogMarkLabel">Mark this moment (for sermon clips &amp; chapters)</label>'+
   '<div class="lookup-row"><input id="slogMarkLabel" class="input" maxlength="160" placeholder="Optional note, e.g. Strong quote on grace"><button class="button primary" type="button" data-slog="mark">Mark moment</button></div></div>'+
   (note?'<p class="small-note status-error">'+e(note)+'</p>':'')+
-  (loading&&!data?'<p class="small-note">Loading…</p>':!data||!data.totalEvents?'<p class="small-note">Nothing has been logged for '+e(selectedDate||'today')+' yet. Send a song, verse or slide to start recording.</p>':
-  '<div class="slog-stats"><span class="badge-pill">'+data.songs.length+' song'+(data.songs.length===1?'':'s')+'</span><span class="badge-pill">'+data.scriptures.length+' scripture'+(data.scriptures.length===1?'':'s')+'</span><span class="badge-pill">'+data.markers.length+' marker'+(data.markers.length===1?'':'s')+'</span>'+(data.spanMinutes?'<span class="badge-pill">~'+data.spanMinutes+' min span</span>':'')+'</div>'+
-  '<div class="remote-actions"><button class="button primary" type="button" data-slog="copy-yt"'+(yt?.text?'':' disabled')+'>Copy YouTube chapters</button><button class="button" type="button" data-slog="copy-summary">Copy full summary</button></div>'+
-  (yt?.text?'<div class="remote-section"><h3 class="section-title">YouTube chapters'+(yt.usedStreamClock?' · synced to OBS stream':' · from first live item')+'</h3>'+(yt.note?'<p class="small-note status-error">'+e(yt.note)+'</p>':'')+(yt.valid?'':'<p class="small-note status-error">'+e(yt.reason)+'</p>')+'<pre class="diag-report">'+e(yt.text)+'</pre></div>':'')+
-  (data.markers.length?'<div class="remote-section"><h3 class="section-title">Marked moments ('+data.markers.length+')</h3><ul class="slog-list">'+data.markers.map(m=>'<li><code>'+e(m.streamTimecode||m.timeLabel)+'</code> <strong>'+e(m.label)+'</strong>'+(m.liveTitle?' <span class="small-note">· '+e(m.liveTitle)+'</span>':'')+'</li>').join('')+'</ul></div>':'')+
-  (data.songs.length?'<div class="remote-section"><h3 class="section-title">Songs sung ('+data.songs.length+')</h3><ul class="slog-list">'+data.songs.map(s=>'<li><code>'+e(s.streamTimecode||s.timeLabel)+'</code> <strong>'+e(s.title)+'</strong>'+(s.times>1?' <span class="small-note">(×'+s.times+')</span>':'')+'</li>').join('')+'</ul></div>':'')+
-  (data.scriptures.length?'<div class="remote-section"><h3 class="section-title">Scriptures shown ('+data.scriptures.length+')</h3><ul class="slog-list">'+data.scriptures.map(v=>'<li><code>'+e(v.streamTimecode||v.timeLabel)+'</code> <strong>'+e(v.reference)+'</strong>'+(v.translation?' <span class="small-note">'+e(v.translation+(v.secondTranslation?' · '+v.secondTranslation:''))+'</span>':'')+'</li>').join('')+'</ul></div>':'')+
-  (data.timeline.length?'<details class="diag-details"><summary>Full service timeline ('+data.timeline.length+' items)</summary><ul class="slog-list">'+data.timeline.map(t=>'<li><code>'+e(t.streamTimecode||t.timeLabel)+'</code> <span class="slog-kind">'+e(t.kind)+'</span> '+e(t.label)+(t.durationSec?' <span class="small-note">('+e(formatDuration(t.durationSec))+')</span>':'')+'</li>').join('')+'</ul></details>':''));
+  (loading&&!data?'<p class="small-note">Loading…</p>':!data||!data.totalEvents?'<p class="small-note">Nothing has been logged for '+e(formatDate(selectedDate)||'today')+' yet. Send a song, verse or slide to start recording.</p>':
+  '<div class="slog-stats small-note">'+[count(data.songs.length,'song'),count(data.scriptures.length,'scripture'),count(data.markers.length,'marker'),data.spanMinutes?'~'+data.spanMinutes+' min span':''].filter(Boolean).map(text=>'<span>'+text+'</span>').join(' · ')+'</div>'+
+  '<div class="remote-actions"><button class="button'+(yt?.valid?' primary':'')+'" type="button" data-slog="copy-yt"'+(yt?.text?'':' disabled')+'>Copy YouTube chapters</button><button class="button" type="button" data-slog="copy-summary">Copy full summary</button></div>'+
+  (yt?.text?'<div class="remote-section"><h3 class="section-title">YouTube chapters'+(yt.usedStreamClock?' · synced to OBS stream':' · from first live item')+'</h3>'+(yt.note?'<p class="small-note slog-note">'+e(yt.note)+'</p>':'')+(yt.valid?'':'<p class="small-note slog-note">'+e(yt.reason)+'</p>')+'<pre class="diag-report">'+e(yt.text)+'</pre></div>':yt?.reason?'<p class="small-note slog-note">YouTube chapters: '+e(yt.reason)+'</p>':'')+
+  (data.markers.length?'<div class="remote-section"><h3 class="section-title">Marked moments ('+data.markers.length+')</h3><ul class="slog-list">'+data.markers.map(m=>'<li><code>'+e(stampOf(m))+'</code> <strong>'+e(m.label)+'</strong>'+(m.liveTitle?' <span class="small-note">· '+e(refText(m.liveTitle))+'</span>':'')+'</li>').join('')+'</ul></div>':'')+
+  (data.songs.length?'<div class="remote-section"><h3 class="section-title">Songs sung ('+data.songs.length+')</h3><ul class="slog-list">'+data.songs.map(s=>'<li><code>'+e(stampOf(s))+'</code> <strong>'+e(s.title)+'</strong>'+(s.times>1?' <span class="small-note">(×'+s.times+')</span>':'')+'</li>').join('')+'</ul></div>':'')+
+  (data.scriptures.length?'<div class="remote-section"><h3 class="section-title">Scriptures shown ('+data.scriptures.length+')</h3><ul class="slog-list">'+data.scriptures.map(v=>'<li><code>'+e(stampOf(v))+'</code> <strong>'+e(refText(v.reference))+'</strong>'+(v.translation?' <span class="small-note">'+e(v.translation+(v.secondTranslation?' · '+v.secondTranslation:''))+'</span>':'')+'</li>').join('')+'</ul></div>':'')+
+  (data.timeline.length?'<details class="diag-details"><summary>Full service timeline ('+(data.timeline.length===1?'1 item':data.timeline.length+' items')+')</summary><ul class="slog-list">'+data.timeline.map(t=>'<li><code>'+e(stampOf(t))+'</code> <span class="slog-kind">'+e(t.kind)+'</span> '+e(refText(t.label))+(t.durationSec?' <span class="small-note">('+e(formatDuration(t.durationSec))+')</span>':'')+'</li>').join('')+'</ul></details>':''));
 }
 
 export function setupServiceLog(studioHooks){hooks=studioHooks;}

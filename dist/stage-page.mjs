@@ -15,6 +15,17 @@ function fitNow(){
  text.style.fontSize=Math.floor(largestFitting(24,140,fits,8,0.5))+'px';
 }
 
+// A long message gets smaller words, never cut-off ones, so it stays within its height limit and leaves the slide room.
+function fitMessage(){
+ const el=$('message');
+ el.style.fontSize='';
+ if(el.hidden)return;
+ const fits=size=>{el.style.fontSize=size+'px';return el.scrollHeight<=el.clientHeight;};
+ el.style.fontSize=Math.floor(largestFitting(16,parseFloat(getComputedStyle(el).fontSize),fits,8,0.5))+'px';
+}
+// The message is sized first, because its height decides how much room the slide has.
+function fitAll(){fitMessage();fitNow();}
+
 // Words as plain text, or as runs with the highlighted words marked the way the audience sees them. The laptop works
 // out the runs; this page only builds elements and sets text, never HTML.
 function appendWords(parent,text,segments){
@@ -45,7 +56,9 @@ function paintSlide(slide){
 function paint(){
  if(!stage)return;
  $('title').textContent=stage.title;
+ $('title').hidden=!stage.title;
  $('position').textContent=stage.position;
+ $('whereSep').hidden=!(stage.title&&stage.position);
  $('hidden').hidden=!(stage.blank||stage.clearText);
  $('hidden').textContent=stage.clearText?'WORDS CLEARED':'HIDDEN';
  document.body.classList.toggle('is-hidden',!!(stage.blank||stage.clearText));
@@ -70,7 +83,7 @@ function paint(){
  // A new message flashes once so it is noticed from the pulpit.
  if(message&&$('message').textContent!==message){$('message').classList.remove('flash');void $('message').offsetWidth;$('message').classList.add('flash');}
  $('message').textContent=message;$('message').hidden=!message;
- fitNow();paintTimer();
+ paintTimer();fitAll();
 }
 
 // The timer shows while it runs or while it is shown on the outputs. It turns amber near zero (the timer's warning
@@ -134,5 +147,7 @@ setInterval(revive,10000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){revive();paintClock();paintTimer();}});
 addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;clearTimeout(timerTick);clearTimeout(clockTick);if(events){events.close();events=null;}});
 addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&$('signin').hidden)connect();paintClock();paintTimer();});
-addEventListener('resize',fitNow);
+addEventListener('resize',fitAll);
+// The bundled font can arrive after the first slide is drawn, and its words are a different width: size them again.
+document.fonts?.addEventListener('loadingdone',fitAll);
 paintClock();connect();

@@ -35,6 +35,8 @@ import {stripMarkdown,markdownBlocksPlain} from './dist/markdown.mjs';
 import {phoneReference,bibleBooks,bibleScreen,songScreen,textScreen,slideVersion,toggleWord,clearWords} from './remote-content.mjs';
 
 export const REMOTE_PORT=18766;
+// The bundled offline fonts in dist/, which fonts.css loads. server.mjs serves the same list to the studio and outputs.
+export const FONT_FILES=['sans','serif','serif-italic'].flatMap(face=>['latin','ext','vi'].map(part=>'wl-'+face+'-'+part+'.woff2'));
 // Thirty days from the last use: a phone used every Sunday, or left open through a long service, is never asked for the
 // password again, and one that is put away signs itself out. Each use moves the end on; the file is written at most
 // every ten minutes for that, and the phone's cookie is given its new date once a day.
@@ -178,11 +180,18 @@ function deckTag(slides){
  }
  return tag;
 }
+// The nearest slide in one direction that shows a Bible verse, so a word study or text slide in between is never where
+// Prev or Next verse lands. -1 when this deck has no more verses that way.
+function verseIndex(live,delta){
+ const slides=Array.isArray(live?.slides)?live.slides:[];
+ for(let i=(Number.isInteger(live?.index)?live.index:0)+delta;i>=0&&i<slides.length;i+=delta)if(slides[i]?.versePoint)return i;
+ return -1;
+}
 export function liveSummary(live){
  const slides=Array.isArray(live?.slides)?live.slides:[],index=Number.isInteger(live?.index)?live.index:0,t=cleanTimer(live?.timer);
  const slide=slides[index],version=slide?.versePoint?slideVersion(live,slide):'';
  const rawTheme=slide?.format?.theme||live?.style?.theme||'';
- const sb=cleanStandby(live?.standby);
+ const sb=cleanStandby(live?.standby),prevVerse=verseIndex(live,-1),nextVerse=verseIndex(live,1);
  return {
   updated:Number(live?.updated)||0,deck:deckTag(slides),blank:!!live?.blank,blankBlack:!!(live?.blank&&live?.blankBlack),clearText:!!(!live?.blank&&live?.clearText),
   standby:{id:sb.id,label:clip(sb.label,60),hasGraphic:!!sb.assetId,hasObs:!!sb.obsScene},
@@ -191,6 +200,8 @@ export function liveSummary(live){
   current:slide?{...brief(slide,600),...(isMarkdown(slide)?{blocks:liveBlocks(slide)}:{})}:null,previous:brief(slides[index-1],140),next:brief(slides[index+1],140),
   theme:clip(THEMES[rawTheme]?.name||rawTheme,40),
   timer:timerSummary(t),
+  // Past the verses in this deck, a verse on screen steps on through its Bible version (see prepare).
+  currentIsVerse:!!slide?.versePoint,hasPrevVerse:prevVerse>=0||!!version,hasNextVerse:nextVerse>=0||!!version,nextVerseTitle:nextVerse>=0?clip(plainTitle(slides[nextVerse]),120):'',
   version,verseSteps:!!version,versePoint:slide?.versePoint||null,lowerThird:cleanLowerThird(live?.lowerThird).visible,graphics:graphicsSummary(live?.graphics,t),words:(Array.isArray(live?.style?.highlights)?live.style.highlights:[]).slice(0,30).map(h=>clip(h.word,60)),
   serverNow:Date.now()
  };
@@ -215,7 +226,7 @@ async function renameRetry(from,to){
 }
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,getViewers=null,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  let server=null,error='',configProblem='',generation=0;
@@ -224,7 +235,25 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  const screensBefore=[];
  // The stage message goes with the live summary so phones show what the preacher or singers can read.
  function stageMessageSummary(){const m=stageControl?.get?.();return m&&typeof m.text==='string'?{text:clip(m.text,200),hidden:!!m.hidden}:null;}
- function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary(),cameraOnly:!!cameraOnly?.get?.()};}
+ // Where the screen can be seen now: full screens (projector, window, OBS), OBS lower thirds and OBS graphics. Null when
+ // the caller does not count them, so the phone makes no claim either way.
+ function outputsSummary(){
+  const v=getViewers?.();if(!v)return null;
+  const projector=v.projector||0,windowCount=v.window||0,obsFull=Math.max(0,(v.output||0)-projector-windowCount);
+  const screen=projector+windowCount+obsFull,obsLower=v.lower||0,obsGraphics=v.graphics||0;
+  return {screen,obsLower,obsGraphics,total:screen+obsLower+obsGraphics};
+ }
+ // Outputs open and close without the slide changing, so they have their own revision. It goes up whenever the counts are
+ // seen to differ, on a read as well as on a push, so a phone can tell an older answer from a newer one. A new sessionId
+ // tells phones that Wordlight restarted and the revisions count from the start again.
+ const sessionId=randomBytes(8).toString('hex');
+ let outputsRev=1,outputsSeen=JSON.stringify(outputsSummary()),outputsRevSent=0;
+ function outputsNow(){
+  const outputs=outputsSummary(),text=JSON.stringify(outputs);
+  if(text!==outputsSeen){outputsSeen=text;outputsRev++;}
+  return {outputs,outputsRev,sessionId};
+ }
+ function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),...outputsNow(),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary(),cameraOnly:!!cameraOnly?.get?.()};}
  let checking=0,queue=Promise.resolve(),queued=0;
 
  // A missing file means "never set up". An unreadable file or a malformed password leaves the remote off with no
@@ -388,7 +417,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   return {...data,label:pin?.label||version.slice(3),attribution:pin?.credit||'',source:{provider:'AO Bible API',bibleId:version.slice(3),fetchedAt:Date.now()}};
  }
  // Slow work happens here, before a command joins the line: the Bible text, a song, or the neighbouring verse when
- // Next or Previous runs off the end of the verses on screen. decide() then only builds the screen.
+ // Next, Previous or a verse step runs off the end of the verses on screen. decide() then only builds the screen.
  // The verse the phone had on its screen when "16" was typed there ({bookId,chapter,verse}), so a short reference means
  // that passage even if another one has come up since. Null means the phone showed no verse, so a book name is needed.
  // Only a phone page from before this was sent leaves it out; there it means the verse on screen now.
@@ -399,6 +428,9 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   if(!bibleBooks().some(b=>b.id===raw.bookId)||!number(raw.chapter)||!number(raw.verse))throw Object.assign(new Error('Add the book name, such as John 3:16.'),{status:400});
   return {bookId:raw.bookId,chapter:raw.chapter,verse:raw.verse};
  }
+ // Which way a command steps: 1, -1, or 0 when it is not a step. Next and Previous go slide by slide; {action:'verse',
+ // delta} goes verse by verse.
+ function stepOf(body){return body.action==='next'?1:body.action==='previous'?-1:body.action==='verse'&&(body.delta===1||body.delta===-1)?body.delta:0;}
  async function prepare(body,started=Date.now()){
   const live=getState().live,slide=live.slides[live.index],waited=value=>({...value,screen:screenNow(live)});
   if(body.action==='bible'){
@@ -406,8 +438,9 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
    return waited({version,data:await withSecond(version,aoDetails(version,await bible.passage(version,phoneReference(body.reference,phoneContext(body.context,live)))),started)});
   }
   if(body.action==='song'){const {song,modified}=await readSong(String(body.songId||''));return waited({song,modified});}
-  if(body.action==='next'||body.action==='previous'){
-   const delta=body.action==='next'?1:-1,edge=delta>0?live.index>=live.slides.length-1:live.index===0,version=slideVersion(live,slide);
+  const delta=stepOf(body);
+  if(delta){
+   const edge=body.action==='verse'?verseIndex(live,delta)<0:delta>0?live.index>=live.slides.length-1:live.index===0,version=slideVersion(live,slide);
    if(edge&&slide?.versePoint&&version&&freshSince(live,body.base)){
     // No verse before Genesis 1:1 or after Revelation 22:21 (in this translation): the phone is told, not left guessing.
     const verse=aoDetails(version,await bible.adjacent(version,slide.versePoint,delta));
@@ -439,13 +472,15 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   // refused rather than put over them. Hiding the screen is never refused, whatever the phone saw.
   const hiding=body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true||body.action==='clear-text'&&body.clear===true;
   if(body.seen!==undefined&&!hiding&&!freshSince(live,body.seen))return conflict('The screen changed first, perhaps while the phone was reconnecting. Check it and send again.',live);
-  if(body.action==='next'||body.action==='previous'){
+  if(body.action==='next'||body.action==='previous'||body.action==='verse'){
+   const delta=stepOf(body);if(!delta)return {status:400,body:{error:'Choose the next or the previous verse.'}};
    // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere. A timer or
    // lower third changed since does not count: the slides are the same.
    if(!freshSince(live,body.base))return conflict('The screen changed. Check it and tap again.',live);
    if(!live.slides.length)return conflict('Nothing is on screen yet.',live);
-   if(ready.endOfBible)return conflict('You are at the '+(body.action==='next'?'last':'first')+' verse in this translation.',live);
-   const index=Math.max(0,Math.min(live.slides.length-1,live.index+(body.action==='next'?1:-1)));
+   if(ready.endOfBible)return conflict('You are at the '+(delta>0?'last':'first')+' verse in this translation.',live);
+   const index=body.action==='verse'?verseIndex(live,delta):Math.max(0,Math.min(live.slides.length-1,live.index+delta));
+   if(index<0&&!ready.verse)return conflict('There is no '+(delta>0?'next':'previous')+' verse to show.',live);
    if(ready.verse){
     next={...onAir(bibleScreen(live,ready.verse,ready.version,state.draft?.notes),live),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack),clearText:false};
     // Stepping out of a deck from the studio keeps a way back to it; stepping verse by verse does not add up.
@@ -548,11 +583,13 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   if(remember){screensBefore.push(live);if(screensBefore.length>MAX_BACK)screensBefore.shift();}
   return {next};
  }
+ // The first result of a repeated command, with the outputs that are open now: they may have closed since.
+ const withOutputsNow=result=>result.body?.live?{...result,body:{...result.body,live:{...result.body.live,...outputsNow()}}}:result;
  // Commands run one at a time, at most MAX_QUEUE waiting. A repeated id returns the first result.
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
-  const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen;
-  const urgent=['next','previous','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
+  const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen.then(withOutputsNow);
+  const urgent=['next','previous','verse','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
   if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.
@@ -587,10 +624,11 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  async function serveFile(req,res,name,type,method){
   try{
    const entry=await loadStatic(name);
-   const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+   const csp="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
    const common={'Content-Type':type,...baseHeaders,'Cache-Control':'no-cache','ETag':entry.etag,'Vary':'Accept-Encoding','Content-Security-Policy':csp};
    if(req.headers['if-none-match']===entry.etag){res.writeHead(304,common);res.end();return;}
-   const enc=String(req.headers['accept-encoding']||'');
+   // WOFF2 is already compressed, so fonts go out as they are.
+   const enc=type==='font/woff2'?'':String(req.headers['accept-encoding']||'');
    const [body,encoding]=enc.includes('br')?[entry.br||=brotliCompressSync(entry.raw,{params:{[zc.BROTLI_PARAM_QUALITY]:5}}),'br']:enc.includes('gzip')?[entry.gz||=gzipSync(entry.raw,{level:6}),'gzip']:[entry.raw,''];
    res.writeHead(200,{...common,'Content-Length':body.length,...(encoding?{'Content-Encoding':encoding}:{})});res.end(method==='HEAD'?undefined:body);
   }catch{send(res,404,{error:'Not found'});}
@@ -599,6 +637,11 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   // The stage display for a tablet facing the singers or the preacher. It reads only, after the same sign-in.
   '/remote/stage':['stage.html','text/html; charset=utf-8'],'/remote/stage.css':['stage.css','text/css; charset=utf-8'],'/remote/stage-page.mjs':['stage-page.mjs','text/javascript; charset=utf-8'],
   '/remote/timer.mjs':['timer.mjs','text/javascript; charset=utf-8'],'/remote/fit.mjs':['fit.mjs','text/javascript; charset=utf-8'],'/remote/phonetic.mjs':['phonetic.mjs','text/javascript; charset=utf-8']};
+ // Pages link fonts.css relatively: /remote asks for /fonts.css, and /remote/stage for /remote/fonts.css.
+ for(const base of ['/','/remote/']){
+  files[base+'fonts.css']=['fonts.css','text/css; charset=utf-8'];
+  for(const name of FONT_FILES)files[base+name]=[name,'font/woff2'];
+ }
  let cachedLan=[],cachedLanAt=0;
  function ownLanAddresses(){
   const now=Date.now();
@@ -818,6 +861,12 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
   stageScreensChanged();
   if(stageControl)phonesChanged(getState()?.live);
  }
+ // An output page opened or closed. Phones hear of it only when the counts they show are different, so a studio tab
+ // opening sends nothing. The revision is compared, not the counts: a reply may already have carried a change to one phone.
+ function outputsChanged(){
+  outputsNow();if(outputsRev===outputsRevSent)return;
+  outputsRevSent=outputsRev;phonesChanged(getState()?.live);
+ }
  function liveChanged(live){
   stageScreensChanged();
   phonesChanged(live);
@@ -833,7 +882,7 @@ export function createRemote({getState,commitLive,dataDir,root,localOrigins,bibl
  }
  return {
   async start(){await loaded;await start();},
-  handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,settingsChanged,close,
+  handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,settingsChanged,outputsChanged,close,
   stageScreens:()=>stageStreams.size,
   // Settles when every command already queued has finished (used when Wordlight quits).
   idle:()=>Promise.all([queue.catch(()=>{}),sessionSaves])

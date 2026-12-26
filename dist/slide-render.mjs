@@ -7,11 +7,23 @@ import {renderMarkdownHtml,stripMarkdown} from './markdown.mjs';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hexRgb=hex=>{const h=(safeColor(hex)||'#0b1018').slice(1);return [0,2,4].map(i=>parseInt(h.slice(i,i+2),16)).join(',');};
 
-export function highlightHtml(text,words,fallback){
- return highlightSegments(text,words,fallback).map(s=>s.color
+const segmentHtml=s=>s.color
   ?'<mark data-emphasis="'+safeEmphasis(s.emphasis)+'" style="--word-color:'+s.color+';--mark-ink:'+contrastInk(s.color)+';font-weight:'+(s.bold?'700':'inherit')+';font-style:'+(s.italic?'italic':'inherit')+'">'+esc(s.text)+'</mark>'
-  :esc(s.text)
- ).join('');
+  :esc(s.text);
+export function highlightHtml(text,words,fallback){
+ return highlightSegments(text,words,fallback).map(segmentHtml).join('');
+}
+// One block per authored lyric line, so each line balances on its own and fitStage can see which ones wrap.
+// Highlights are matched on the whole text first, so a phrase that runs over a line break stays highlighted.
+function songLinesHtml(text,words,fallback){
+ const lines=[''];
+ for(const s of highlightSegments(text,words,fallback))s.text.split(/\r?\n/).forEach((part,i)=>{
+  if(i)lines.push('');
+  if(part)lines[lines.length-1]+=segmentHtml({...s,text:part});
+ });
+ return lines.map(line=>line.trim()
+  ?'<span class="song-line" style="display:block">'+line+'</span>'
+  :'<span class="song-line song-gap" style="display:block">&nbsp;</span>').join('');
 }
 
 export function textSlideMarkup(slide,colors,words,assetUrl=id=>'/api/assets/'+id){
@@ -37,6 +49,8 @@ export function textSlideMarkup(slide,colors,words,assetUrl=id=>'/api/assets/'+i
    body=renderMarkdownHtml(slide.text,{bodySize:f.bodySize,bodyColor,bold:f.bold,italic:f.italic,lineHeight:f.lineHeight,tracking:f.tracking,highlightFn:h});
   }else if(f.bullets){
    body='<ul class="text-body text-bullets" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+slide.text.split(/\n/).filter(t=>t.trim()).map(t=>'<li>'+h(t)+'</li>').join('')+'</ul>';
+  }else if(slide.song){
+   body='<div class="text-body" data-song-fit="1" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+songLinesHtml(slide.text,words,accent)+'</div>';
   }else{
    body='<div class="text-body" data-base-size="'+f.bodySize+'" style="'+bodyStyle+'">'+h(slide.text)+'</div>';
   }
@@ -86,7 +100,7 @@ export function stageMarkup(slide,style,{blank=false,clearText=false,words=[],tr
   +(wordsCleared?'':(slide?.type==='text'
    ?textSlideMarkup(slide,colors,scopedWords,assetUrl)
    :(slide
-    ?'<div class="slide-kicker">'+esc(mergedStyle.brand||'SCRIPTURE')+'</div><div class="slide-rule"></div><div class="slide-content'+(mergedStyle.fit?' fit-mode':'')+'" data-fit="'+!!mergedStyle.fit+'" data-fit-pad="'+fitPadding(mergedStyle.fitPadding)+'" style="--fit-pad:'+fitPadding(mergedStyle.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'px;font-weight:'+(mergedStyle.bold?'700':'400')+';font-style:'+(mergedStyle.italic?'italic':'normal')+'">'+highlightHtml(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlightHtml(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'
+    ?'<div class="slide-kicker">'+esc(mergedStyle.brand||'SCRIPTURE')+'</div><div class="slide-content'+(mergedStyle.fit?' fit-mode':'')+'" data-fit="'+!!mergedStyle.fit+'" data-fit-pad="'+fitPadding(mergedStyle.fitPadding)+'" style="--fit-pad:'+fitPadding(mergedStyle.fitPadding)+'px"><div class="verse-area"><div class="verse-text" data-base-size="'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'" style="font-size:'+Math.max(52,Math.min(112,Number(mergedStyle.fontSize)||88))+'px;font-weight:'+(mergedStyle.bold?'700':'400')+';font-style:'+(mergedStyle.italic?'italic':'normal')+'">'+highlightHtml(slide.text,highlights,colors.accent)+(slide.second?'<div class="verse-second" dir="auto">'+highlightHtml(slide.second.text,highlights,colors.accent)+'</div>':'')+'</div></div>'
      +(note?'<div class="study-area" style="--accent:'+safeColor(noteColor)+'"><div class="study-label">WORD STUDY</div><h2 class="study-word">'+highlightHtml(note.word,[{word:note.word,color:noteColor,emphasis:note.emphasis,bold:note.bold,italic:note.italic}],colors.accent)+'</h2>'+(note.original?'<div class="study-original" dir="auto">'+esc(note.original)+'</div>':'')+'<div class="study-meta">'+esc([note.transliteration,note.strong].filter(Boolean).join(' · '))+'</div>'+(note.meaning?'<p class="study-meaning">'+esc(note.meaning)+'</p>':'')+'</div>':'')
      +'</div><div class="slide-footer scripture-footer" style="font-size:'+referenceSize(mergedStyle.referenceSize)+'px'+(safeColor(mergedStyle.referenceColor)?';color:'+safeColor(mergedStyle.referenceColor)+';opacity:1':'')+'"><span>'+esc(slide.reference)+' &nbsp; <span class="scripture-version">'+esc(slide.translation+(slide.second?' · '+slide.second.translation:''))+'</span></span><span>'+esc(slide.pages>1?slide.page+' / '+slide.pages:'')+'</span></div>'
     :'<div class="empty-stage">'+esc(emptyHint)+'</div>')))

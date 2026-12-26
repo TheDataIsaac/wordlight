@@ -26,11 +26,20 @@ export function songBadge(s){
  return s.source!=='wordlight'?'':s.status==='reserve'?'<b class="song-badge warn">Check first</b> ':s.status==='draft'?'<b class="song-badge warn">Draft</b> ':'<b class="song-badge">Library</b> ';
 }
 
+// Badge, then artist or category, with a dot between them when both are there: "Library · Sinach".
+function songMeta(s){
+ const badge=songBadge(s),by=s.artist||s.category||'';
+ return badge+(badge&&by?'<span class="song-card-sep" aria-hidden="true">·</span> ':'')+(by?'<span class="song-card-artist">'+esc(by)+'</span>':'');
+}
+
 export function matchBadge(s){
  if(s.match==='heard')return '<span class="match-kind" title="Matched by sound or close spelling">Sounds like</span> ';
  if(s.match==='close')return '<span class="match-kind close" title="Approximate lyric match — check words before sending">Close match</span> ';
  return '';
 }
+
+// Found by sound or a near spelling, so the words need a look before they are sent.
+const isApproximate=s=>s.match==='heard'||s.match==='close';
 
 export function songViewControlsMarkup(view){
  const opts=[['cards','Cards'],['compact','Compact'],['split','Split preview']];
@@ -74,26 +83,31 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
   return '<p class="small-note">'+(state.source==='catalog'?'Not found in the song catalog.':'Not in the library.')+'</p>'+button('Put these words on screen','song-capture-query','arrow','primary');
  }
  const q=state.query||'';
+ // A divider goes above the approximate matches that close the list, when surer ones come before them. The order stays
+ // as ranked, because the arrow keys and data-song-index count on it.
+ const lastSure=state.items.findLastIndex(s=>!isApproximate(s)),possibleFrom=lastSure<0?-1:lastSure+1;
  const rows=state.items.map((s,i)=>{
+  const divider=i===possibleFrom?'<div class="song-group-label small-note">Possible matches · check words first</div>':'';
+  const sendClass=isApproximate(s)?'button sm ghost-sm':'button sm';
   const active=selectedId===s.id||(highlightIndex===i&&view==='split');
   if(view==='cards'){
-   return '<div class="song-hit song-card'+(active?' active':'')+'">'+
+   return divider+'<div class="song-hit song-card'+(active?' active':'')+'">'+
     '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-     '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songBadge(s)+(s.artist||s.category?'<span class="song-card-artist">'+esc(s.artist||s.category)+'</span>':'')+'</small></div>'+
+     '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songMeta(s)+'</small></div>'+
      cardSnippet(s,q)+
     '</button>'+
     '<div class="song-card-foot">'+sectionPills(s,i)+
-     '<div class="song-card-actions"><button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button><button type="button" class="button sm primary" data-action="song-send" data-song-index="'+i+'" title="Send directly to screen">Send</button></div>'+
+     '<div class="song-card-actions"><button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button><button type="button" class="'+sendClass+'" data-action="song-send" data-song-index="'+i+'" title="Send directly to screen">Send</button></div>'+
     '</div>'+
    '</div>';
   }
   const snippetHtml=s.line?(matchBadge(s)+(s.section?esc(s.section)+': ':'')+highlightText(s.line,q)):(s.preview?.first?(matchBadge(s)+highlightText(s.preview.first,q)):'');
-  return '<div class="song-hit song-compact'+(active?' active':'')+'">'+
+  return divider+'<div class="song-hit song-compact'+(active?' active':'')+'">'+
    '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
-    '<span>'+highlightText(s.name,q)+'</span><small>'+songBadge(s)+(s.artist||s.category?'<span class="song-card-artist">'+esc(s.artist||s.category)+'</span>':'')+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
+    '<span>'+highlightText(s.name,q)+'</span><small>'+songMeta(s)+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
    '</button>'+
    '<button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button>'+
-   '<button type="button" class="button sm" data-action="song-send" data-song-index="'+i+'" title="Put this part on screen">Send</button>'+
+   '<button type="button" class="'+sendClass+'" data-action="song-send" data-song-index="'+i+'" title="Put this part on screen">Send</button>'+
   '</div>';
  }).join('');
  return rows+(state.items.length<state.total?button('Show more','song-more'):'');
@@ -142,7 +156,7 @@ export function songReviewMarkup({total,items}){
  const rows=items.map(s=>'<li class="review-song"><div class="review-head"><strong>'+esc(s.title)+'</strong><span class="small-note">'+[s.artist,'Sung '+(s.uses===1?'once':s.uses+' times')].filter(Boolean).map(esc).join(' · ')+'</span></div>'+
   '<details><summary>Show the words</summary><pre class="review-words">'+esc(s.text)+'</pre></details>'+
   '<div class="review-actions"><button type="button" class="button sm primary" data-action="song-review-check" data-review-song="'+esc(s.id)+'">Words are right</button><button type="button" class="button sm" data-action="song-review-edit" data-review-song="'+esc(s.id)+'">Open to edit</button></div></li>').join('');
- return '<div class="dialog-top"><span class="eyebrow">SONGS</span><button class="icon-button" data-action="song-review-close" aria-label="Close">×</button></div><h2 id="reviewTitle">Review sung songs</h2>'+
+ return '<div class="dialog-top"><h2 id="reviewTitle">Review sung songs</h2><button class="icon-button" type="button" data-action="song-review-close" aria-label="Close">×</button></div>'+
   '<p class="small-note">'+(items.length?'These songs are marked Check first and you have already sung them. Read the words, then mark each one as right or open it to fix it. The screen does not change.':'Nothing left to review. Every song you have sung has been checked.')+'</p>'+
   (rows?'<ul class="review-list">'+rows+'</ul>':'')+(total>items.length?'<p class="small-note">'+(total-items.length)+' more after these.</p>':'');
 }

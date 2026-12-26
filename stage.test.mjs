@@ -9,7 +9,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {stageState,cleanStageMessage} from './dist/stage.mjs';
-import {cleanTextSlide,snapshot,cleanDraft,DEFAULT} from './dist/core.mjs';
+import {cleanTextSlide,snapshot,cleanDraft,DEFAULT,THEMES} from './dist/core.mjs';
 import {createShow} from './dist/library.mjs';
 import {BIBLE_BOOKS} from './dist/reference.mjs';
 
@@ -43,7 +43,7 @@ test('Highlighted words on screen are marked on the stage too, in the verse and 
  assert.ok(!('segments' in stageState({slides:[verse],index:0}).current),'nothing marked without highlights');
  // Plain words for every slide take the theme's accent. The next slide stays plain.
  const words=stageState({slides:[verse,verse],index:0,style:{theme:'midnight',highlightWords:['world']}});
- assert.equal(words.current.segments.at(-1).color,'#e6c68a');
+ assert.equal(words.current.segments.at(-1).color,THEMES.midnight.accent);
  assert.ok(!('segments' in words.next));
 });
 

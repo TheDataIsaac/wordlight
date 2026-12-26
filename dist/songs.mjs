@@ -133,7 +133,7 @@ export const LINES_PER_SLIDE=[0,1,2,3,4,5,6,8];
 export const QUICK_TEXT_TARGETS=['slide','ticker','stage'];
 // Ready-made notices for the screen, ticker or stage. Placeholders like {plate} or {name} ask for a value before sending.
 export const DEFAULT_QUICK_TEXTS=[
- {id:'welcome',label:'Welcome',heading:'Welcome to church',body:'We are glad you are worshipping with us today.',target:'slide'},
+ {id:'welcome',label:'Welcome',heading:'Welcome to church',body:'We are glad you are worshiping with us today.',target:'slide'},
  {id:'phones',label:'Silence phones',heading:'',body:'Please place your phone on silent during the service.',target:'slide'},
  {id:'offering',label:'Offering',heading:'Tithes & Offering',body:'Give cheerfully as the Lord has blessed you.',target:'slide'},
  {id:'parking',label:'Car alert',heading:'Parking notice',body:'Will the owner of the vehicle blocking the exit please move it.',target:'slide'},

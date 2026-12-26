@@ -10,7 +10,7 @@ import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphi
 import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,savedFromTile,paintSavedStates,tickerRuns} from './saved-graphics.mjs';
 import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
-import {SECTIONS,pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
+import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
 import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,asksCatalog,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
@@ -138,14 +138,27 @@ const recentScenes=createRecentScenes(),obsScenePanel=document.createElement('se
 obsScenePanel.id='obsScenePanel';obsScenePanel.className='obs-scene-panel';obsScenePanel.hidden=true;
 obsScenePanel.setAttribute('aria-label','All OBS scenes');
 if(!isOutput)document.body.append(obsScenePanel);
-let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onmessage=ev=>receive(ev.data);}catch{}
+let windowSeenAt=0,presentationWin=null;
+let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onmessage=ev=>{
+ // The web studio asks whether its presentation window is still open, because a reload of the studio loses track of it.
+ if(ev.data?.type==='who'){if(isOutput)channel.postMessage({type:'here'});return;}
+ if(ev.data?.type==='here'){if(!isOutput&&!isLocal){windowSeenAt=Date.now();paintTally();}return;}
+ receive(ev.data);};}catch{}
 // A message shows long enough to read (longer for longer text). {sticky:true} keeps it until closed, for problems the
 // operator must act on; {action:{label,run}} adds a button.
 function toast(text,opts={}){if(!text)return;const dialog=document.querySelector('dialog[open]');if(dialog){let feedback=dialog.querySelector('.dialog-feedback');if(!feedback){feedback=document.createElement('p');feedback.className='dialog-feedback';feedback.setAttribute('role','status');dialog.append(feedback);}feedback.textContent=text;}
- const box=$('#toast'),hide=()=>box.classList.remove('visible','sticky');box.replaceChildren(text);
+ const box=$('#toast'),hide=()=>box.classList.remove('visible','sticky'),said=document.createElement('span');said.className='toast-text';said.textContent=said.title=text;box.replaceChildren(said);
  if(opts.action){const b=document.createElement('button');b.className='toast-action';b.textContent=opts.action.label;b.onclick=()=>{hide();opts.action.run();};box.append(b);}
  if(opts.sticky){const x=document.createElement('button');x.className='toast-close';x.setAttribute('aria-label','Close message');x.textContent='×';x.onclick=hide;box.append(x);}
- box.classList.add('visible');box.classList.toggle('sticky',!!opts.sticky);clearTimeout(toastTimer);if(!opts.sticky)toastTimer=setTimeout(hide,Math.max(4000,1500+60*text.length));}
+ box.classList.add('visible');box.classList.toggle('sticky',!!opts.sticky);clearTimeout(toastTimer);
+ // Pointing at a message keeps it, so it can be read to the end; it goes shortly after the pointer leaves.
+ const hideIn=ms=>{clearTimeout(toastTimer);if(!opts.sticky)toastTimer=setTimeout(hide,ms);};
+ box.onmouseenter=()=>clearTimeout(toastTimer);box.onmouseleave=()=>hideIn(1800);
+ if(!box.matches(':hover'))hideIn(Math.max(4000,1500+60*text.length));}
+// A message about something the operator has just changed again, or that a window now covers, goes at once. One that
+// stays until closed is left alone.
+function dismissToast(){const box=$('#toast');if(box&&!box.classList.contains('sticky')){clearTimeout(toastTimer);box.classList.remove('visible');}}
+if(!isOutput)document.addEventListener('beforetoggle',ev=>{if(ev.newState==='open'&&ev.target.tagName==='DIALOG')dismissToast();},true);
 // The browser copy of the library is written at most every quarter second while typing (one write instead of one
 // per key, which a large library would make slow), and at once when the page is hidden or closed.
 let browserSaveTimer=null;
@@ -208,7 +221,7 @@ function startListeningHooks(){
   preview:reference=>lookupPassage(0,{reference,fromResult:true}),
   // Always looked up again before sending, so a double-click sends that verse, never whatever slide happens to be
   // selected (a word study, say). A newer lookup replaces the first click's one, which then returns false.
-  send:async reference=>{const base=live.updated;if(!await lookupPassage(0,{reference,fromResult:true}))return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));}});
+  send:async reference=>{const base=live.updated;if(!await lookupPassage(0,{reference,fromResult:true}))return;const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));}});
 }
 // After a send with no answer: shows what the companion really has on screen, or says that it cannot be reached.
 async function checkScreen(){
@@ -268,8 +281,12 @@ async function publish(next,base){
  }
  return {obs:isLocal?'sent':'none'};
 }
+// A reference as messages show it, with an en dash in a range (John 3:7–8). Taken before a send is awaited: the operator
+// may open the next item while this one is still going up.
+const formatRef=ref=>String(ref||'Passage').replace(/(\d)-(\d)/g,'$1\u2013$2');
 // What a Send reached, in words. The local studio drives the outputs directly.
 function sentMessage(what,sent){
+ if((isLocal||sent?.obs==='sent')&&noOutputOpen())return openOutputs().obsTotal?'Sent — open OBS source is not showing this slide.':'Sent — no screen open yet.';
  if(isLocal)return what+' is now on screen.';
  if(sent?.obs==='sent')return 'Sent to OBS and presentation.';
  if(sent?.obs==='none')return 'Presentation updated. OBS is not connected.';
@@ -279,6 +296,8 @@ function sentMessage(what,sent){
 const button=(text,action,ic='',cls='')=>'<button class="button '+cls+'" data-action="'+action+'">'+(ic?icon(ic):'')+text+'</button>';
 // Short help that stays folded until asked for.
 function tip(text){return '<details class="tip"><summary aria-label="Help" title="Help">?</summary><p>'+text+'</p></details>';}
+// The top of every window: its name and a Close button, which stay in view while the window scrolls.
+function dialogHead(title,id,action,name='Close',extra=''){return '<div class="dialog-top"><h2 id="'+id+'">'+title+'</h2>'+extra+'<button class="icon-button" type="button" data-action="'+action+'" aria-label="'+name+'">×</button></div>';}
 function label(text,id){return '<label class="label" for="'+id+'">'+text+'</label>';}
 function input(id,value,extra=''){return '<input class="input" id="'+id+'" value="'+e(value)+'" '+extra+'>';}
 function getNote(){const scope=activeTextSlide()?.id||'';return draft.notes.find(n=>n.id===draft.selectedNoteId&&(n.slideId||'')===scope);}
@@ -299,22 +318,25 @@ function ensureStudioShell(){
  studioMounted=true;lastLocalTools=false;lastShowListSig='';lastDeckModeKey='';
  applyUiTheme();
  $('#app').innerHTML='<header class="topbar">'+
-  '<a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div>wordlight<span id="brandTag">CHURCH MEDIA</span></a>'+
+  '<a class="logo" href="./" aria-label="Wordlight home"><div class="logo-mark">'+icon('book')+'</div><span class="logo-word">wordlight</span><span id="brandTag">CHURCH MEDIA</span></a>'+
   '<div class="top-divider"></div>'+
-  '<div class="show-controls"><select id="showSwitcher" class="show-switcher" aria-label="Current show"></select><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" maxlength="100" placeholder="Show title"></div>'+
+  '<div class="show-controls"><input id="sessionTitle" class="session-name" value="'+e(draft.title)+'" aria-label="Show title" title="Click to rename this show" maxlength="100" placeholder="Show title" spellcheck="false"><select id="showSwitcher" class="show-switcher" aria-label="Current show" title="Switch to another show"></select></div>'+
   '<div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Present','present','screen','primary')+'</div>'+
  '</header>'+
  '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div>'+
  '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
- '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)">'+icon('search')+'Quick jump<kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
- '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span> PREVIEW</span><span class="aspect-badge">16:9 · 1080p</span></div><div id="verseNav"></div><div class="stage-wrap"><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div><button class="stage-arrow stage-arrow-prev" id="previewPrev" type="button" data-action="preview-prev" aria-label="Previous preview slide" title="Previous slide in preview" hidden>'+icon('left')+'</button><button class="stage-arrow stage-arrow-next" id="previewNext" type="button" data-action="preview-next" aria-label="Next preview slide" title="Next slide in preview" hidden>'+icon('chevron')+'</button></div></section>'+
- '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label"><span class="dot live-dot-small"></span> LIVE</span><span id="liveCaption" class="aspect-badge"></span></div><div class="live-mode" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><span class="live-mode-label">Monitor:</span><button class="button" data-action="live-view-full" id="liveViewFull">Full</button><button class="button" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="button" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Stream lower: Off</button><button class="button camera-only-btn" id="cameraOnlyBtn" data-action="camera-only" aria-pressed="false" title="Takes all stream overlays off in one press; press again to restore them" hidden>Camera only</button></div><div class="live-row"><div class="stage-wrap"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div><button class="stage-arrow stage-arrow-prev" id="livePrevArrow" type="button" data-action="stage-live-prev" aria-label="Previous live slide" title="Puts the slide before this one on screen (←)" hidden>'+icon('left')+'</button><button class="stage-arrow stage-arrow-next" id="liveNextArrow" type="button" data-action="stage-live-next" aria-label="Next live slide" title="Puts the next slide on screen (→ or Space)" hidden>'+icon('chevron')+'</button></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><p class="small-note live-note" id="companionStatus" aria-live="polite"></p><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></section>'+
- '<section class="stage-column next-column" aria-label="Next slide"><div class="preview-header"><span class="preview-label">NEXT</span><span id="nextCaption" class="aspect-badge"></span></div><div id="nextStage" class="stage-frame"></div></section></div>'+
- '<div class="preview-toolbar"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="clearTextToggle" class="button clear-text-toggle" data-action="clear-text" aria-pressed="false" title="Clear the words but keep the background picture (F2)">Clear words</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
+ '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)" aria-label="Quick jump">'+icon('search')+'<span>Quick jump</span><kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
+ '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span>PREVIEW</span><span id="previewPlace" class="aspect-badge"></span><span class="step-pair"><button class="stage-arrow" id="previewPrev" type="button" data-action="preview-prev" aria-label="Previous preview slide" title="Previous slide in preview" hidden>'+icon('left')+'</button><button class="stage-arrow" id="previewNext" type="button" data-action="preview-next" aria-label="Next preview slide" title="Next slide in preview" hidden>'+icon('chevron')+'</button></span></div>'+
+ '<div class="monitor-strip"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><span class="monitor-spec">16:9 · 1080p</span></div>'+
+ '<div class="stage-wrap"><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></div></section>'+
+ '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label" id="liveTally">LIVE</span><span id="liveCaption" class="aspect-badge"></span><span class="step-pair"><button class="stage-arrow" id="livePrevArrow" type="button" data-action="stage-live-prev" aria-label="Previous live slide" title="Puts the slide before this one on screen (←)" hidden>'+icon('left')+'</button><button class="stage-arrow" id="liveNextArrow" type="button" data-action="stage-live-next" aria-label="Next live slide" title="Puts the next slide on screen (→ or Space)" hidden>'+icon('chevron')+'</button></span></div>'+
+ '<div class="live-mode"><div class="live-mode-group"><span class="live-mode-group-label">Monitor</span><div class="seg-group" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><button class="seg-btn" data-action="live-view-full" id="liveViewFull">Full</button><button class="seg-btn" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="seg-btn" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button></div></div><div class="live-mode-group obs-group-controls" role="group" aria-label="OBS overlays"><span class="live-mode-group-label">OBS</span><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Lower third: Off</button><button class="button camera-only-btn" id="cameraOnlyBtn" data-action="camera-only" aria-pressed="false" title="Takes all stream overlays off in one press; press again to restore them" hidden>Camera only</button></div></div><div class="live-row"><div class="stage-wrap"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><div id="liveContext" class="live-context"><div id="verseNav" hidden></div><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></div></section>'+
+ '<section class="stage-column next-column" aria-label="Next slide"><div class="preview-header"><span class="preview-label">NEXT</span><span id="nextCaption" class="aspect-badge"></span></div><div class="next-strip" id="nextPlace"></div><div id="nextStage" class="stage-frame"></div><div id="liveClock" class="live-clock"><div><span>Time</span><strong id="liveClockTime"></strong></div><div><span id="liveClockLabel">Timer</span><strong id="liveClockTimer"></strong></div></div></section></div>'+
+ '<div class="preview-toolbar"><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><span class="toolbar-sep" aria-hidden="true"></span><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="clearTextToggle" class="button clear-text-toggle" data-action="clear-text" aria-pressed="false" title="Clear the words but keep the background picture (F2)">Clear words</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button><span class="toolbar-sep before-send" aria-hidden="true"></span>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
- '<div class="deck-heading"><div class="deck-heading-main"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div><div class="seg-group deck-mode-toggle" role="group" aria-label="Slide strip shows"><button class="seg-btn" data-action="deck-mode-item" id="deckModeItem" title="Slides in the item open here">This item</button><button class="seg-btn" data-action="deck-mode-live" id="deckModeLive" title="Slides on screen now, whichever laptop or phone sent them"><span class="live-mode-dot" id="deckModeDot" hidden></span>On screen<span class="deck-mode-count" id="deckModeCount"></span></button></div></div>'+
- '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button danger" data-action="delete-preview" id="deletePreview">Delete</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span></div>'+
- '<div id="bulkBar"></div><div id="deck" class="deck" aria-label="Study slides"></div><div id="liveBar"></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
+ '<div class="deck-bar"><div class="deck-heading"><div class="deck-heading-main"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div><div class="seg-group deck-mode-toggle" role="group" aria-label="Slide strip shows"><button class="seg-btn" data-action="deck-mode-item" id="deckModeItem" title="Slides in the item open here">This item</button><button class="seg-btn" data-action="deck-mode-live" id="deckModeLive" title="Slides on screen now, whichever laptop or phone sent them"><span class="live-mode-dot" id="deckModeDot" hidden></span>On screen<span class="deck-mode-count" id="deckModeCount"></span></button></div></div>'+
+ '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span><button class="button quiet-danger" data-action="delete-preview" id="deletePreview">Delete</button></div></div>'+
+ '<div id="bulkBar"></div><div id="deck" class="deck" aria-label="Slides in this item"></div><div class="status-bar"><div id="liveBar"></div><div class="live-note" id="companionStatus" aria-live="polite"></div><button class="button" id="connectObs" data-action="help" hidden>Connect OBS</button></div><div class="footer-tip"><span></span><span><button data-action="import">Import shows</button> &nbsp; · &nbsp; <button data-action="help">Projection guide</button></span></div></main></div>';
  $('#showSwitcher').addEventListener('change',ev=>switchShow(ev.target.value));
  $('#sessionTitle').addEventListener('input',ev=>{draft.title=ev.target.value;remember();});
  $('#standbySelect').addEventListener('change',ev=>{
@@ -332,13 +354,14 @@ function ensureStudioShell(){
 // Tools set up before a service share one menu, so the bar keeps only what is used during it.
 function setupRow(name,hint){return '<strong>'+e(name)+'</strong><small>'+e(hint)+'</small>';}
 function setupButton(name,hint,action,id=''){return '<button class="setup-item" type="button"'+(id?' id="'+id+'"':'')+' data-action="'+action+'">'+setupRow(name,hint)+'</button>';}
+const SETUP_SEP='<div class="setup-sep" role="separator"></div>';
 function setupMenu(){
  return '<details id="setupMenu" class="setup-menu"><summary class="button">Setup</summary><div class="setup-list">'+
   setupButton('OBS & screens','Connect OBS, the projector and other pages','help')+
-  '<div id="localTools"></div>'+
-  setupButton('Lower third','Its size, place and colours on the stream','lower-open-settings')+
+  '<div id="localTools">'+SETUP_SEP+'</div>'+
+  setupButton('Lower third','Its size, place and colors on the stream','lower-open-settings')+
   setupButton('Reload projector','Refreshes the audience window. It may flash','refresh-presentation')+
-  setupButton('Export show file','Saves a copy of this show','export')+
+  setupButton('Export show file','Saves a copy of this show','export')+SETUP_SEP+
   setupButton('','','ui-theme-toggle','uiThemeToggle')+'</div></details>';
 }
 // The menu closes once something in it is chosen, on a click anywhere else, and with Escape.
@@ -351,22 +374,36 @@ function setLiveOnly(on){
  try{sessionStorage.setItem('wordlight-live-only',on?'1':'');}catch{}
  document.activeElement?.blur?.();
  paintLiveOnly();renderDeck();renderLive();
+ const revealed=$(liveOnly?'#nextStage':'#preview');if(revealed)queueLayout(revealed);
 }
 function paintLiveOnly(){
  document.body.classList.toggle('live-only',liveOnly);
  // The song's sections and the output status sit under the next slide there, so the live slide gets the height.
- const under=$(liveOnly?'.next-column':'.live-column');
- if(under)under.append($('#companionStatus'),$('#connectObs'),$('#liveSongBar'));
+ if($('.next-column')){
+  $(liveOnly?'.next-column':'.status-bar').append($('#companionStatus'),$('#connectObs'));
+  $(liveOnly?'.next-column':'.live-column').append($('#liveContext'));
+ }
  const b=$('#liveOnlyToggle');if(!b)return;
- b.textContent=liveOnly?'Back to full Studio':'Live only';b.classList.toggle('primary',liveOnly);
+ b.textContent=liveOnly?'Back to full Studio':'Live only';paintLiveClock();
  b.title=liveOnly?'Shows the preview, items and tools again. The screen does not change.':'A simple view for moving through the slides on screen';
 }
+// The time and the timer under the next slide, for Live only. Both follow the clock of the computer running Wordlight.
+function paintLiveClock(){
+ if(!liveOnly||!$('#liveClock'))return;
+ const now=serverNow(),timer=cleanTimer(live.timer),state=timerState(timer,now),time=new Date(now).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+ const set=(id,text)=>{const el=$(id);if(el.textContent!==text)el.textContent=text;};
+ set('#liveClockTime',time);set('#liveClockTimer',formatTimer(timerSigned(timer,now)));
+ set('#liveClockLabel','Timer'+(state==='over'?' · over time':state==='expired'?' · finished':timer.running?'':' · not running'));
+ $('#liveClockTimer').className=timer.running||state==='expired'?state:'idle';
+}
+if(!isOutput)setInterval(paintLiveClock,1000);
 // The slide after the one on screen, for Live only.
 function paintNextSlide(){
  const frame=$('#nextStage');if(!frame||!liveOnly)return;
  const next=live.slides[live.index+1],caption=$('#nextCaption');
  frame.dataset.empty=next?'':live.slides.length?(canMoveLive(1)?'Next goes to the next verse':'This is the last slide'):'Nothing on screen yet';
  drawStage(frame,next,live.style,!next,live.style.highlights||live.style.highlightWords||[]);
+ const place=$('#nextPlace');if(place)place.textContent=next?'Up next · slide '+(live.index+2)+' of '+live.slides.length:live.slides.length?'Slide '+(live.index+1)+' of '+live.slides.length+' is on screen':'Send a slide to begin';
  if(caption)caption.textContent=next?[next.song?.section,next.song?.title||next.title].filter(Boolean).join(' · '):'';
 }
 function syncStudioChrome(){
@@ -386,7 +423,7 @@ function syncStudioChrome(){
  if(isLocal!==lastLocalTools){
   lastLocalTools=isLocal;
   const lt=$('#localTools');
-  if(lt)lt.innerHTML=isLocal?setupButton('Listen','Suggests Bible verses as they are read aloud','listen-open')+setupButton('Stage display','Words for the preacher and singers','stage-open')+setupButton('Phone remote','Control the screen from a phone','phone-remote')+setupButton('Settings and updates','Songs, screens, backups and new versions','settings-open'):'';
+  if(lt)lt.innerHTML=isLocal?setupButton('Listen','Suggests Bible verses as they are read aloud','listen-open')+setupButton('Stage display','Words for the preacher and singers','stage-open')+setupButton('Phone remote','Control the screen from a phone','phone-remote')+SETUP_SEP+setupButton('Settings and updates','Songs, screens, backups and new versions','settings-open'):SETUP_SEP;
  }
  document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
 }
@@ -415,18 +452,18 @@ function bibleHistoryMarkup(){
  const hist=Array.isArray(draft.bibleHistory)?draft.bibleHistory:[];
  if(!hist.length)return '';
  const curKey=bibleHistoryKey(draft);
- return '<div class="bible-history" id="bibleHistory"><span class="mini-label">Passages in this item (click preview · double-click send)</span><div class="note-chips">'+
-  hist.map((h,idx)=>{const active=bibleHistoryKey(h)===curKey;return '<button type="button" class="note-chip'+(active?' active':'')+'" data-action="bible-history-open" data-history-index="'+idx+'" title="Click to preview, double-click to send to screen">'+e(h.reference)+(h.translation?' <small>'+e(h.translation)+'</small>':'')+'</button>';}).join('')+
+ return '<div class="bible-history" id="bibleHistory"><span class="mini-label" title="Click a passage to preview it. Double-click to send it to the screen.">Passages in this item</span><div class="note-chips">'+
+  hist.map((h,idx)=>{const active=bibleHistoryKey(h)===curKey;return '<button type="button" class="note-chip'+(active?' active':'')+'" data-action="bible-history-open" data-history-index="'+idx+'" title="Click to preview, double-click to send to screen">'+e(String(h.reference).replace(/(\d)-(\d)/g,'$1\u2013$2'))+(h.translation?' <small>'+e(h.translation)+'</small>':'')+'</button>';}).join('')+
  '</div></div>';
 }
 function renderPassage(){
- $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button primary" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select></div><p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+
+ $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button lookup-go" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select></div><p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+
   '<div id="bibleInstall"></div><div id="nkjvPastePanel" class="subtle-card" hidden></div><div id="panelVerseNav"></div>'+button('Add passage as new item','keep-passage','plus')+tip('Looks up the reference above as a separate Scripture item, for example a second reading. Look up changes the current Scripture item.')+
   // Set once and rarely touched during a service, so it stays folded and the items above keep the room.
   '<details id="bibleOptions" class="bible-options"'+(bibleOptionsOpen?' open':'')+'><summary>Passage text and options</summary>'+
   '<div class="bible-version-tools">'+button('Versions…','versions-open')+'</div>'+(isLocal?label('Second version under each verse','secondVersion')+'<select id="secondVersion">'+secondVersionOptions()+'</select>':'')+
   label('Passage layout','passageLayout')+'<select id="passageLayout"><option value="verses" '+(draft.passageLayout!=='flow'?'selected':'')+'>One verse per slide</option><option value="flow" '+(draft.passageLayout==='flow'?'selected':'')+'>Flowing text (split by length)</option></select>'+tip('Choose how this show displays a range. You can switch after lookup without downloading it again.')+
-  label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licences</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 licence</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details></details>';
+  label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licenses</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 license</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details></details>';
  $('#bibleOptions').addEventListener('toggle',ev=>{if(ev.target.id==='bibleOptions')bibleOptionsOpen=ev.target.open;});
  $('#passageLayout').addEventListener('change',ev=>{draft.passageLayout=ev.target.value;draft.previewId='';remember();renderPreview();renderDeck();renderVerseNavigation();updateStats();});
  renderVerseNavigation();updateStats();paintNKJV();
@@ -451,16 +488,12 @@ function renderPassage(){
 function updateStats(){const el=$('#passageStats');if(el)el.textContent=(draft.passage.trim().match(/\S+/g)||[]).length+' words · '+deckFor(draft).filter(s=>s.type==='passage').length+' passage slides';}
 function renderWords(){
  const n=getNote();
- $('#panel').innerHTML='<h3 class="section-title">Words</h3><div id="liveWords"></div><div class="word-picker" id="wordPicker"></div><div class="lookup-row">'+input('wordInput','','placeholder="A word or phrase..." maxlength="200" aria-label="Word or phrase to study"')+'<button class="button" data-action="add-word" aria-label="Add word study">'+icon('plus')+'</button></div><div class="note-chips" id="noteChips">'+wordChips()+'</div>'+
+ $('#panel').innerHTML='<h3 class="section-title">Words</h3><div id="liveWords"></div><section class="word-card"><div class="word-card-head"><strong id="wordCardTitle">This item’s word studies</strong></div><details class="word-fold" id="wordFold" open><summary>Words in this passage</summary><div class="word-picker" id="wordPicker"></div><button class="inline-link" type="button" id="wordPickerMore" hidden></button></details><div class="lookup-row">'+input('wordInput','','placeholder="A word or phrase..." maxlength="200" aria-label="Word or phrase to study"')+'<button class="button" data-action="add-word" aria-label="Add word study">'+icon('plus')+'</button></div><div class="note-chips" id="noteChips">'+wordChips()+'</div>'+
  (n?'<div class="field-row"><div>'+label('Selected word / phrase','noteWord')+input('noteWord',n.word,'maxlength="200"')+'</div><div>'+label('Occurrences in passage','occurrenceCount')+'<div class="input" id="occurrenceCount">'+occurrences(getStudyText(),n.word)+'</div></div></div>'+wordColorControls(n)+label('Your explanation in this passage','noteMeaning')+'<textarea id="noteMeaning" rows="4" maxlength="30000" placeholder="What does this word mean here?">'+e(n.meaning)+'</textarea><div class="field-row"><div>'+label('Greek / Hebrew (optional)','noteOriginal')+input('noteOriginal',n.original,'maxlength="200" dir="auto"')+'</div><div>'+label('Transliteration (optional)','noteTransliteration')+input('noteTransliteration',n.transliteration,'maxlength="200"')+'</div></div>'+label('Strong’s number (optional)','noteStrong')+input('noteStrong',n.strong,'placeholder="e.g. G3056 or H2617" maxlength="20"')+label('Study source / link (optional)','noteSource')+input('noteSource',n.source,'maxlength="1000"')+''+tip('Your explanation appears beside the passage. Study sources stay in your notes.')+'<button class="inline-link" data-action="delete-note">Remove this word study</button>':'<div class="subtle-card"><p class="hint">Pick your first word to add an explanation and make a word-study slide.</p></div>')+
- '<div class="setup-panel"><h3>Greek & Hebrew dictionary</h3><p>Search a Strong’s number, original word, or English term. Results are possible matches, not a verse-specific analysis.</p><div class="lookup-row">'+input('dictionaryQuery',n?.strong||n?.word||'','placeholder="e.g. G3056, λόγος, love" maxlength="100" aria-label="Dictionary search"')+'<button class="button" id="dictionaryButton" data-action="dictionary" aria-label="Search dictionary">'+icon('search')+'</button></div><div id="dictionaryResults" class="results-area"></div><p class="small-note">BDB / Thayer via <a href="https://bolls.life/" target="_blank" rel="noopener">Bolls Bible</a>. Check the original word against your verse before using an entry.</p></div>';
- const studyText=getStudyText();const picker=$('#wordPicker');let cursor=0;const tokens=/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
- const scopedHighlights=scopeHighlights(),selectedWord=n?.word.toLowerCase(),words=document.createDocumentFragment();
- for(const m of studyText.matchAll(tokens)){
-  words.append(document.createTextNode(studyText.slice(cursor,m.index)));
-  const lower=m[0].toLowerCase(),b=document.createElement('button');b.className='word-token'+(selectedWord===lower?' selected':'');b.textContent=m[0];b.dataset.word=m[0];const hl=scopedHighlights.get(lower);if(hl){b.classList.add('highlighted');applyTokenStyle(b,hl);}words.append(b);cursor=m.index+m[0].length;
-  if(cursor>18000){words.append(document.createTextNode(' … More text is available in the Passage tab. Type any word above to study it.'));break;}
- }if(cursor<=18000)words.append(document.createTextNode(studyText.slice(cursor)));picker.append(words);
+ '</section><div class="setup-panel"><h3>Greek & Hebrew dictionary</h3><p>Search a Strong’s number, original word, or English term. Results are possible matches, not a verse-specific analysis.</p><div class="lookup-row">'+input('dictionaryQuery',n?.strong||n?.word||'','placeholder="e.g. G3056, λόγος, love" maxlength="100" aria-label="Dictionary search"')+'<button class="button" id="dictionaryButton" data-action="dictionary" aria-label="Search dictionary">'+icon('search')+'</button></div><div id="dictionaryResults" class="results-area"></div><p class="small-note">BDB / Thayer via <a href="https://bolls.life/" target="_blank" rel="noopener">Bolls Bible</a>. Check the original word against your verse before using an entry.</p></div>';
+ paintWordPicker();
+ $('#wordFold>summary').addEventListener('click',()=>{wordsUnfolded=!$('#wordFold').open;});
+ $('#wordPickerMore').addEventListener('click',()=>{wordsShownWhole=!wordsShownWhole;paintWordPicker();});
  paintLiveWords();
  $('#wordInput').addEventListener('keydown',ev=>{if(ev.key==='Enter')addWord($('#wordInput').value);});
  $('#dictionaryQuery').addEventListener('keydown',ev=>{if(ev.key==='Enter')searchDictionary();});
@@ -468,25 +501,59 @@ function renderWords(){
  if(n)for(const [id,key] of [['noteWord','word'],['noteMeaning','meaning'],['noteOriginal','original'],['noteTransliteration','transliteration'],['noteStrong','strong'],['noteSource','source']]){
   $('#'+id).addEventListener('input',ev=>{n[key]=ev.target.value;if(key==='meaning')forgetPages('study-'+n.id+'-');if(key!=='word'&&!activeTextSlide())draft.previewId='study-'+n.id+'-0';remember();renderPreview();renderDeck();$('#occurrenceCount').textContent=occurrences(getStudyText(),n.word);if(key==='word')refreshWordChips();});
  }
- if(activeTextSlide()){$('.section-title').textContent='Style the words.';for(const id of ['noteMeaning','noteStrong','noteSource']){const el=$('#'+id);if(el)el.hidden=true;const lab=$('label[for='+id+']');if(lab)lab.hidden=true;}$('#noteOriginal')?.closest('.field-row')?.setAttribute('hidden','');$('#panel .setup-panel')?.setAttribute('hidden','');const remove=$('[data-action=delete-note]');if(remove)remove.textContent='Remove this formatting';const explanation=$('#noteSource')?.nextElementSibling;if(explanation)explanation.textContent='Formatting applies only to this slide.';}
+ if(activeTextSlide()){$('#panel .section-title').textContent='Style the words';$('#wordCardTitle').textContent='Words on this slide';for(const id of ['noteMeaning','noteStrong','noteSource']){const el=$('#'+id);if(el)el.hidden=true;const lab=$('label[for='+id+']');if(lab)lab.hidden=true;}$('#noteOriginal')?.closest('.field-row')?.setAttribute('hidden','');$('#panel .setup-panel')?.setAttribute('hidden','');const remove=$('[data-action=delete-note]');if(remove)remove.textContent='Remove this formatting';const explanation=$('#noteSource')?.nextElementSibling;if(explanation)explanation.textContent='Formatting applies only to this slide.';}
 }
+// The words of a text as buttons, marked as they look on the slide. A highlighted phrase is marked as one piece, gaps
+// included, and pressing any word of it acts on the whole phrase.
+function wordTokens(text,highlights,key,selected=''){
+ const plain=w=>w.trim().toLowerCase().replace(/\s+/g,' '),out=document.createDocumentFragment();
+ for(const span of highlightSegments(text,highlights)){
+  const lit=!!span.color,phrase=lit?highlights.find(h=>plain(h.word)===plain(span.text))?.word||span.text:'';let at=0;
+  const gap=words=>{if(!words)return;if(!lit){out.append(words);return;}const g=document.createElement('span');g.className='word-gap highlighted';g.textContent=words;applyTokenStyle(g,span);out.append(g);};
+  for(const m of span.text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu)){
+   gap(span.text.slice(at,m.index));at=m.index+m[0].length;
+   const word=phrase||m[0],b=document.createElement('button');
+   b.className='word-token'+(selected&&selected===plain(word)?' selected':'')+(lit?' highlighted':'');b.textContent=m[0];b.dataset[key]=word;
+   if(lit)applyTokenStyle(b,span);out.append(b);
+  }
+  gap(span.text.slice(at));
+ }
+ return out;
+}
+// A long passage is shortened until asked for, so the panel keeps one scrollbar and the word's fields stay in reach.
+let wordsShownWhole=false;
+function paintWordPicker(){
+ const picker=$('#wordPicker'),more=$('#wordPickerMore');if(!picker)return;
+ const text=getStudyText(),shown=text.slice(0,18000),long=text.length>650;
+ picker.replaceChildren(wordTokens(shown,[...scopeHighlights().values()],'word',getNote()?.word.trim().toLowerCase().replace(/\s+/g,' ')||''));
+ if(text.length>shown.length)picker.append(' … More text is available in the Bible tab. Type any word below to study it.');
+ picker.classList.toggle('clipped',long&&!wordsShownWhole);
+ more.hidden=!long;more.textContent=wordsShownWhole?'Show fewer words':'Show the whole passage';
+}
+// The live verse is already spelled out above to click. When it is also the slide chosen here, the passage below would
+// only repeat it, so it is folded and the word's own fields move up. Opening it by hand is kept until that changes.
+function foldRepeatedWords(slide){
+ const fold=$('#wordFold');if(!fold)return;
+ const chosen=deckFor(draft).find(s=>s.id===draft.previewId),shown=chosen?.note?deckFor(draft).find(s=>s.type==='passage'&&s.text===slide?.text):chosen;
+ const repeated=!!slide?.text&&shown?.text===slide.text&&(shown.reference||'')===(slide.reference||'');
+ fold.classList.toggle('repeated',repeated);
+ if(repeated!==wordsFolded||fold.dataset.set!=='1'){wordsFolded=repeated;fold.open=!repeated||wordsUnfolded;}
+ if(!repeated)wordsUnfolded=false;
+ fold.dataset.set='1';
+}
+let wordsFolded=false,wordsUnfolded=false;
 // A verse sent from the phone is on screen but not in this item, so its words are offered here to click.
 function paintLiveWords(){
  const box=$('#liveWords');if(!box)return;
- const slide=live.bibleVersion&&!live.blank?live.slides[live.index]:null;box.replaceChildren();if(!slide?.text)return;
- const heading=document.createElement('p'),words=document.createElement('div'),lit=new Set((live.style.highlights||[]).map(h=>h.word.toLowerCase()));
- heading.className='small-note';heading.textContent='On screen now · '+(slide.reference||live.showTitle||'')+'. Click a word to light it up.';words.className='word-picker';
- let cursor=0;
- for(const m of slide.text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu)){
-  words.append(document.createTextNode(slide.text.slice(cursor,m.index)));
-  const b=document.createElement('button');b.className='word-token'+(lit.has(m[0].toLowerCase())?' highlighted':'');b.textContent=m[0];b.dataset.liveWord=m[0];words.append(b);cursor=m.index+m[0].length;
- }
- words.append(document.createTextNode(slide.text.slice(cursor)));box.append(heading,words);
+ const slide=live.bibleVersion&&!live.blank?live.slides[live.index]:null;box.replaceChildren();box.className=slide?.text?'word-card live-words':'';foldRepeatedWords(slide);if(!slide?.text)return;
+ const onScreen=live.style.highlights||[],words=document.createElement('div');
+ box.innerHTML='<div class="word-card-head"><span class="live-tag">'+airWord()+'</span><strong>On screen · '+e(slide.reference||live.showTitle||'')+'</strong></div><p class="small-note">Clicking a word changes the screen straight away.</p>';
+ words.className='word-picker';words.append(wordTokens(slide.text,onScreen,'liveWord'));box.append(words);
  // Every lit word is listed, including the item's words that are not in this verse, so each can be cleared even
  // while a text slide is selected (the item's words are hidden from that slide's list).
- const onScreen=live.style.highlights||[];if(!onScreen.length)return;
+ if(!onScreen.length)return;
  const chips=document.createElement('div');chips.className='note-chips';
- for(const h of onScreen){const b=document.createElement('button');b.className='note-chip';b.dataset.liveWord=h.word;b.title='Clear this word from the screen and the item';b.textContent=h.word+' ×';chips.append(b);}
+ for(const h of onScreen){const b=document.createElement('button');b.className='note-chip';b.dataset.liveWord=h.word;b.title='Clear this word from the screen and the item';b.innerHTML='<i class="word-swatch" aria-hidden="true"></i>';b.firstChild.style.background=h.color||'';b.append(h.word+' ×');chips.append(b);}
  const clear=document.createElement('button');clear.className='note-chip';clear.dataset.action='clear-live-words';clear.textContent='Clear all';chips.append(clear);
  box.append(chips);
 }
@@ -537,16 +604,12 @@ function wordChips(){
 }
 function refreshWordChips(){
  if($('#noteChips'))$('#noteChips').innerHTML=wordChips();
- const highlights=scopeHighlights();
- // Only the passage's own words: the "On screen now" words follow the screen, not this list.
- document.querySelectorAll('#wordPicker .word-token').forEach(b=>{
-  const h=highlights.get(b.dataset.word.toLowerCase());
-  b.classList.toggle('highlighted',!!h);if(h)applyTokenStyle(b,h);else {b.removeAttribute('data-emphasis');b.style.removeProperty('--word-color');}
- });
+ // Only the passage's own words: the words under LIVE follow the screen, not this list.
+ paintWordPicker();
 }
 function wordColorControls(n){
  const color=getHighlights(draft).find(h=>h.word===n.word.trim()&&(h.slideId||'')===(n.slideId||''))?.color||THEMES[draft.theme].accent;
- return label('Style for this word','wordEmphasis')+'<select id="wordEmphasis">'+[['highlight','Highlighter'],['underline','Underline'],['text','Text color'],['outline','Outline box'],['none','No color effect']].map(([value,name])=>'<option value="'+value+'" '+(safeEmphasis(n.emphasis)===value?'selected':'')+'>'+name+'</option>').join('')+'</select><div class="body-tools"><label><input id="wordBold" type="checkbox" '+(n.bold?'checked':'')+'> <b>Bold word</b></label><label><input id="wordItalic" type="checkbox" '+(n.italic?'checked':'')+'> <i>Italic word</i></label></div>'+label('Color for this word','wordColor')+'<div class="word-color-controls"><input id="wordColor" type="color" value="'+color+'" aria-label="Word highlight color"><input id="wordColorHex" class="input" value="'+color+'" maxlength="7" aria-label="Highlight hex color" spellcheck="false">'+button('Use theme','reset-word-color')+'</div><div class="word-color-swatches" role="group" aria-label="Word highlight colors">'+highlightPalette(draft).map(h=>'<button class="color-swatch '+(color===h.color?'active':'')+'" style="--swatch:'+h.color+'" data-word-color="'+h.color+'" aria-label="Use '+h.name.toLowerCase()+' highlight" title="'+h.name+'"></button>').join('')+'</div><p id="wordColorStatus" class="small-note word-color-status" aria-live="polite">Each word keeps its own style and color. Changes stay private until sent.</p>';
+ return label('Style for this word','wordEmphasis')+'<select id="wordEmphasis">'+[['highlight','Highlighter'],['underline','Underline'],['text','Text color'],['outline','Outline box'],['none','No color effect']].map(([value,name])=>'<option value="'+value+'" '+(safeEmphasis(n.emphasis)===value?'selected':'')+'>'+name+'</option>').join('')+'</select><div class="body-tools"><label><input id="wordBold" type="checkbox" '+(n.bold?'checked':'')+'> <b>Bold word</b></label><label><input id="wordItalic" type="checkbox" '+(n.italic?'checked':'')+'> <i>Italic word</i></label></div>'+label('Color for this word','wordColor')+'<div class="word-color-controls"><input id="wordColor" type="color" value="'+color+'" aria-label="Word highlight color"><input id="wordColorHex" class="input" value="'+color+'" maxlength="7" aria-label="Highlight hex color" spellcheck="false">'+button('Use theme','reset-word-color')+'</div><div class="word-color-swatches" role="group" aria-label="Word highlight colors">'+highlightPalette(draft).map(h=>'<button class="color-swatch '+(color===h.color?'active':'')+'" style="--swatch:'+h.color+'" data-word-color="'+h.color+'" aria-label="Use '+h.name.toLowerCase()+' highlight" title="'+h.name+'"></button>').join('')+'</div><p id="wordColorStatus" class="small-note word-color-status" aria-live="polite">Each word keeps its own style and color. Changes stay in the preview until sent.</p>';
 }
 function setWordColor(color){
  const n=getNote();if(!n)return;
@@ -620,16 +683,25 @@ function queueLayout(frame){if(layoutQueued.has(frame))return;layoutQueued.add(f
 function scaleFrame(frame){const canvas=frame.firstElementChild;if(canvas){const scale=Math.min(frame.clientWidth/1920,frame.clientHeight/1080);canvas.style.transform='scale('+scale+')';canvas.style.left=((frame.clientWidth-1920*scale)/2)+'px';canvas.style.top=((frame.clientHeight-1080*scale)/2)+'px';}}
 function showFitNotice(frame){const el=$('#fitNotice');if(el)el.textContent=frame.dataset.fitmode==='true'?'Fit to screen: text is sized to fill the space inside the padding.':frame.dataset.autofit==='true'?'Text was reduced to fit. Split this slide for larger type.':'Sizes are in pixels on the 1920 × 1080 canvas.';}
 function fitText(frame){fitStage(frame);if(frame.querySelector('.text-slide-layout')&&frame.id==='preview')showFitNotice(frame);}
-// The optional web fonts load after startup, so a slow or offline connection never delays the studio or the screen.
-// Refit when any font arrives, because fonts used by a slide can load after it is drawn.
-const refitStages=()=>document.querySelectorAll('.stage-frame').forEach(f=>{scaleFrame(f);fitText(f);});
+// The bundled fonts (fonts.css) load the first time a slide uses them, so refit when one arrives after a slide is drawn.
+const refitStages=()=>document.querySelectorAll('.stage-frame').forEach(f=>{if(!f.clientWidth||!f.clientHeight)return;scaleFrame(f);fitText(f);});
 document.fonts?.ready.then(refitStages);document.fonts?.addEventListener?.('loadingdone',refitStages);
-{const fonts=document.createElement('link');fonts.rel='stylesheet';fonts.href='https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&display=swap';document.head.append(fonts);}
 function renderPreview(){
  if(songScratch)refreshScratchLook();
  const active=previewDraft(),deck=deckFor(active);
  const slide=deck.find(s=>s.id===active.previewId)||deck[0];if(slide)active.previewId=slide.id;
- drawStage($('#preview'),slide,active,false,songScratch?[]:getHighlights(draft));paintPreviewArrows(deck,slide);renderVerseNavigation();paintTimers();updatePreviewCaption();
+ drawStage($('#preview'),slide,active,false,songScratch?[]:getHighlights(draft));paintPreviewArrows(deck,slide);paintPreviewPlace(deck,slide);renderVerseNavigation();paintTimers();updatePreviewCaption();
+}
+function paintPreviewPlace(deck,slide){
+ const el=$('#previewPlace');if(!el)return;
+ paintPlace(el,slide?songScratch?songScratch.song.title:activeScene(activeShow(library)).name:'Nothing to preview',slide?deck.indexOf(slide)+1:0,deck.length,'in this item');
+}
+// Both monitors name their picture the same way: the item, then which of its slides. A long name is cut, never the count.
+function paintPlace(el,name,at,total,where){
+ const count=at?' · '+at+' / '+total:'',title=name+(at?' · slide '+at+' of '+total+' '+where:'');
+ if(el.textContent===name+count&&el.title===title)return;
+ el.innerHTML='<span class="place-name"></span><span class="place-count"></span>';
+ el.firstChild.textContent=name;el.lastChild.textContent=count;el.title=title;
 }
 function paintPreviewArrows(deck,slide){
  const prev=$('#previewPrev'),next=$('#previewNext');if(!prev||!next)return;
@@ -677,14 +749,14 @@ function renderDeck(){
  if(stripMode()==='live'){renderLiveDeck();refreshActiveRow();return;}
  const head=$('#deckHeadingTitle');if(head)head.textContent=scratching?'Previewing: '+songScratch.song.title:'Slides in this item';
  const duplicate=$('#duplicatePreview');if(duplicate)duplicate.disabled=!deck.length||scratching;
- const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Delete song':'Delete';del.title=selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
+ const del=$('#deletePreview');if(del){del.disabled=!deck.length||scratching;const selected=deck.find(s=>s.id===active.previewId);del.textContent=selected?.song?'Remove from show':'Delete';del.title=selected?.song?'Takes this song out of the show. Your song library is not changed.':selected?.versePoint?'Delete this verse slide':activeTextSlide()?'Delete this text slide and its continuation pages':'Delete the selected passage or study and its continuation pages';}
  const undo=$('#undoPreview');if(undo){undo.hidden=scratching||!deletions.size;undo.textContent=deletions.size>1?'Undo delete ('+deletions.size+')':'Undo delete';undo.title=deletions.size?'Bring back “'+deletions.last().label+'”':'';}
  $('#deckCount').textContent=scratching?(deck.length+(deck.length===1?' slide':' slides')+' · Previewing from search (not added to show)'):(deck.length+(deck.length===1?' slide':' slides')+' · '+draft.notes.length+(draft.notes.length===1?' highlight':' highlights'));
  const groups=songGroups(deck);
  const cards=deck.map((s,i)=>{
   const group=groups.get(s.id);
   return '<button class="slide-card'+(!scratching&&deckSelecting?' selecting':'')+(!scratching&&deckSelecting&&deckSelection.has(s.id)?' selected':'')+(group?.starts?' group-start':'')+'" data-slide="'+e(s.id)+'" '+(!scratching&&deckSelecting?'aria-pressed="'+deckSelection.has(s.id)+'" aria-label="Select '+e(s.title)+'"':'aria-label="Preview '+e(s.title)+'. Double-click to send to screen."')+'>'+(!scratching&&deckSelecting?'<span class="card-check" aria-hidden="true"></span>':'')+cardFace(s,i,active.theme,group)+'</button>';
- }).join('')+(scratching?'':'<button class="add-study-card" data-action="new-text">'+icon('plus')+'Add text slide</button>'+'<button class="add-study-card" data-action="new-pictures">'+icon('plus')+'Add pictures</button>'+'<button class="add-study-card" data-action="words">'+icon('plus')+'Add word study</button>');
+ }).join('')+(scratching?'':'<div class="deck-add-group" role="group" aria-label="Add to this item"><button class="add-study-card" data-action="new-text" title="Add a text slide">'+icon('plus')+'Text slide</button><button class="add-study-card" data-action="new-pictures" title="Add pictures as slides">'+icon('plus')+'Pictures</button><button class="add-study-card" data-action="words" title="Add a word study">'+icon('plus')+'Word study</button></div>');
  // The cards are drawn again only when one of them changed; choosing a slide just moves the mark.
  const redraw=drawnDecks.get(el)!==cards,marked=el.querySelector('.slide-card.active');
  if(redraw||marked?.dataset.slide!==active.previewId){
@@ -704,10 +776,16 @@ function renderDeck(){
 }
 // The inside of one slide card (section name, mini slide, number and label), the same in both strip modes.
 function cardFace(s,i,theme,group){
- const rawMini=s.note?s.note.word:(s.type==='text'?[s.heading,s.subtitle,s.format?.markdown?stripMarkdown(s.text,{bullet:'• ',join:' '}):s.text].filter(Boolean).join(' · '):s.text);
+ const text=s.type==='text'&&!s.song,words=text&&s.format?.markdown?stripMarkdown(s.text):s.text;
+ // A small copy of the slide: a song shows its first lines whole, each on a row of its own, a text slide its heading
+ // over its own lines, side as on the slide.
+ const mini=s.note?'<div class="mini-word">'+e(s.note.word)+'</div>'
+  :s.song?'<div class="mini-text mini-song">'+String(words).split('\n').filter(line=>line.trim()).slice(0,4).map(line=>'<span class="mini-line">'+e(line.trim())+'</span>').join('')+'</div>'
+  :text?(s.heading?'<div class="mini-head">'+e(s.heading)+'</div>':'')+(s.subtitle||words?'<div class="mini-text mini-lines">'+e([s.subtitle,words].filter(Boolean).join('\n'))+'</div>':'')
+  :'<div class="mini-text">'+e(words)+'</div>';
  const cardTheme=s.type==='text'&&s.format?.theme?s.format.theme:theme;
  const cardLabel=s.song?((group?.name||s.song.section)+((group?.page||s.page)>1?' ('+(group?.page||s.page)+')':'')+' · '+s.song.title):s.title;
- return (group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"><div class="'+(s.note?'mini-word':'mini-text')+'">'+e(rawMini)+'</div></div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div>';
+ return (group?.starts?'<span class="group-name">'+e(group.name)+'</span>':'')+'<div class="slide-card-art theme-'+cardTheme+'"'+(text?' style="text-align:'+cleanTextSlide(s.format).align+'"':'')+'>'+mini+'</div><div class="slide-card-bottom"><span class="index">'+String(i+1).padStart(2,'0')+'</span><span class="card-title">'+e(cardLabel)+'</span></div>';
 }
 // On screen mode: the strip shows the deck on screen now, from any laptop or the phone. It is drawn again only when a
 // different deck (or theme) arrives; stepping through it only moves the mark on the cards (syncLiveDeckPin).
@@ -730,10 +808,13 @@ function paintDeckMode(){
  const standbyOn=!!(live.blank&&!live.blankBlack&&(standby.assetId||standby.obsScene));
  const dot=!count?'':!live.blank?'live':standbyOn?'standby':'hidden';
  const name=live.slides[live.index]?.song?.title||live.sceneName||live.showTitle||live.slides[live.index]?.title||'';
- const title='On screen'+(count&&name?' · '+name:''),status=!count?'Nothing on screen yet':(live.index+1)+' / '+count+' · '+(!live.blank?'On screen':standbyOn?'Standby':live.blankBlack?'Black':'Hidden');
+ const title='On screen'+(count&&name?' · '+name:''),place=!live.blank?(live.clearText?'Words cleared':airState()==='live'?'On screen':'Sent'):standbyOn?'Standby':live.blankBlack?'Black':'Hidden';
+ // Live only has no other strip to tell apart, so it says the place in words and names the state only when it is off screen.
+ const status=!count?'Nothing on screen yet':liveOnly?'Slide '+(live.index+1)+' of '+count+(live.blank||live.clearText?' · '+place:''):(live.index+1)+' / '+count+' · '+place;
  const key=[mode,dot,count,isLive?title+'|'+status:''].join('|');
  if(key===lastDeckModeKey)return;
  const modeChanged=lastDeckModeKey.split('|')[0]!==mode;lastDeckModeKey=key;
+ const bar=$('.deck-bar');if(bar)bar.dataset.mode=mode;
  for(const [id,on] of [['#deckModeItem',!isLive],['#deckModeLive',isLive]]){const b=$(id);if(b){b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));}}
  const dotEl=$('#deckModeDot');if(dotEl){dotEl.hidden=!dot;dotEl.className='live-mode-dot'+(dot?' '+dot:'');}
  const countEl=$('#deckModeCount');if(countEl)countEl.textContent=count?String(count):'';
@@ -764,19 +845,22 @@ async function jumpToLiveCard(t){
  if(i===live.index&&!live.blank&&!live.clearText)return;
  await publishChange({...live,index:i,blank:false,blankBlack:false,clearText:false});
 }
-// Marks the card on screen in place (ON SCREEN, or STANDBY, BLACK or HIDDEN when the screen is hidden) and, when the
-// slide changes, brings it into view with the next slides beside it.
+// What a hidden screen is showing instead of the slide.
+function hiddenWord(){const standby=cleanStandby(live.standby);return live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';}
+// Marks the card on screen in place (ON SCREEN, SENT while no open output shows it, or STANDBY, BLACK or HIDDEN when the
+// screen is hidden) and, when the slide changes, brings it into view with the next slides beside it.
 function syncLiveDeckPin(el){
  const i=live.slides[live.index]?live.index:-1,id=i<0?'':live.slides[i].id;
  const card=i<0?null:el.querySelector('.slide-card[data-live-index="'+i+'"]');
  const current=card&&card.dataset.liveSlideId===id?card:null;
  for(const old of el.querySelectorAll('.slide-card.live-current'))if(old!==current){old.classList.remove('live-current','standby-muted');old.querySelector('.live-pin')?.remove();}
  if(!current)return;
- const standby=cleanStandby(live.standby),label=!live.blank?'ON SCREEN':live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';
+ const label=live.blank?hiddenWord():live.clearText?'CLEARED':airState()==='live'?'ON SCREEN':'SENT';
  current.classList.toggle('live-current',true);current.classList.toggle('standby-muted',!!live.blank);
  let pin=current.querySelector('.live-pin');
- if(!pin){pin=document.createElement('span');pin.className='live-pin';current.querySelector('.slide-card-bottom')?.append(pin);}
+ if(!pin){pin=document.createElement('span');pin.className='live-pin';current.querySelector('.slide-card-art')?.append(pin);}
  if(pin.textContent!==label)pin.textContent=label;
+ pin.title=live.blank?'':live.clearText?'Words cleared · background kept':label==='SENT'?'Sent to the screen':'';
  const shown=i+':'+id;if(shown===liveDeckShown)return;
  const first=!liveDeckShown;liveDeckShown=shown;
  const left=current.offsetLeft,right=left+current.offsetWidth*2;
@@ -784,15 +868,18 @@ function syncLiveDeckPin(el){
  const to=Math.max(0,left-24);
  if(first)el.scrollLeft=to;else el.scrollTo({left:to,behavior:'smooth'});
 }
-// Updates only the ON SCREEN / SENT COPY badge in place so stepping live slides never rebuilds all slide cards.
+// Updates only the LIVE (or SENT, or CLEARED) badge in place so stepping live slides never rebuilds all slide cards. A slide edited since it
+// was sent says so in its badge, and the tooltip says the screen still shows the words that were sent. While the screen
+// is hidden, a plain badge stays on the slide that comes back with Show screen.
 function syncDeckLivePin(){
  const el=$('#deck');if(!el)return;
  if(stripMode()==='live'){syncLiveDeckPin(el);return;}
- const targetId=!songScratch&&!live.blank&&liveInCurrentScene()?live.slides[live.index]?.id||'':'';
- let label='';
+ const targetId=!songScratch&&liveInCurrentScene()?live.slides[live.index]?.id||'':'';
+ let label='',edited=false;
+ const hidden=!!live.blank,cleared=!hidden&&!!live.clearText;
  if(targetId){
   const s=deckFor(draft).find(x=>x.id===targetId);
-  if(s)label=sameLiveVisual(s)?'ON SCREEN':'SENT COPY';
+  if(s){edited=!cleared&&!matchesLive(s);label=hidden?hiddenWord():airWord()+(edited?' · edited':'');}
  }
  for(const pin of el.querySelectorAll('.live-pin')){
   const card=pin.closest('.slide-card');
@@ -802,13 +889,15 @@ function syncDeckLivePin(){
  const card=el.querySelector('.slide-card[data-slide="'+CSS.escape(targetId)+'"]');
  if(!card)return;
  let pin=card.querySelector('.live-pin');
- if(!pin){pin=document.createElement('span');pin.className='live-pin';card.querySelector('.slide-card-bottom')?.append(pin);}
+ if(!pin){pin=document.createElement('span');pin.className='live-pin';card.querySelector('.slide-card-art')?.append(pin);}
  if(pin.textContent!==label)pin.textContent=label;
+ pin.classList.toggle('hidden-pin',hidden);pin.classList.toggle('edited',edited&&!hidden);
+ pin.title=hidden?'Show screen brings this slide back'+(edited?', with the words that were sent. It has changed since.':''):cleared?'Words cleared · background kept':edited?'Changed since it was sent. The screen still shows what was sent.':airState()==='live'?'On screen now':'Sent to the screen';
 }
 // After an edit, the current item's row shows its new type, count and (for an automatically named Presentation) its
 // first heading, without redrawing the list or the editor. A change to or from Mixed redraws the list, because the
 // Split option depends on it, unless a field in the list has focus.
-const autoTitles=new Map();
+const autoTitles=new Map(),kindLabel=kind=>kind==='Presentation'?'Slides':kind;
 function refreshActiveRow(){
  const row=$('#rundown .item-row.selected');if(!row)return;
  const show=activeShow(library),scene=activeScene(show),{kind,count}=summaryOf(show,scene);
@@ -819,8 +908,8 @@ function refreshActiveRow(){
  const before=row.querySelector('.item-kind').textContent;
  if((before==='Mixed')!==(kind==='Mixed')){const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select'))){renderSceneBar();return;}}
  const kEl=row.querySelector('.item-kind'),cEl=row.querySelector('.item-count'),nEl=row.querySelector('.item-name');
- if(kEl.textContent!==kind||cEl.textContent!==String(count)||nEl.textContent!==scene.name){
-  kEl.textContent=kind;cEl.textContent=count;nEl.textContent=scene.name;lastRundownHtml='';
+ if(kEl.textContent!==kindLabel(kind)||cEl.textContent!==String(count)||nEl.textContent!==scene.name){
+  kEl.textContent=kindLabel(kind);cEl.textContent=count;nEl.textContent=scene.name;lastRundownHtml='';
  }
  const name=$('#itemName');if(name&&document.activeElement!==name&&name.value!==scene.name)name.value=scene.name;
 }
@@ -828,10 +917,12 @@ const drawnDecks=new WeakMap();
 // Hiding goes at once, even with a Next still on its way, and drops the presses waiting behind it. Wordlight never
 // refuses it. Showing the slide again waits for that Next, so it brings back the right one.
 async function toggleBlank(){
+ dismissToast();
  const blank=!live.blank;if(blank)movesWaiting=0;else await stopMoves();
  publishChange({...live,blank,blankBlack:false,clearText:false});
 }
 async function toggleBlackout(){
+ dismissToast();
  const show=live.blank&&live.blankBlack;if(show)await stopMoves();else movesWaiting=0;
  const hasStandby=!!(live.standby?.assetId||live.standby?.obsScene);
  if(show)publishChange({...live,blank:hasStandby,blankBlack:false,clearText:false});
@@ -839,6 +930,7 @@ async function toggleBlackout(){
 }
 async function toggleClearText(){
  if(!live.slides.length)return;
+ dismissToast();
  if(live.blank){toast('The screen is hidden. Show the screen first.');return;}
  const clear=!live.clearText;if(clear)movesWaiting=0;else await stopMoves();
  publishChange({...live,clearText:clear});
@@ -862,6 +954,7 @@ async function toggleCameraOnly(){
  }catch(err){toast(err.message);}
 }
 async function selectStandby(preset,{hideNow=false,quiet=false}={}){
+ dismissToast();
  const standby=preset?cleanStandby({id:preset.id,label:preset.name,assetId:preset.assetId,obsScene:preset.obsScene}):cleanStandby(null);
  const next={...live,standby,...(hideNow?{blank:true,blankBlack:false}:{})};
  const immediate=hideNow||((live.blank||!live.slides[live.index])&&!live.blankBlack);
@@ -925,7 +1018,30 @@ function syncStandbySection(){
  const key=currentStandbyStateKey();
  if(key!==lastSettingsStandbyKey){lastSettingsStandbyKey=key;paintStandbySection();}
 }
+// The tally over the live copy, and the OBS lower third switch beside it. Red is only for what an audience can really
+// see (see airState). The lower third has its own red: an OBS lower third source is open and the band is on it now.
+let lastScreenKey='',lastAir='';
+function paintTally(){
+ const column=$('.live-column'),tally=$('#liveTally'),lowerSwitch=$('#lowerSwitch');if(!column||!tally)return;
+ const slide=live.slides[live.index],standby=cleanStandby(live.standby),blankNow=!!(live.blank||!slide),out=openOutputs(),air=airState();
+ const standbyShowing=blankNow&&!live.blankBlack&&!!(standby.assetId||standby.obsScene);
+ column.dataset.air=standbyShowing?'standby':air;
+ document.body.dataset.air=air;document.body.dataset.outputs=noOutputOpen()?'none':out.known?'open':'unknown';
+ document.body.dataset.graphicsOut=String(out.screenOutputs+out.obsGraphics>0);
+ const text=standbyShowing?(standby.assetId?'STANDBY':'OBS STANDBY'):air==='off'?(live.blankBlack?'BLACK':'HIDDEN'):air==='sent'?(out.obsTotal?'SENT · Not showing':'SENT · No output open'):airWord();
+ if(tally.textContent!==text)tally.textContent=text;
+ tally.title={sent:out.obsTotal?'Sent, but the open OBS source is not showing this slide (e.g. lower third is off or graphics-only).':'Sent, but nobody can see it: nothing that shows this slide is open.',unknown:'Sent. Wordlight is still finding out which outputs are open.',cleared:'Words cleared · background kept'}[air]||'';
+ // The marks drawn elsewhere (items, slide cards, the words on screen) change with it, without redrawing their lists.
+ if(air!==lastAir){lastAir=air;for(const mark of document.querySelectorAll('.item-live,.live-tag'))mark.textContent=airWord();syncDeckLivePin();paintDeckMode();}
+ if(!lowerSwitch)return;
+ const on=cleanLowerThird(live.lowerThird).visible,seen=out.known&&on&&!blankNow&&!live.clearText&&out.obsLower>0,name='Lower third: '+(on?'On':'Off');
+ if(lowerSwitch.textContent!==name)lowerSwitch.textContent=name;
+ lowerSwitch.classList.toggle('on',on);lowerSwitch.dataset.obsLive=String(seen);lowerSwitch.setAttribute('aria-pressed',String(on));
+ lowerSwitch.title=(on&&!seen?!out.obsLower?'On, and it will show once a lower third source is open in OBS. ':'On, but nothing shows while the screen is hidden or cleared. ':'')+'Shows or takes off the lower third in OBS. The projector is not changed.';
+}
 function renderLive(){
+ // Hiding, showing or clearing the screen makes the last message out of date.
+ const screenKey=[!!live.blank,!!live.blankBlack,!!live.clearText].join();if(lastScreenKey&&lastScreenKey!==screenKey)dismissToast();lastScreenKey=screenKey;
  paintSavedGraphicStates();
  paintDeckMode();renderLiveDeck();paintNextSlide();
  const liveFrame=$('#liveStage');
@@ -940,13 +1056,11 @@ function renderLive(){
   if(liveView==='graphics')mountStage(liveFrame,graphicsMarkup(graphicsFor(live.graphics,'obs')));
   else if(liveView==='lower')drawLowerThird(liveFrame,slide,live.style,blankNow,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()),textCleared);
   else{drawStage(liveFrame,slide,live.style,blankNow,words,standby,!!live.blankBlack,textCleared);drawScreenGraphics(liveFrame);}
-  const lowerOn=cleanLowerThird(live.lowerThird).visible,lowerSwitch=$('#lowerSwitch');
-  if(lowerSwitch){lowerSwitch.textContent='Stream lower: '+(lowerOn?'On':'Off');lowerSwitch.classList.toggle('on',lowerOn);lowerSwitch.setAttribute('aria-pressed',String(lowerOn));}
-  paintCameraOnly();
+  paintTally();paintCameraOnly();
   $('#liveViewFull')?.classList.toggle('active',liveView==='full');$('#liveViewLower')?.classList.toggle('active',liveView==='lower');$('#liveViewGraphics')?.classList.toggle('active',liveView==='graphics');
   $('#liveViewFull')?.setAttribute('aria-pressed',String(liveView==='full'));$('#liveViewLower')?.setAttribute('aria-pressed',String(liveView==='lower'));$('#liveViewGraphics')?.setAttribute('aria-pressed',String(liveView==='graphics'));
   paintLiveSongBar();
-  const caption=$('#liveCaption');if(caption){caption.textContent=standbyShowing?((standbyGraphic?'STANDBY':'OBS STANDBY')+(standby.label?' · '+standby.label:'')+(slide?' · '+(live.index+1)+' / '+live.slides.length:'')):(live.blank&&slide?(live.blankBlack?'BLACK · ':'HIDDEN · '):textCleared&&slide?'WORDS CLEARED · ':'')+(slide?[live.showTitle,live.sceneName,(live.index+1)+' / '+live.slides.length].filter(Boolean).join(' · '):'Nothing sent yet');caption.classList.toggle('standby-active',standbyShowing);}
+  const caption=$('#liveCaption');if(caption)paintPlace(caption,[standbyShowing?standby.label:'',slide?[live.showId===library.activeShowId?'':live.showTitle,live.sceneName||slide.title].filter(Boolean).join(' · '):standbyShowing?'':'Nothing sent yet'].filter(Boolean).join(' · '),slide?live.index+1:0,live.slides.length,'sent to the screen');
   // A hidden screen says so on the live copy, with the way back, so nobody mistakes it for a broken projector.
   liveFrame.classList.toggle('screen-hidden',!!(live.blank&&slide&&!standbyShowing));
   liveFrame.classList.toggle('screen-text-cleared',textCleared&&liveView==='full');
@@ -956,7 +1070,7 @@ function renderLive(){
   else delete liveFrame.dataset.standbyBadge;
  }
  startTickers(document,serverNow());whenTickerEnds(renderLive);
- updatePreviewCaption();
+ updatePreviewCaption();renderVerseNavigation();paintLiveClock();
  {
   const canPrev=canMoveLive(-1),canNext=canMoveLive(1);
   const prevVerse=canPrev&&live.index<=0,nextVerse=canNext&&live.index>=live.slides.length-1;
@@ -994,16 +1108,18 @@ function renderLive(){
   }
  }
  const el=$('#liveBar');if(!el)return;
- paintTimers();{const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select')))renderSceneBar();}const text=standbyShowing?('Standby'+(standby.label?' · '+standby.label:'')):live.blank?(live.slides[live.index]?'Screen hidden':'Screen is blank'):(live.slides[live.index]?.title||'Ready to present');
- const barTitle=[...new Set([live.showTitle,live.sceneName,text].filter(Boolean))].join(' · ');
- const barSub=(isLocal?'OBS & presentation output':companion.state==='connected'?'Presentation window and OBS companion':'Presentation window only · OBS not connected')+' · '+(live.blank?(live.slides[live.index]?'Press B or Show screen to bring it back':'Send a slide when you’re ready'):live.slides.length?(live.index+1)+' of '+live.slides.length:'Send a slide when you’re ready');
- const dotCls='live-dot'+(standbyShowing?' standby':live.blank?' hidden':'');
+ paintTimers();{const f=document.activeElement;if(!($('#rundown')?.contains(f)&&f.matches('input,textarea,select')))renderSceneBar();}const text=standbyShowing?('Standby'+(standby.label?' · '+standby.label:'')):live.blank?(live.slides[live.index]?'Screen hidden':'Screen is blank'):liveTitle();
+ const barTitle=textCleared?'Words cleared · Press F2 or Show words':[...new Set([live.showTitle,live.sceneName,text].filter(Boolean))].join(' · ');
+ // Which windows are open is shown beside the bar on this computer; the web studio has no such list, so it says it here.
+ const barPlace=isLocal?'':companion.state==='connected'?'Presentation window and OBS companion · ':'Presentation window only · OBS not connected · ';
+ const barSub=barPlace+(live.blank?(live.slides[live.index]?'Press B or Show screen to bring it back':'Send a slide when you’re ready'):live.slides.length?'Slide '+(live.index+1)+' of '+live.slides.length:'Send a slide when you’re ready');
+ const dotCls='live-dot'+(standbyShowing?' standby':live.blank?' hidden':textCleared?' cleared':'');
  const barKey=dotCls+'|'+barTitle+'|'+barSub;
  if(barKey!==lastLiveBarHtml){
   lastLiveBarHtml=barKey;
   let bar=el.querySelector('.live-bar');
   if(!bar){
-   el.innerHTML='<div class="live-bar"><div class="'+dotCls+'"></div><div class="live-copy"><strong></strong><br><span></span></div></div>';
+   el.innerHTML='<div class="live-bar"><div class="'+dotCls+'"></div><div class="live-copy"><strong></strong><span></span></div></div>';
    bar=el.querySelector('.live-bar');
   }
   const dot=bar.querySelector('.live-dot');if(dot&&dot.className!==dotCls)dot.className=dotCls;
@@ -1011,6 +1127,11 @@ function renderLive(){
   if(strong&&strong.textContent!==barTitle)strong.textContent=barTitle;
   if(span&&span.textContent!==barSub)span.textContent=barSub;
  }
+}
+// The live slide's title without the item's own name in front, because the bar has just said it.
+function liveTitle(){
+ const title=live.slides[live.index]?.title||'Ready to present',item=live.sceneName?live.sceneName+' · ':'';
+ return item&&title.startsWith(item)?title.slice(item.length):title;
 }
 function renderOutput(){
  document.body.classList.add('output-body');if(new URLSearchParams(location.search).has('obs'))document.body.classList.add('obs');if(isProjector)document.body.classList.add('projector');
@@ -1228,7 +1349,7 @@ function paintVersions(){
 }
 async function openVersions(){
  const d=$('#versionsDialog');catalogShown=50;
- d.innerHTML='<div class="dialog-top"><span class="eyebrow">BIBLE VERSIONS</span><button class="icon-button" data-action="versions-close" aria-label="Close">×</button></div><h2 id="versionsTitle">More Bible versions</h2><p class="small-note">Open translations listed by bible.helloao.org, looked up online one chapter at a time. Pin the ones you use to keep them at the top of the Bible panel.</p>'+input('versionsSearch',catalogQuery,'placeholder="Search by name, language or abbreviation" autocomplete="off" aria-label="Search versions"')+'<p id="versionsCount" class="small-note" aria-live="polite">Loading the version list…</p><div id="versionsList" class="versions-list"></div>';
+ d.innerHTML=dialogHead('More Bible versions','versionsTitle','versions-close')+'<p class="small-note">Open translations listed by bible.helloao.org, looked up online one chapter at a time. Pin the ones you use to keep them at the top of the Bible panel.</p>'+input('versionsSearch',catalogQuery,'placeholder="Search by name, language or abbreviation" autocomplete="off" aria-label="Search versions"')+'<p id="versionsCount" class="small-note" aria-live="polite">Loading the version list…</p><div id="versionsList" class="versions-list"></div>';
  if(!d.open)d.showModal();
  $('#versionsSearch').addEventListener('input',ev=>{catalogQuery=ev.target.value;catalogShown=50;paintVersions();});
  try{await loadCatalog();paintVersions();}catch(err){$('#versionsCount').textContent=(err.message||'The version list could not be loaded.')+' Check the internet connection.';}
@@ -1278,7 +1399,7 @@ async function getBibleData(path){
 // passage or starting a manual lookup also cancels the steps: each step checks that the preview is still the one it set.
 async function stepVerse(delta){
  // These buttons send, so they step from the verse on screen when it is from this item: after the arrows or a clicker
- // moved the screen on, Send next verse still gives the next one, never the one already showing.
+ // moved the screen on, Next verse still gives the next one, never the one already showing.
  if(!verseStepping&&!verseSteps){const onScreen=live.slides[live.index];if(onScreen&&deckFor(draft).some(s=>s.id===onScreen.id&&s.text===onScreen.text))draft.previewId=onScreen.id;}
  verseSteps+=delta;if(verseStepping)return;
  verseStepping=true;renderVerseNavigation();
@@ -1295,7 +1416,7 @@ async function stepVerse(delta){
  if(!ok||!moved||!same())return;
  const slide=deckFor(draft).find(s=>s.id===draft.previewId);
  // Sent from the screen as it stood when the step began: if the phone or another tab changed it, the verse stays in preview.
- const sent=await publish({...currentSnapshot(),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)},screenBase);if(sent)toast(sentMessage(slide?.reference||'Verse',sent));
+ const sent=await publish({...currentSnapshot(),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)},screenBase);if(sent)toast(sentMessage(formatRef(slide?.reference||'Verse'),sent));
 }
 // The second version chosen in Settings: the same verses, shown under each verse slide. A slow or failed second version
 // never holds up the verse: after 2 s, or on any error, the verse goes ahead alone and the operator is told why.
@@ -1343,9 +1464,8 @@ async function lookupPassage(delta=0,options={}){
  // A new reference typed while an earlier one is still loading takes its place; the late answer is dropped below.
  if(lookupBusy&&options.quiet)return false;
  const selected=deckFor(draft).find(s=>s.id===draft.previewId);
- const verseOrder=new Map((draft.bibleVerses||[]).map((v,i)=>['passage-'+v.bookId+'-'+v.chapter+'-'+v.verse,i]));
- const verseSlides=deckFor(draft).filter(s=>s.type==='passage'&&s.versePoint).sort((a,b)=>verseOrder.get(a.id)-verseOrder.get(b.id));
- if(delta&&selected?.versePoint){const index=verseSlides.findIndex(s=>s.id===selected.id),next=verseSlides[index+delta];if(next){draft.previewId=next.id;remember();render();if(!options.quiet)toast(next.reference+' selected in preview.');return true;}}
+ const deck=deckFor(draft),step=delta&&selected?verseStep(deck,deck.indexOf(selected),delta):null;
+ if(step?.next){draft.previewId=step.next.id;remember();render();if(!options.quiet)toast(step.next.reference+' selected in preview.');return true;}
  const query=options.reference||$('#referenceLookup')?.value.trim()||draft.reference;
  const tr=delta?(draft.verseRange?.translation||draft.translation.toLowerCase()):($('#lookupTranslation')?.value||currentKey());
  if(!query&&!delta)return toast('Enter a reference first.');
@@ -1368,7 +1488,7 @@ async function lookupPassage(delta=0,options={}){
   const lookupOnline=()=>tr==='oycb'?lookupYoruba(delta?draft.reference:normalized,getBibleData):tr==='nkjv'?lookupNKJV(delta?draft.reference:normalized):tr.startsWith('ao:')?lookupAO(tr,delta?draft.reference:normalized,getBibleData):lookupBibleApi(tr,delta?draft.reference:normalized);
   const lookup=()=>offline?orOnline(()=>lookupInstalled(tr,delta?draft.reference:normalized),lookupOnline):lookupOnline();
   const adjacentOnline=()=>tr.startsWith('ao:')?adjacentByChapter(range,delta,getBibleData,'/ao/'+tr.slice(3)):adjacentVerse(range,delta,getBibleData);
-  const range=delta?(selected?.versePoint?{translation:tr,start:selected.versePoint,end:selected.versePoint}:(draft.verseRange||rangeFromResponse(await lookup(),tr))):null;
+  const range=delta?(step?{translation:tr,start:step.from.versePoint,end:step.from.versePoint}:(draft.verseRange||rangeFromResponse(await lookup(),tr))):null;
   const data=delta?await (offline?orOnline(()=>adjacentByChapter(range,delta,getBibleData,'/local/'+tr),adjacentOnline):adjacentOnline()):await lookup();
   if(request!==lookupId||showId!==library.activeShowId||sceneId!==activeShow(library).activeSceneId)return false;
   if(options.quiet&&draft.previewId!==oldPreview)return false;
@@ -1505,16 +1625,42 @@ async function projectorRequest(action){
  const r=await fetch('/api/projector/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(15000)});
  const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'The projector could not be changed.');return data;
 }
+// Which outputs are really open, each kind counted on its own, because each shows something different: the projector (or
+// a presentation window in its place) and a full-screen OBS source show the slide, an OBS lower third shows it only while
+// the lower third is on, and an OBS graphics source never shows it. known is false until the companion has said, so
+// nothing is claimed either way before that.
+function openOutputs(){
+ const raw=companion.state==='connected'&&companion.viewers||null,count=n=>Number.isInteger(n)&&n>0?n:0;
+ const own=!isLocal&&((presentationWin&&!presentationWin.closed)||Date.now()-windowSeenAt<12000);
+ const projector=count(raw?.projector),view=count(raw?.window),windows=view+(own?1:0);
+ const obsFull=Math.max(0,count(raw?.output)-projector-view),obsLower=count(raw?.lower),obsGraphics=count(raw?.graphics);
+ return {known:!!raw||own,projector,window:windows,obsFull,obsLower,obsGraphics,screenOutputs:projector+windows+obsFull,obsTotal:obsFull+obsLower+obsGraphics};
+}
+// Whether any open output can show the slide's words just now.
+function slideOutputOpen(out=openOutputs()){return out.screenOutputs>0||(out.obsLower>0&&cleanLowerThird(live.lowerThird).visible);}
+function noOutputOpen(){const out=openOutputs();return out.known&&!slideOutputOpen(out);}
+// What the audience has of the slide that was sent. Every on-air mark in the studio reads this one answer, so they never
+// disagree: none (nothing sent), off (hidden), cleared (words off, background kept), live, sent (nothing open to show
+// it), or unknown (not told yet which outputs are open).
+function airState(){
+ if(!live.slides[live.index])return 'none';
+ if(live.blank)return 'off';
+ if(live.clearText)return 'cleared';
+ const out=openOutputs();return !out.known?'unknown':slideOutputOpen(out)?'live':'sent';
+}
+function airWord(){return {cleared:'CLEARED',sent:'SENT',unknown:'SENT'}[airState()]||'LIVE';}
 // The local studio's line under LIVE: is the projector window open, and which OBS pages are showing Wordlight.
 function outputsText(raw={}){
- const count=n=>Number.isInteger(n)&&n>0?n:0,projector=count(raw.projector),full=Math.max(0,count(raw.output)-projector),lower=count(raw.lower),graphics=count(raw.graphics);
+ const count=n=>Number.isInteger(n)&&n>0?n:0,projector=count(raw.projector),full=Math.max(0,count(raw.output)-projector-count(raw.window)),lower=count(raw.lower),graphics=count(raw.graphics);
  const obs=[[lower,'lower third'],[full,'full screen'],[graphics,'graphics']].filter(([n])=>n).map(([n,name])=>n+' '+name);
  return 'Projector: '+(projector?'open':'not open (click Present)')+' · OBS source: '+(obs.length?obs.join(', '):'not open');
 }
+const outputChip=(state,name,value,extra='',title='')=>'<span class="output-chip '+state+'"'+(title?' title="'+e(title)+'"':'')+'><i aria-hidden="true"></i>'+name+': <strong>'+e(value)+'</strong>'+extra+'</span>';
 function outputsHtml(raw={},lost=false){
- const text=outputsText(raw),obs=text.slice(text.indexOf(' · OBS source:'));
- if((raw.projector||0)>0)return 'Projector: open'+e(obs);
- return '<span class="'+(lost?'output-lost':'')+'">Projector: '+(lost?'window closed':'not open')+'</span> <button class="link-button" data-action="present">Click Present</button>'+e(obs);
+ const open=(raw.projector||0)>0,text=outputsText(raw),names=text.slice(text.indexOf('OBS source: ')+12);
+ const {obsTotal:obs,window:view}=openOutputs(),shown=open||view>0;
+ return outputChip(shown?'ok':lost?'lost':'warn','Projector',open?'Open':view?'In a window':lost?'Window closed':'Not open',open?'':'<button class="link-button" data-action="present">Present</button>')+
+  outputChip(obs?'ok':'warn','OBS',obs?obs+' connected':'Not open','',obs?'Showing in OBS: '+names:'No Wordlight source is open in OBS');
 }
 // The local studio fills the projector by itself. A web studio, or a laptop with no second screen, opens a normal window.
 async function present(){
@@ -1529,7 +1675,6 @@ async function present(){
  }
  presentationWindow(problem);
 }
-let presentationWin=null;
 function presentationWindow(problem=''){
  const w=window.open('./?view=output&window=1','wordlight-presentation','popup,width=1280,height=720');presentationWin=w;
  if(!w)toast(problem+'Allow pop-ups for this site to open the presentation window.');else toast(problem+'Presentation window opened. Use Send to screen when you’re ready.');
@@ -1644,8 +1789,13 @@ function sameHighlightList(a,b){
  return true;
 }
 function sameLiveVisual(slide){
+ if(live.blank||live.clearText)return false; // hidden, or the words are off the screen
+ return matchesLive(slide);
+}
+// The slide as it was sent, whether or not the screen is hidden or its words are cleared just now.
+function matchesLive(slide){
  const liveSlide=live.slides[live.index];
- if(!slide||!liveSlide||live.blank||!liveInCurrentScene()||!sameSlideFields(slide,liveSlide))return false;
+ if(!slide||!liveSlide||!liveInCurrentScene()||!sameSlideFields(slide,liveSlide))return false;
  const look=draftLook();
  return Object.keys(look).every(k=>look[k]===live.style[k])&&sameHighlightList(getHighlights(draft),live.style.highlights||[]);
 }
@@ -1698,12 +1848,17 @@ document.addEventListener('click',async ev=>{
  if(a.startsWith('settings-')){handleSettingsAction(a);return;}
  if(a.startsWith('graphics-')){handleGraphicsAction(a,t);return;}
  if(a.startsWith('companion-')){handleCompanionAction(a);return;}
- if(a==='verse-prev'||a==='verse-next'){stepVerse(a==='verse-prev'?-1:1);return;}
+ if(a==='verse-prev'||a==='verse-next'){
+  const dir=a==='verse-prev'?-1:1;
+  // The pair under LIVE steps the verse on screen, even while another item is open here.
+  if(t.closest('#verseNav')&&!liveVerseIsHere())moveLive(dir,false,true);else stepVerse(dir);
+  return;
+ }
  if(a==='verse-results-close'){verseSearch=null;++verseSearchId;paintVerseResults();return;}
  if(a==='verse-result'){
   const index=Number(t.dataset.resultIndex),double=dblIntent('verse-result:'+index,ev);
   // The second click waits for the first click's verse to arrive, then sends it.
-  if(double){const base=live.updated;await verseLoading;if(draft.reference!==verseSearch?.results[index]?.reference&&!await loadVerseResult(index))return;const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));return;}
+  if(double){const base=live.updated;await verseLoading;if(draft.reference!==verseSearch?.results[index]?.reference&&!await loadVerseResult(index))return;const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));return;}
   verseLoading=loadVerseResult(index);return;
  }
  if(a==='bible-history-open'){
@@ -1712,7 +1867,7 @@ document.addEventListener('click',async ev=>{
   if(double){
    const base=live.updated;
    if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
-   const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));
+   const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));
    return;
   }
   if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
@@ -1724,7 +1879,7 @@ document.addEventListener('click',async ev=>{
  if(a==='palette-open'){openPalette();return;}
  if(a==='stage-open'){openStageDisplay();return;}
  if(a==='listen-open'){openListening();return;}
- if(a==='service-log-open'){openServiceLog();return;}
+ if(a==='service-log-open'){if($('#showsDialog').open)$('#showsDialog').close();openServiceLog();return;}
  if(a==='new-text'){addTextSlide('content');return;}
  if(a==='new-pictures'){if(!companionReady())return toast('Pictures are kept by the Wordlight companion. Start Wordlight on this computer first.');chooseFile($('#pictureFiles'));return;}
  if(a==='slide-attach-picture'){if(!companionReady())return toast('Pictures are kept by the Wordlight companion. Start Wordlight on this computer first.');graphicsUpload='slide-picture';chooseFile($('#graphicsFile'));return;}
@@ -1744,8 +1899,10 @@ document.addEventListener('click',async ev=>{
  else if(a==='send'){
   // While a passage is still loading, the preview holds the one before it, which must not go up in its place.
   if(!songScratch&&lookupBusy&&!verseStepping&&draft.previewId.startsWith('passage'))return toast('Still finding that passage. Press again in a moment.');
-  const next=currentSnapshot(),sent=await publish(next,live.updated);
-  if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(songScratch?songScratch.song.title:'Your preview',sent));}
+  // Named before the wait: the operator may open the next item while this one is still going up.
+  const next=currentSnapshot(),song=songScratch?.song,sentLabel=formatRef(song?.title||next.sceneName||next.slides[next.index]?.title||'Slide');
+  const sent=await publish(next,live.updated);
+  if(sent){if(song)markSongUsed(song.id);toast(sentMessage(sentLabel,sent));}
  }
  else if(a==='present')present();
  else if(a==='refresh-presentation')refreshPresentation();
@@ -1785,6 +1942,20 @@ function liveVerseVersion(state,slide){
  return pin?pin.key:'';
 }
 const liveVerseDeck=state=>state.slides.length>0&&state.slides.every(s=>!!s?.versePoint);
+// The verse before or after a slide, counting Bible verses only and in Bible order, so a word study or text slide in the
+// deck is never where Prev or Next verse lands. A word study counts from the verse it explains; a text slide from the
+// verses on either side of it. next is that verse's slide; without one, from is the verse to look past. Null: no verses.
+function verseStep(slides,index,dir){
+ const verses=slides.filter(s=>s?.versePoint),at=slides[index];if(!verses.length||!at)return null;
+ const from=at.versePoint?at:at.type==='study'?verses.find(s=>s.reference===at.reference):null;
+ if(!from){
+  const ahead=dir>0?slides.slice(index+1).find(s=>s?.versePoint):slides.slice(0,index).findLast(s=>s?.versePoint);
+  return ahead?{next:ahead}:{from:verses.at(dir>0?-1:0)};
+ }
+ const order=verses.every(s=>s.versePoint.bookId===from.versePoint.bookId)?[...verses].sort((a,b)=>a.versePoint.chapter-b.versePoint.chapter||a.versePoint.verse-b.versePoint.verse):verses;
+ return {next:order[order.indexOf(from)+dir],from};
+}
+function canMoveLiveVerse(dir){const step=verseStep(live.slides,live.index,dir);return !!step&&!!(step.next||liveVerseVersion(live,step.from));}
 function canMoveLive(delta){
  if(!live.slides.length)return false;
  if(delta<0?live.index>0:live.index<live.slides.length-1)return true;
@@ -1813,8 +1984,8 @@ function liveBibleSnapshot(from,data,tr){
  const highlights=Array.isArray(s.highlights)?s.highlights.filter(h=>!h.slideId):[];
  return {...screen,style:{...screen.style,highlights,highlightWords:highlights.map(h=>h.word)},bibleVersion:tr,showTitle:data.reference,timer:cleanTimer(from.timer),lowerThird:cleanLowerThird(from.lowerThird),graphics:cleanGraphics(from.graphics),standby:cleanStandby(from.standby),blank:!!from.blank,blankBlack:!!(from.blank&&from.blankBlack)};
 }
-async function stepLiveVerse(dir,from,tr){
- const slide=from.slides[from.index];if(!slide?.versePoint)return false;
+async function stepLiveVerse(dir,from,tr,slide=from.slides[from.index]){
+ if(!slide?.versePoint)return false;
  try{
   const found=await fetchAdjacentBibleVerse(tr,slide.versePoint,dir);
   if(!found){toast(dir<0?'You are at the first verse in this translation.':'You are at the last verse in this translation.');return false;}
@@ -1826,11 +1997,33 @@ async function stepLiveVerse(dir,from,tr){
 }
 // Next and Previous go one at a time. Presses made while one is on its way wait (at most 20) and then go together, from
 // the slide that one reached. They are dropped if it was refused, or if anything else has moved or hidden the screen.
-let moving=null,movesWaiting=0;
-function moveLive(delta,reveal=false){
+let moving=null,movesWaiting=0,movingVerses=false;
+function moveLive(delta,reveal=false,verses=false){
  if(!live.slides.length)return;
- if(moving){movesWaiting=Math.max(-20,Math.min(20,movesWaiting+delta));return;}
- moving=runMoves(delta,reveal).finally(()=>{moving=null;movesWaiting=0;});
+ if(moving){
+  // A slide step and a verse step count different things, so one waits for the other instead of adding to it.
+  if(verses!==movingVerses)moving.catch(()=>{}).then(()=>moveLive(delta,reveal,verses));
+  else movesWaiting=Math.max(-20,Math.min(20,movesWaiting+delta));
+  return;
+ }
+ movingVerses=verses;moving=(verses?runVerseMoves(delta):runMoves(delta,reveal)).finally(()=>{moving=null;movesWaiting=0;});
+}
+// Prev and Next verse for the verse on screen when it is not from the item open here (see verseStep).
+async function runVerseMoves(delta){
+ if(live.blank)toast('The screen is hidden. Press B to bring it back.');
+ for(let step=delta;step;step=movesWaiting,movesWaiting=0){
+  const from=live,dir=Math.sign(step),to=verseStep(from.slides,from.index,dir);if(!to)return;
+  if(step!==dir)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+step-dir));
+  if(to.next){
+   const index=from.slides.indexOf(to.next);
+   if(!await publishChange({...from,index,clearText:false}))return;
+   if(live.index!==index||!sameDeck(live,from))return;
+  }else{
+   const tr=liveVerseVersion(from,to.from);
+   if(!tr||!await stepLiveVerse(dir,from,tr,to.from))return;
+  }
+  if(!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return;
+ }
 }
 async function runMoves(delta,reveal){
  if(live.blank)toast('The screen is hidden. Press B to bring it back.');
@@ -2083,13 +2276,28 @@ function switchShow(id){
  selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();tab='slides';
  remember();render();
 }
+const drawnNavs=new WeakMap();
+function liveVerseIsHere(){const slide=live.slides[live.index];return (slide?.type==='passage'||slide?.type==='study')&&deckFor(draft).some(s=>s.id===slide.id&&s.text===slide.text);}
 function renderVerseNavigation(){
  const ready=!!(draft.verseRange||(draft.reference.trim()&&TRANSLATIONS.includes(draft.translation.toLowerCase())))&&(!lookupBusy||verseStepping);
- const nav='<div class="verse-navigation"><button class="button" data-action="verse-prev" title="Puts the previous verse on the live screen" '+(!ready?'disabled':'')+'>'+icon('left')+'Send previous verse</button><button class="button" data-action="verse-next" title="Puts the next verse on the live screen" '+(!ready?'disabled':'')+'>Send next verse'+icon('chevron')+'</button></div>';
- const message=lookupBusy?'Loading verse…':draft.verseRange?(draft.passageLayout==='flow'?'Previous and Next verse put the verse on screen. Flowing text is split by length.':'Previous and Next verse put the verse on screen, starting from the selected verse.'):ready?'Navigation follows the reference and version labels. Pasted text will be replaced.':'Look up a Bible reference to enable verse navigation.';
- const panel=$('#panelVerseNav');if(panel)panel.innerHTML=nav+'<p class="small-note">'+message+'</p>';
- const bar=$('#verseNav'),slide=songScratch?null:deckFor(draft).find(s=>s.id===draft.previewId);
- if(bar)bar.innerHTML=slide&&slide.type!=='text'?'<div class="preview-verse-row"><span>'+e(slide.reference||draft.reference||'Bible passage')+'</span><span class="goes-live">These go live</span>'+nav+'</div>':'';
+ const nav='<div class="verse-navigation"><button class="button" data-action="verse-prev" title="Puts the previous verse on the live screen" '+(!ready?'disabled':'')+'>'+icon('left')+'Prev verse</button><button class="button" data-action="verse-next" title="Puts the next verse on the live screen" '+(!ready?'disabled':'')+'>Next verse'+icon('chevron')+'</button></div>';
+ const message=lookupBusy?'Loading verse…':!ready?'Look up a Bible reference to step through its verses.':draft.verseRange?'':'Steps from the reference and version labels. Pasted text will be replaced.';
+ // The buttons are drawn again only when they change, so a live update never replaces one in the middle of a click.
+ const panel=$('#panelVerseNav');
+ if(panel){
+  if(drawnNavs.get(panel)!==nav||!panel.firstElementChild){drawnNavs.set(panel,nav);panel.innerHTML=nav+'<p class="small-note"></p>';}
+  const note=panel.lastElementChild;note.textContent=message;note.hidden=!message;
+ }
+ // Under LIVE they follow the verse on screen, whichever item is open here. The Bible panel's own pair is put away then,
+ // so the same two buttons are never on the page twice.
+ const bar=$('#verseNav'),onScreen=live.slides[live.index],own=liveVerseIsHere();
+ if(bar){
+  const step=(dir,name)=>'<button class="button" data-action="verse-'+dir+'" title="Puts the '+name+' verse on the live screen" '+((own?ready:canMoveLiveVerse(dir==='prev'?-1:1))?'':'disabled')+'>'+(dir==='prev'?icon('left')+'Prev verse':'Next verse'+icon('chevron'))+'</button>';
+  const liveNav='<div class="verse-navigation">'+step('prev','previous')+step('next','next')+'</div>';
+  if(drawnNavs.get(bar)!==liveNav){drawnNavs.set(bar,liveNav);bar.innerHTML=liveNav;}
+  bar.hidden=!own&&!onScreen?.versePoint&&!(onScreen?.type==='study'&&live.slides.some(s=>s.versePoint));
+  if(panel)panel.hidden=!bar.hidden;
+ }
  const lookup=$('#lookupButton');if(lookup)lookup.disabled=lookupBusy;
 }
 function keepPassage(){
@@ -2118,14 +2326,15 @@ async function saveSundayOrder(order){
 }
 function renderShows(){
  const dialog=$('#showsDialog');
- dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">LIBRARY</span><button class="icon-button" data-action="close-shows" aria-label="Close shows">×</button></div><h2 id="showsTitle">Shows</h2>'+sundayTools()+'<div class="show-library-tools">'+input('newShowName','','placeholder="e.g. Sunday service" maxlength="100" aria-label="New show name"')+button('Create show','new-show','plus','primary')+'</div><div class="show-library-tools">'+input('showSearch',showSearch,'placeholder="Search shows…" aria-label="Search shows"')+button('Import shows','import','upload')+button('Export library','export-library','download')+(isLocal?button('Service log','service-log-open','book'):'')+'</div><p class="small-note">Saved '+(isLocal?'on this computer':'in this browser/profile')+'. Export the library for a backup or to move all shows to another computer.</p>'+(removedShow?button('Undo removed show','undo-show'):'')+'<div id="showList" class="show-list"></div>';
+ dialog.innerHTML=dialogHead('Shows','showsTitle','close-shows','Close shows')+sundayTools()+'<div class="show-library-tools">'+input('newShowName','','placeholder="e.g. Sunday service" maxlength="100" aria-label="New show name"')+button('Create show','new-show','plus')+'</div><div class="show-library-tools">'+input('showSearch',showSearch,'placeholder="Search shows…" aria-label="Search shows"')+button('Import shows','import','upload')+button('Export library','export-library','download')+(isLocal?button('Service log','service-log-open','book'):'')+'</div><p class="small-note">Saved '+(isLocal?'on this computer':'in this browser/profile')+'. Export the library for a backup or to move all shows to another computer.</p>'+(removedShow?button('Undo removed show','undo-show'):'')+'<div id="showList" class="show-list"></div>';
  $('#showSearch').addEventListener('input',ev=>{showSearch=ev.target.value;renderShowList();});
  $('#newShowName').addEventListener('keydown',ev=>{if(ev.key==='Enter')handleShowAction('new-show');});
  renderShowList();
 }
+const showOnAir=id=>live.showId===id&&!live.blank&&live.slides.length>0;
 function renderShowList(){
  const shows=library.shows.filter(s=>s.draft.title.toLowerCase().includes(showSearch.toLowerCase()));
- $('#showList').innerHTML=shows.length?shows.map(s=>'<article class="show-row '+(s.id===library.activeShowId?'active':'')+'"><div class="show-symbol">'+icon('screen')+'</div><div class="show-details"><input class="input show-name" data-show-name="'+e(s.id)+'" value="'+e(s.draft.title)+'" maxlength="100" aria-label="Rename '+e(s.draft.title)+'"><p class="small-note">'+deckFor(s.draft).length+' slides in this item · '+s.scenes.length+' item'+(s.scenes.length===1?'':'s')+(s.id===library.activeShowId?' · CURRENT SHOW':'')+(live.showId===s.id&&!live.blank?' · ON SCREEN':'')+'</p></div><div class="show-row-actions"><button class="button primary" data-action="open-show" data-show-id="'+e(s.id)+'">Open</button><button class="button" data-action="duplicate-show" data-show-id="'+e(s.id)+'">Duplicate</button><button class="button" data-action="remove-show" data-show-id="'+e(s.id)+'" '+(library.shows.length===1?'disabled':'')+'>Remove</button></div></article>').join(''):'<p class="empty-list">No shows match your search.</p>';
+ $('#showList').innerHTML=shows.length?shows.map(s=>'<article class="show-row '+(s.id===library.activeShowId?'active':'')+'"><div class="show-symbol">'+icon('screen')+'</div><div class="show-details"><input class="input show-name" data-show-name="'+e(s.id)+'" value="'+e(s.draft.title)+'" maxlength="100" aria-label="Rename '+e(s.draft.title)+'"><p class="small-note">'+s.scenes.length+' item'+(s.scenes.length===1?'':'s')+(showOnAir(s.id)?' <span class="live-tag">'+airWord()+'</span>':'')+'</p></div><div class="show-row-actions">'+(s.id===library.activeShowId?'<span class="current-badge">Current</span>':'<button class="button" data-action="open-show" data-show-id="'+e(s.id)+'">Open</button>')+'<button class="button" data-action="duplicate-show" data-show-id="'+e(s.id)+'">Duplicate</button><button class="button quiet-danger" data-action="remove-show" data-show-id="'+e(s.id)+'" '+(library.shows.length===1?'disabled':showOnAir(s.id)?'disabled title="Cannot remove the show currently on air"':'')+'>Remove</button></div></article>').join(''):'<p class="empty-list">No shows match your search.</p>';
  document.querySelectorAll('[data-show-name]').forEach(el=>el.addEventListener('change',()=>{const s=library.shows.find(s=>s.id===el.dataset.showName);s.draft.title=el.value.trim()||'Untitled show';s.updated=Date.now();remember();render();renderShowList();}));
 }
 function openOrganizer(){
@@ -2134,7 +2343,7 @@ function openOrganizer(){
 function renderOrganizer(){
  const groups=slideGroups(draft);
  organizerSelection=new Set([...organizerSelection].filter(id=>groups.some(g=>g.id===id)));
- $('#organizeDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SLIDE ORGANIZER</span><button class="icon-button" data-action="close-organizer" aria-label="Close slide organizer">×</button></div><h2 id="organizeTitle">'+e(draft.title)+'</h2><p class="hint">Select slides to move or copy together. Continuation pages stay with their slide. Every verse in a range can be selected and organized separately.</p><div class="organizer-toolbar"><label><input type="checkbox" id="selectAllSlides" '+(groups.length&&organizerSelection.size===groups.length?'checked':'')+'> Select all</label><span id="selectedCount"></span>'+button('Earlier','bulk-earlier')+button('Later','bulk-later')+button('Duplicate','bulk-duplicate')+button('Delete selected slides','bulk-remove','','danger')+(organizerUndo?button('Undo move','bulk-undo'):'')+(deletions.size?button('Undo delete','undo-preview'):'')+'</div><div class="organizer-transfer"><label for="copyDestination">Copy or move selected to</label><select id="copyDestination">'+destinationOptions()+'</select>'+button('Copy slides','bulk-copy')+button('Move slides','bulk-move')+'</div><div class="organizer-list">'+(groups.length?groups.map((g,i)=>'<div class="organizer-row"><label class="organizer-check"><input type="checkbox" data-group="'+e(g.id)+'" '+(organizerSelection.has(g.id)?'checked':'')+' aria-label="Select '+e(g.title)+'"><span class="index">'+String(i+1).padStart(2,'0')+'</span></label><div class="organizer-description"><strong>'+e(g.title)+'</strong><p>'+e(g.slides.map(s=>s.text).join(' ').slice(0,130))+'</p><span class="small-note">'+g.kind+' · '+g.slides.length+' screen'+(g.slides.length===1?'':'s')+'</span></div><button class="button" data-action="edit-group" data-group-id="'+e(g.id)+'">Edit</button></div>').join(''):'<p class="empty-list">This show is empty. Add a text slide or a Bible passage to get started.</p>')+'</div><p class="small-note">Copying a Bible block creates editable text slides, so a show can contain several passages.</p>';
+ $('#organizeDialog').innerHTML=dialogHead('Organize slides','organizeTitle','close-organizer','Close slide organizer')+'<p class="hint">Select slides to move or copy together. Continuation pages stay with their slide. Every verse in a range can be selected and organized separately.</p><div class="organizer-toolbar"><label><input type="checkbox" id="selectAllSlides" '+(groups.length&&organizerSelection.size===groups.length?'checked':'')+'> Select all</label><span id="selectedCount"></span>'+button('Earlier','bulk-earlier')+button('Later','bulk-later')+button('Duplicate','bulk-duplicate')+button('Delete selected slides','bulk-remove','','danger')+(organizerUndo?button('Undo move','bulk-undo'):'')+(deletions.size?button('Undo delete','undo-preview'):'')+'</div><div class="organizer-transfer"><label for="copyDestination">Copy or move selected to</label><select id="copyDestination">'+destinationOptions()+'</select>'+button('Copy slides','bulk-copy')+button('Move slides','bulk-move')+'</div><div class="organizer-list">'+(groups.length?groups.map((g,i)=>'<div class="organizer-row"><label class="organizer-check"><input type="checkbox" data-group="'+e(g.id)+'" '+(organizerSelection.has(g.id)?'checked':'')+' aria-label="Select '+e(g.title)+'"><span class="index">'+String(i+1).padStart(2,'0')+'</span></label><div class="organizer-description"><strong>'+e(g.title)+'</strong><p>'+e(g.slides.map(s=>s.text).join(' ').slice(0,130))+'</p><span class="small-note">'+g.kind+' · '+g.slides.length+' screen'+(g.slides.length===1?'':'s')+'</span></div><button class="button" data-action="edit-group" data-group-id="'+e(g.id)+'">Edit</button></div>').join(''):'<p class="empty-list">This show is empty. Add a text slide or a Bible passage to get started.</p>')+'</div><p class="small-note">Copying a Bible block creates editable text slides, so a show can contain several passages.</p>';
  $('#selectAllSlides').addEventListener('change',ev=>{organizerSelection=new Set(ev.target.checked?groups.map(g=>g.id):[]);renderOrganizer();});
  document.querySelectorAll('[data-group]').forEach(el=>el.addEventListener('change',()=>{if(el.checked)organizerSelection.add(el.dataset.group);else organizerSelection.delete(el.dataset.group);updateOrganizerControls();}));
  updateOrganizerControls();
@@ -2161,6 +2370,7 @@ function handleShowAction(action,t){
  }else if(action==='open-show'){switchShow(t.dataset.showId);$('#showsDialog').close();}
  else if(action==='remove-show'){
   if(library.shows.length<=1)throw new Error('Keep at least one show in your library.');
+  if(showOnAir(t.dataset.showId))throw new Error('Cannot remove the show currently on air.');
   const index=library.shows.findIndex(s=>s.id===t.dataset.showId);removedShow={show:library.shows[index],index};library.shows.splice(index,1);
   if(library.activeShowId===removedShow.show.id)switchShow(library.shows[Math.min(index,library.shows.length-1)].id);else{remember();render();}
   renderShows();toast('Show removed from library. Undo is available here. The audience screen is unchanged.');
@@ -2210,7 +2420,7 @@ function applyTimerAppearance(element,timer,scale=1){
 function timerAppearanceControls(timer){
  const number=(title,key,min,max)=>'<div>'+label(title,timerAppearanceFields[key])+input(timerAppearanceFields[key],timer[key],'type="number" min="'+min+'" max="'+max+'" step="1"')+'</div>';
  const color=(title,key)=>'<div>'+label(title,timerAppearanceFields[key])+input(timerAppearanceFields[key],timer[key],'type="color"')+'</div>';
- return '<p class="small-note">Changes show in the preview above and go to the screen at once, without restarting the timer. Sizes use the 1920 x 1080 screen.</p>'+
+ return '<p class="small-note">Changes go to the screen at once and do not restart the timer. Sizes are for the 1920 x 1080 screen.</p>'+
  '<div class="field-row">'+number('Text size (px)','fontSize',24,160)+number('Background opacity (%)','backgroundOpacity',0,100)+'</div>'+
  '<div class="field-row">'+color('Text color','textColor')+color('Background color','backgroundColor')+'</div>'+
  '<div class="field-row">'+number('Padding (px)','padding',0,60)+number('Corner rounding (px)','radius',0,80)+'</div>'+
@@ -2273,18 +2483,20 @@ function paintTimers(includeClosed=false){
 }
 function showTimer(){
  const timer=cleanTimer(live.timer);
- $('#timerDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">TIMER</span><button class="icon-button" data-action="timer-close" aria-label="Close timer">×</button></div><h2 id="timerTitle">Timer</h2><div class="timer-appearance-preview"><div id="timerReadout" class="timer-readout"></div></div><p class="small-note">Appearance preview at 60% size</p><p id="timerStatus" class="small-note"></p><p id="timerClockNote" class="small-note status-error" hidden></p><div class="field-row"><div>'+label('Mode','timerMode')+'<select id="timerMode"><option value="countdown" '+(timer.mode==='countdown'?'selected':'')+'>Countdown</option><option value="until" '+(timer.mode==='until'?'selected':'')+'>Count down to a time of day</option><option value="stopwatch" '+(timer.mode==='stopwatch'?'selected':'')+'>Stopwatch</option></select></div><div id="timerMinutesField">'+label('Duration (minutes)','timerMinutes')+input('timerMinutes',timer.durationMs/60000,'type="number" min="0.016667" max="1440" step="any"')+'</div><div id="timerUntilField">'+label('Time of day (this computer\'s clock)','timerUntil')+input('timerUntil',timer.untilTime,'type="time"')+'</div></div>'+
- '<fieldset class="timer-places"><legend>Show the timer on</legend>'+settingRow('timerOnScreen','Projector/TV (everyone in the room can see it)',timer.onScreen)+settingRow('timerOnObs','OBS (the livestream and recording, through Wordlight’s OBS sources)',timer.onObs)+'</fieldset><p class="small-note">Untick OBS to keep the timer off the livestream. These boxes and the position below change it at once, even while it runs. For a timer only the preacher sees, use the Stage display on a screen facing the pulpit (Stage button): it shows the timer whenever it is running.</p>'+
- '<div class="timer-actions">'+button('Start and show','timer-start','','primary')+button('Pause','timer-pause')+button('Reset','timer-reset')+button(timer.visible?'Hide overlay':'Show overlay',timer.visible?'timer-hide':'timer-show')+'</div><p class="small-note" id="timerStartNote"></p>'+
- '<fieldset class="timer-places" data-saved-section hidden><legend>Graphics</legend><div data-saved-graphics="use"></div><p class="small-note">One press puts it on or takes it off. Tick where it shows: on the projector, in OBS, or both. A saved countdown uses this same clock. Set these up in Graphics.</p></fieldset>'+
- '<div class="field-row"><div>'+label('Warning colour in the last (seconds, 0 for none)','timerWarn')+input('timerWarn',timer.warnMs/1000,'type="number" min="0" max="3600" step="1"')+'</div><div>'+settingRow('timerOverrun','Keep counting past zero (shows −01:20 in red)',timer.overrun)+'</div></div>'+label('Overlay position','timerPosition')+'<select id="timerPosition">'+[['top-right','Top right (keeps clear of the words)'],['top-left','Top left'],['bottom-right','Bottom right (can cover the song name)'],['bottom-left','Bottom left (can cover the verse reference)']].map(([id,name])=>'<option value="'+id+'" '+(timer.position===id?'selected':'')+'>'+name+'</option>').join('')+'</select><div class="timer-actions">'+button('Set new time (resets the timer)','timer-apply')+'</div><p class="small-note" id="timerSaveNote"></p>';
+ $('#timerDialog').innerHTML=dialogHead('Timer','timerTitle','timer-close','Close timer')+
+ '<div class="timer-live"><div class="timer-appearance-preview" title="Shown here at 60% size"><div id="timerReadout" class="timer-readout"></div></div><div><p id="timerStatus" aria-live="polite"></p><p id="timerClockNote" class="small-note status-error" hidden></p></div></div>'+
+ '<div class="timer-row"><div>'+label('Mode','timerMode')+'<select id="timerMode"><option value="countdown" '+(timer.mode==='countdown'?'selected':'')+'>Countdown</option><option value="until" '+(timer.mode==='until'?'selected':'')+'>Count down to a time of day</option><option value="stopwatch" '+(timer.mode==='stopwatch'?'selected':'')+'>Stopwatch</option></select></div><div id="timerMinutesField">'+label('Duration (minutes)','timerMinutes')+input('timerMinutes',timer.durationMs/60000,'type="number" min="0.016667" max="1440" step="any"')+'</div><div id="timerUntilField">'+label('Time (this computer)','timerUntil')+input('timerUntil',timer.untilTime,'type="time"')+'</div><button class="button" data-action="timer-apply">Set new time</button></div>'+
+ '<div class="timer-actions timer-transport">'+button('Start and show','timer-start','','primary')+button('Pause','timer-pause')+button('Reset','timer-reset')+button(timer.visible?'Hide overlay':'Show overlay',timer.visible?'timer-hide':'timer-show')+'</div><p class="small-note" id="timerStartNote"></p>'+
+ '<div class="timer-places" role="group" aria-label="Show the timer on"><span class="label">Show on</span>'+settingRow('timerOnScreen','Projector/TV',timer.onScreen)+settingRow('timerOnObs','OBS (stream and recording)',timer.onObs)+'</div><p class="small-note">For a timer only the preacher sees, use Setup → Stage display.</p>'+
+ '<div class="timer-row timer-options"><div>'+label('Warning (last seconds, 0 for none)','timerWarn')+input('timerWarn',timer.warnMs/1000,'type="number" min="0" max="3600" step="1"')+'</div><div>'+label('Position','timerPosition')+'<select id="timerPosition">'+[['top-right','Top right (clear of the words)'],['top-left','Top left'],['bottom-right','Bottom right (over the song name)'],['bottom-left','Bottom left (over the reference)']].map(([id,name])=>'<option value="'+id+'" '+(timer.position===id?'selected':'')+'>'+name+'</option>').join('')+'</select></div>'+settingRow('timerOverrun','Keep counting past zero',timer.overrun)+'</div>'+
+ '<section class="timer-saved" data-saved-section hidden><h3 class="section-title">Saved graphics</h3><div data-saved-graphics="use"></div><p class="small-note">One press puts it on or takes it off. A saved countdown uses this same clock. Set these up in Graphics.</p></section>'+
+ '<details class="timer-appearance"><summary>Appearance: size and colors</summary>'+timerAppearanceControls(timer)+'</details>';
  paintSavedGraphics();
- $('#timerPosition').insertAdjacentHTML('afterend','<details class="timer-appearance"><summary>Appearance: size and colours</summary>'+timerAppearanceControls(timer)+'</details>');
  const showFields=()=>{const mode=$('#timerMode').value,until=mode==='until';$('#timerMinutesField').hidden=until;$('#timerUntilField').hidden=!until;$('#timerOverrun').closest('label').hidden=mode==='stopwatch';
   // A time-of-day timer follows the clock: it cannot pause, and saving a time starts it counting.
   const pause=$('#timerDialog [data-action=timer-pause]');if(pause)pause.hidden=until;
-  $('#timerStartNote').textContent=until?'This timer follows the clock: it counts down to the time you set from the moment you start or save it, and cannot be paused. Hide overlay takes it off the screen.':'Start and show uses the mode and minutes above and puts the timer on screen. Hide overlay takes it off without stopping it. Hiding the screen also hides it; switching shows keeps it running.';
-  $('#timerSaveNote').textContent=until?'The warning, position and look change at once. Set new time counts down to the new time straight away.':'The warning, overrun, position and look change at once. Set new time resets the timer to the mode and minutes above without starting it. Press Start and show when ready.';};
+  $('#timerStartNote').textContent=until?'Follows the clock, so it cannot be paused.':'Hide overlay takes it off the screen without stopping it.';
+  $('#timerDialog [data-action=timer-apply]').title=until?'Counts down to the new time straight away':'Resets the timer to this mode and duration without starting it';};
  $('#timerMode').addEventListener('change',showFields);showFields();
  for(const id of ['timerOnScreen','timerOnObs','timerPosition'])$('#'+id).addEventListener('change',()=>handleTimerAction('timer-places'));
  for(const id of ['timerWarn','timerOverrun',...Object.values(timerAppearanceFields)])$('#'+id)?.addEventListener('change',()=>handleTimerAction('timer-look'));
@@ -2628,7 +2840,7 @@ function renderBulkBar(){
   '<button class="button" data-action="page-earlier"'+none+'>Earlier</button><button class="button" data-action="page-later"'+none+'>Later</button><button class="button" data-action="page-duplicate"'+none+'>Duplicate</button><button class="button danger" data-action="page-remove"'+none+'>Delete</button>'+
   (organizerUndo?'<button class="button" data-action="bulk-undo">Undo move</button>':'')+
   '<label class="bulk-destination"><span>To</span><select aria-label="Copy or move selected slides to">'+destinationOptions()+'</select></label><button class="button" data-action="page-copy"'+none+'>Copy</button><button class="button" data-action="page-move"'+none+'>Move</button>'+
-  '<button class="button primary" data-action="deck-select">Done</button></div><p class="small-note bulk-note">Click slides to select them. Each slide is selected on its own, including each verse, each blank-line section and each continuation page. Copies become editable text slides. Organize slides works with whole items instead.</p>';
+  '<button class="button" data-action="deck-select">Done</button></div><p class="small-note bulk-note">Click slides to select them. Each slide is selected on its own, including each verse, each blank-line section and each continuation page. Copies become editable text slides. Organize slides works with whole items instead.</p>';
  const select=el.querySelector('select');if(select&&[...select.options].some(o=>o.value===value))select.value=value;
 }
 // Rundown: the show's items (stored as scenes) in order, in the left column. Choosing one changes the preview only;
@@ -2670,20 +2882,20 @@ function updatePreviewCaption(){
   }
   return;
  }
- const same=sameLiveVisual(deckFor(draft).find(x=>x.id===draft.previewId));
- if(cap.dataset.same!==String(same)){cap.dataset.same=String(same);cap.innerHTML=icon('eye')+(same?'Same as on screen':'Preview only');}
+ const says=!live.blank&&live.clearText&&live.slides[live.index]?'Words cleared on screen':sameLiveVisual(deckFor(draft).find(x=>x.id===draft.previewId))?'Same as on screen':'Preview only';
+ if(cap.dataset.same!==says){cap.dataset.same=says;cap.innerHTML=icon('eye')+'<span>'+says+'</span>';}
 }
 function renderSceneBar(){
  const el=$('#rundown');if(!el)return;
  // A live change can redraw the list while a row has focus; focus returns to the same row.
  const had=document.activeElement?.closest?.('#rundown [data-action]'),focusKey=had?had.dataset.action+'|'+(had.dataset.item||''):'';
- const show=activeShow(library),liveId=liveItemId(show),scene=activeScene(show),current=summaryOf(show,scene);
+ const show=activeShow(library),liveId=liveItemId(show),hiddenId=live.blank&&live.showId===show.id&&live.slides[live.index]?live.sceneId||MAIN_SCENE:'',scene=activeScene(show),current=summaryOf(show,scene);
  const many=show.scenes.length>1;
  const rows=show.scenes.map((s,idx)=>{
   const {kind,count}=summaryOf(show,s),selected=s.id===show.activeSceneId;
   const kindCls=kind.toLowerCase();
   const quick=many?'<span class="item-quick">'+(idx>0?'<button type="button" class="item-qbtn" data-action="item-row-up" data-item="'+e(s.id)+'" title="Move up" aria-label="Move '+e(s.name)+' up">↑</button>':'')+(idx<show.scenes.length-1?'<button type="button" class="item-qbtn" data-action="item-row-down" data-item="'+e(s.id)+'" title="Move down" aria-label="Move '+e(s.name)+' down">↓</button>':'')+'<button type="button" class="item-qbtn danger" data-action="item-row-remove" data-item="'+e(s.id)+'" title="Remove item" aria-label="Remove '+e(s.name)+'">×</button></span>':'';
-  return '<li class="item-li'+(selected?' selected':'')+'"><button type="button" class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+' title="Click to preview · Double-click to send to screen"><span class="item-kind kind-'+kindCls+'">'+kind+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===liveId?(liveStillIn(show,s)?'<span class="item-live">LIVE</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button>'+quick+'</li>';
+  return '<li class="item-li'+(selected?' selected':'')+'"><button type="button" class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+' title="Click to preview · Double-click to send to screen"><span class="item-kind kind-'+kindCls+'">'+kindLabel(kind)+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===hiddenId?'<span class="item-hidden" title="This item is cued behind a hidden screen">'+(live.blankBlack?'BLACK':'HIDDEN')+'</span>':s.id===liveId?(liveStillIn(show,s)?'<span class="item-live"'+(live.clearText?' title="Words cleared · background kept"':'')+'>'+airWord()+'</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button>'+quick+'</li>';
  }).join('');
  const plan=current.kind==='Mixed'?planSplit(draft,liveSlideIdFor(show)):null;
  const split=!plan?'':plan.error?'<p class="small-note">'+e(plan.error)+'</p>':'<p class="small-note">Split into '+plan.pieces.length+' items: '+e(plan.pieces.map(p=>(p.kind==='Song'?p.name:p.kind)+' ('+p.count+')').join(', '))+'.</p>'+button('Split into items','item-split');
@@ -2828,8 +3040,8 @@ function setupBookAutocomplete(field){
     // next reference can be typed straight away and no letter lands on the page as a shortcut (B hides the screen).
     const box=$('#referenceLookup');if(box&&(document.activeElement===document.body||document.activeElement===box)){box.focus();box.select();}
     if(!found||!send)return;
-    const sentValue=$('#referenceLookup')?.value,sent=await publish(currentSnapshot(),base);
-    if(sent){const refBox=$('#referenceLookup');if(refBox&&document.activeElement===refBox&&refBox.value===sentValue)armSearchArrows(refBox);toast(sentMessage(draft.reference,sent));}
+    const sentValue=$('#referenceLookup')?.value,refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);
+    if(sent){const refBox=$('#referenceLookup');if(refBox&&document.activeElement===refBox&&refBox.value===sentValue)armSearchArrows(refBox);toast(sentMessage(refLabel,sent));}
    });
   }}
   else if(ev.key==='Escape'){ev.preventDefault();if(open)close();else ev.target.blur();}
@@ -2844,8 +3056,8 @@ function lowerThirdURL(){return (isLocal?location.origin:'http://127.0.0.1:18765
 function showLowerThirdDialog(){
  const lt=cleanLowerThird(live.lowerThird),field=([key,name,type,min,max])=>'<div>'+label(name,'lower-'+key)+input('lower-'+key,lt[key],'type="'+type+'"'+(type==='number'?' min="'+min+'" max="'+max+'" step="1"':''))+'</div>';
  const rows=[];for(let i=0;i<lowerFields.length;i+=2)rows.push('<div class="field-row">'+field(lowerFields[i])+field(lowerFields[i+1])+'</div>');
- $('#lowerDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">LOWER THIRD</span><button class="icon-button" data-action="lower-close" aria-label="Close lower third settings">×</button></div><h2 id="lowerTitle">Lower third</h2>'+
-  '<p class="hint">The lower third shows the live slide in a band on a transparent background. One Send updates the full-screen output and the lower third together. Hide screen leaves the lower third fully transparent, and Stream lower third under LIVE takes it off without hiding the slide.</p>'+
+ $('#lowerDialog').innerHTML=dialogHead('Lower third','lowerTitle','lower-close','Close lower third settings')+
+  '<p class="hint">The lower third shows the live slide in a band on a transparent background. One Send updates the full-screen output and the lower third together. Hide screen leaves the lower third fully transparent, and Lower third under LIVE takes it off without hiding the slide.</p>'+
   rows.join('')+'<div class="field-row"><div>'+label('Alignment','lower-align')+'<select id="lower-align">'+[['center','Centered'],['left','Left'],['right','Right']].map(([v,n])=>'<option value="'+v+'" '+(lt.align===v?'selected':'')+'>'+n+'</option>').join('')+'</select></div><div>'+label('Auto-hide after (seconds, 0 = stay on)','lower-autoHideSeconds')+input('lower-autoHideSeconds',lt.autoHideSeconds,'type="number" min="0" max="300" step="1"')+'</div></div>'+
   '<div class="body-tools"><label><input id="lower-fit" type="checkbox" '+(lt.fit?'checked':'')+'> Fit text to the band</label><label><input id="lower-showReference" type="checkbox" '+(lt.showReference?'checked':'')+'> Show reference and version</label><label><input id="lower-showSecond" type="checkbox" '+(lt.showSecond?'checked':'')+'> Show second Bible version</label></div>'+
   '<p class="small-note">With Fit on, Text size is the largest size used and long text gets smaller; if it still does not fit, the band grows upward instead of cutting text off. Auto-hide takes the band off after the chosen seconds and shows it again on the next slide.</p>'+
@@ -2880,13 +3092,16 @@ function companionText(){
 function showCompanion(result){
  if(result)companion=result;
  const el=$('#companionStatus');if(el){
-  if(isLocal&&companion.state==='connected'){
-   const open=(companion.viewers?.projector||0)>0;if(open)projectorSeen=true;
-   const lost=!open&&projectorSeen&&live.slides.length>0;
-   el.innerHTML=outputsHtml(companion.viewers,lost);
-  }else el.textContent=companionText();
+  const projector=isLocal&&companion.state==='connected'&&(companion.viewers?.projector||0)>0;
+  if(projector)projectorSeen=true;
+  const text=companionText(),html=isLocal&&companion.state==='connected'?outputsHtml(companion.viewers,!projector&&projectorSeen&&live.slides.length>0):
+   text?outputChip(companion.state==='connected'?'ok':companion.state==='offline'||companion.state==='error'?'lost':'warn','OBS',text):'';
+  if(drawnNavs.get(el)!==html){drawnNavs.set(el,html);el.innerHTML=html;}
   el.dataset.state=companion.state;
+  // Present is the main button only until the projector is open; after that it is just there if it is needed.
+  $('.top-actions [data-action=present]')?.classList.toggle('primary',!projector);
  }
+ paintTally();
  const connect=$('#connectObs');if(connect)connect.hidden=isLocal||isOutput||companion.state==='connected'||companion.state==='checking';
  // The live bar says whether OBS is in the loop; redraw it when that changes.
  if(!isLocal&&!isOutput&&companion.state!==shownCompanionState){
@@ -2912,6 +3127,7 @@ async function refreshCompanion(){
   try{const r=await fetch('/api/bridge/code',{cache:'no-store',signal:AbortSignal.timeout(3000)});const data=await r.json();companion={state:'connected',viewers:data.viewers};const bridgePanel=$('#bridgePanel');if(bridgePanel)bridgePanel.hidden=!(data.origins||[]).length;const code=$('#pairingCode');if(code)code.textContent=data.code;}catch{companion={state:'offline'};}
   showCompanion();return;
  }
+ channel?.postMessage({type:'who'});
  if(!pairing){showCompanion({state:'unpaired'});return;}
  const was=companion.state,result=await companionStatus(pairing);
  if(result.state!=='connected'){showCompanion(result);return;}
@@ -2942,6 +3158,8 @@ function openPicker(){
  if(!picker.book){const current=draft.bibleVerses?.[0];if(current){picker.book=current.bookId;picker.chapter=current.chapter;}}
  renderPicker();if(!$('#pickerDialog').open)$('#pickerDialog').showModal();$('#pickerFilter')?.focus();
 }
+// The books under eight plain headings; the two sets of prophets and of letters are shown together.
+const PICKER_GROUPS=[['Law',['law']],['History',['history']],['Poetry',['poetry']],['Prophets',['major','minor']],['Gospels',['gospels']],['Acts',['acts']],['Epistles',['paul','general']],['Revelation',['revelation']]];
 function renderPicker(){
  const dialog=$('#pickerDialog');if(!dialog)return;
  const focusKey=document.activeElement?.closest?.('#pickerDialog')?(['pickerBook','pickerChapter','pickerVerse'].map(k=>document.activeElement.dataset?.[k]&&k+':'+document.activeElement.dataset[k]).find(Boolean)||(document.activeElement.id==='pickerFilter'?'filter':'')):'';
@@ -2949,12 +3167,12 @@ function renderPicker(){
  const book=books.find(b=>b.id===picker.book),sel=picker.selection,inRange=(c,v)=>{if(!sel?.start)return false;const s=sel.start,e=sel.end||sel.start,n=c*1000+v;return n>=s.chapter*1000+s.verse&&n<=e.chapter*1000+e.verse;};
  const reference=book?(sel?selectionReference(book.id,sel):picker.chapter?chapterReference(book.id,picker.chapter):''):'';
  const recent=readRecent(localStorage);
- dialog.innerHTML='<div class="dialog-top"><input id="pickerFilter" class="input picker-filter" value="'+e(picker.filter)+'" placeholder="Type a book: jn, 1 cor, luku…" aria-label="Filter books" autocomplete="off"><span class="small-note">'+e(tr.toUpperCase())+'</span><button class="icon-button" data-action="picker-close" aria-label="Close passage picker">×</button></div>'+
-  '<div class="picker-books" role="group" aria-label="Books">'+SECTIONS.map(([id,name])=>'<div class="picker-section sec-'+id+'" title="'+e(name)+'">'+books.filter(b=>b.section===id).map(b=>'<button type="button" class="book-chip'+(b.id===picker.book?' active':'')+(matches.has(b.id)?'':' dim')+'" data-action="picker-book" data-picker-book="'+b.id+'" title="'+e(b.english+(b.name!==b.english?' · '+b.name:''))+'" aria-pressed="'+(b.id===picker.book)+'">'+e(b.short)+'</button>').join('')+'</div>').join('')+'</div>'+
+ const recentRow=recent.length?'<div class="picker-recent"><span class="small-note">Recent (double-click sends)</span>'+recent.map((r,i)=>'<button type="button" class="note-chip" data-action="picker-recent" data-picker-recent="'+i+'" title="Click to preview · Double-click to send">'+e(r.reference)+' <small>'+e(r.translation.toUpperCase())+'</small></button>').join('')+'</div>':'';
+ dialog.innerHTML=dialogHead('Choose a passage','pickerTitle','picker-close','Close passage picker','<input id="pickerFilter" class="input picker-filter" value="'+e(picker.filter)+'" placeholder="Type a book: jn, 1 cor, luku…" aria-label="Filter books" autocomplete="off"><span class="version-badge" title="Bible version chosen in the Bible tab">'+e(tr.toUpperCase())+'</span>')+
+  '<div class="picker-books" role="group" aria-label="Books">'+PICKER_GROUPS.map(([name,sections])=>'<div class="picker-section"><span class="picker-group-name">'+name+'</span>'+books.filter(b=>sections.includes(b.section)).map(b=>'<button type="button" class="book-chip'+(b.id===picker.book?' active':'')+(matches.has(b.id)?'':' dim')+'" data-action="picker-book" data-picker-book="'+b.id+'" title="'+e(b.english+(b.name!==b.english?' · '+b.name:''))+'" aria-pressed="'+(b.id===picker.book)+'">'+e(b.short)+'</button>').join('')+'</div>').join('')+'</div>'+
   '<div class="picker-body"><div><h3>'+(book?e(book.english)+' · chapter':'Chapter')+'</h3><div class="picker-grid" role="group" aria-label="Chapters">'+(book?Array.from({length:book.chapters},(_,i)=>'<button type="button" class="'+(picker.chapter===i+1?'active':'')+'" data-action="picker-chapter" data-picker-chapter="'+(i+1)+'" aria-pressed="'+(picker.chapter===i+1)+'">'+(i+1)+'</button>').join(''):'<p class="small-note">Choose a book.</p>')+'</div></div>'+
   '<div><h3>Verse</h3><div class="picker-grid" role="group" aria-label="Verses">'+(book&&picker.chapter?Array.from({length:versesIn(book.id,picker.chapter,tr)},(_,i)=>{const v=i+1,edge=sel?.start&&((sel.start.chapter===picker.chapter&&sel.start.verse===v)||(sel.end&&sel.end.chapter===picker.chapter&&sel.end.verse===v));return '<button type="button" class="'+(edge?'edge':inRange(picker.chapter,v)?'range':'')+'" data-action="picker-verse" data-picker-verse="'+v+'" aria-pressed="'+inRange(picker.chapter,v)+'">'+v+'</button>';}).join(''):'<p class="small-note">Choose a chapter.</p>')+'</div></div></div>'+
-  '<div class="picker-footer"><strong id="pickerReference">'+e(reference||'No passage chosen')+'</strong><span class="small-note">Click verse to pick (double-click to send, Shift extends range). Shift+Enter sends to screen.</span>'+button('Clear','picker-clear')+'<button class="button primary" data-action="picker-load"'+(reference?'':' disabled')+'>Load preview</button><button class="button send-primary" data-action="picker-send"'+(reference?'':' disabled')+'>'+icon('arrow')+'Send to screen</button></div>'+
-  (recent.length?'<div class="picker-recent"><span class="small-note">Recent (double-click sends)</span>'+recent.map((r,i)=>'<button type="button" class="note-chip" data-action="picker-recent" data-picker-recent="'+i+'" title="Click to preview · Double-click to send">'+e(r.reference)+' <small>'+e(r.translation.toUpperCase())+'</small></button>').join('')+'</div>':'');
+  recentRow+'<p class="small-note picker-hint">Click a verse to pick it, then another for a range. Double-click a verse, or press Shift+Enter, to send.</p><div class="picker-footer"><strong id="pickerReference">'+e(reference||'No passage chosen')+'</strong>'+button('Clear','picker-clear')+'<button class="button" data-action="picker-load"'+(reference?'':' disabled')+'>Load preview</button><button class="button send-primary" id="pickerSend" data-action="picker-send"'+(reference?'':' disabled')+'>'+icon('arrow')+(reference&&!sel?'Send chapter':'Send to screen')+'</button></div>';
  const filter=$('#pickerFilter');
  filter.addEventListener('input',()=>{picker.filter=filter.value;renderPicker();});
  filter.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();const first=matchingBooks(filter.value,1)[0];if(first){picker.book=first.id;picker.chapter=0;picker.selection=null;picker.filter='';renderPicker();dialog.querySelector('[data-picker-chapter]')?.focus();}}});
@@ -2976,7 +3194,7 @@ async function loadPickedReference(reference,translation,send=false){
  const field=$('#referenceLookup');if(field)field.value=reference;
  const base=live.updated,found=await lookupPassage();
  if(!found||!send)return;
- const sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(draft.reference,sent));
+ const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));
 }
 const pickedReference=()=>picker.selection?selectionReference(picker.book,picker.selection):chapterReference(picker.book,picker.chapter);
 // Shift+Enter (or Alt+Enter) anywhere in the picker loads the chosen passage and sends it to the screen.
@@ -3536,15 +3754,14 @@ function sectionKey(s){return s.kind==='verse'&&s.number>=1&&s.number<=9?String(
 // Settings, shared with the phone and kept by the companion.
 function settingRow(id,text,checked){return '<label><input type="checkbox" id="'+id+'" '+(checked?'checked':'')+'> '+text+'</label>';}
 function renderSettings(){
- const s=settings();
- $('#settingsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SETTINGS</span><button class="icon-button" data-action="settings-close" aria-label="Close settings">×</button></div><h2 id="settingsTitle">Settings</h2><p class="small-note">Shared with the phone remote. Saved on this computer as soon as you change them.</p>'+
-  '<section class="settings-group"><h3>Help</h3><p class="small-note">The Getting started list at the top: the setup steps, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section>'+
- '<section class="settings-group"><h3>Songs on screen</h3><p class="small-note">Songs only: Bible verses and text slides are not affected. The saved words never change. The preview updates at once; a song already on screen changes when it is sent again.</p><label>Lines per slide <select id="setLines">'+LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join('')+'</select></label>'+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'</section>'+
- '<section class="settings-group"><h3>Sending</h3><label>One click on a search result <select id="setResultClick"><option value="preview" '+(s.resultClick==='preview'?'selected':'')+'>Shows it in the preview</option><option value="send" '+(s.resultClick==='send'?'selected':'')+'>Sends it to the screen</option></select></label><label>One tap on the phone <select id="setPhoneTap"><option value="select" '+(s.phoneTap==='select'?'selected':'')+'>Selects it</option><option value="send" '+(s.phoneTap==='send'?'selected':'')+'>Sends it to the screen</option></select></label>'+settingRow('setCheckFirst','Songs marked Check first always stop at the preview',s.checkFirst)+'</section>'+
- '<section class="settings-group"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'<div id="projectorSection"></div></section>'+
- '<section class="settings-group"><h3>Song search</h3>'+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs, by title',s.searchFreeShow))+settingRow('setReserve','Include Check first songs',s.searchReserve)+'</section><section class="settings-group" id="songCatalogSection"></section>'+
- '<section class="settings-group" id="standbySection"></section><section class="settings-group" id="quickTextsSection"></section><section class="settings-group" id="obsWsSection"></section><section class="settings-group" id="backupsSection"></section><section class="settings-group" id="diagnosticsSection"></section>'+
- '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Keys</h3>'+keysTable()+'</section><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
+ const s=settings(),field=(text,id,options)=>'<label class="settings-field"><span>'+text+'</span><select id="'+id+'">'+options+'</select></label>';
+ $('#settingsDialog').innerHTML=dialogHead('Settings','settingsTitle','settings-close','Close settings')+'<p class="small-note">Shared with the phone remote. Saved on this computer as soon as you change them.</p><div class="settings-grid">'+
+ '<section class="settings-group settings-wide settings-screens"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'<div id="projectorSection"></div></section>'+
+ '<section class="settings-group"><h3>Sending</h3>'+field('One click on a search result','setResultClick','<option value="preview" '+(s.resultClick==='preview'?'selected':'')+'>Shows it in the preview</option><option value="send" '+(s.resultClick==='send'?'selected':'')+'>Sends it to the screen</option>')+field('One tap on the phone','setPhoneTap','<option value="select" '+(s.phoneTap==='select'?'selected':'')+'>Selects it</option><option value="send" '+(s.phoneTap==='send'?'selected':'')+'>Sends it to the screen</option>')+settingRow('setCheckFirst','Songs marked Check first always stop at the preview',s.checkFirst)+settingRow('setReserve','Include Check first songs in song search',s.searchReserve)+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs in song search, by title',s.searchFreeShow))+'</section>'+
+ '<section class="settings-group"><h3>Songs on screen</h3>'+field('Lines per slide','setLines',LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join(''))+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'<p class="small-note">The saved words never change. A song already on screen changes when it is sent again.</p></section>'+
+ '<section class="settings-group settings-wide" id="songCatalogSection"></section>'+
+ '<section class="settings-group settings-wide" id="standbySection"></section><section class="settings-group settings-wide" id="quickTextsSection"></section><section class="settings-group settings-wide" id="obsWsSection"></section><section class="settings-group settings-wide" id="backupsSection"></section><section class="settings-group settings-wide" id="diagnosticsSection"></section>'+
+ '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Help</h3><p class="small-note">The setup steps for this computer, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section><section class="settings-group settings-wide"><h3>Keys</h3>'+keysTable()+'</section></div><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
  const send=change=>changeSettings(change);
  $('#setLines').addEventListener('change',ev=>send({linesPerSlide:Number(ev.target.value)}));
  $('#setResultClick').addEventListener('change',ev=>send({resultClick:ev.target.value}));
@@ -3638,7 +3855,7 @@ async function openLyricFix(){
   d=document.createElement('dialog');d.id='lyricDialog';d.setAttribute('aria-labelledby','lyricTitle');document.body.append(d);
   d.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();d.querySelector('[data-action=song-fix-save]').click();}});
  }
- d.innerHTML='<div class="dialog-top"><span class="eyebrow">'+e(at.title+' · '+at.section)+'</span><button class="icon-button" data-action="song-fix-close" aria-label="Close">×</button></div><h2 id="lyricTitle">Fix live lyric</h2>'+
+ d.innerHTML=dialogHead('Fix live lyric','lyricTitle','song-fix-close')+'<p class="small-note dialog-context">'+e(at.title+' · '+at.section)+'</p>'+
   '<textarea id="lyricWords" rows="'+Math.min(12,Math.max(4,words.split('\n').length+1))+'" spellcheck="false" aria-label="Words on screen">'+e(words)+'</textarea>'+
   '<p class="small-note">Changes the screen at once, on the same slide'+(entry?', then this show':'')+(songId&&companionReady()?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
   '<div class="timer-actions"><button class="button primary" data-action="song-fix-save" title="Ctrl+Enter">Save and update screen</button>'+button('Cancel','song-fix-close')+'</div>';
@@ -3723,7 +3940,7 @@ document.addEventListener('click',ev=>{
 function openImportGuide(){
  let d=$('#importDialog');if(!d){d=document.createElement('dialog');d.id='importDialog';d.setAttribute('aria-labelledby','importTitle');document.body.append(d);}
  const row=(name,how)=>'<li><strong>'+name+'</strong> '+how+'</li>';
- d.innerHTML='<div class="dialog-top"><span class="eyebrow">SONGS</span><button class="icon-button" data-action="song-import-close" aria-label="Close">×</button></div><h2 id="importTitle">Import songs</h2><p class="small-note">Choose the files from the program you used before. You can choose many files at once (Ctrl+A selects all in a folder). The screen does not change.</p><ul class="import-sources">'+
+ d.innerHTML=dialogHead('Import songs','importTitle','song-import-close')+'<p class="small-note">Choose the files from the program you used before. You can choose many files at once (Ctrl+A selects all in a folder). The screen does not change.</p><ul class="import-sources">'+
   row('EasyWorship 6 or 7:','close EasyWorship first. Open <code>C:\\Users\\Public\\Documents\\Softouch\\EasyWorship\\Default</code>, then the version folder (often v6.1), then Databases, then Data. (Copy the folder and paste it into the address bar at the top of the file window.) Hold Ctrl, click <b>Songs.db</b> and <b>SongWords.db</b>, then Open. <button class="link-button" data-action="copy-url" data-copied="Copied. Paste it into the address bar at the top of the file window." data-url="C:\\Users\\Public\\Documents\\Softouch\\EasyWorship\\Default">Copy folder</button>')+
   row('ProPresenter 6:','the .pro6 files in Documents\\ProPresenter6.')+
   row('SongSelect (CCLI):','the .usr or .txt files you downloaded, usually in Downloads.')+
@@ -3802,7 +4019,7 @@ function openSongEditor(entryId){
  const show=activeShow(library),curKind=itemSummary(draft,deckFor(draft)).kind,existingOne=curKind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
  const replacesInPlace=isNew&&(curKind==='Empty'||!!existingOne),isLiveNow=liveItemId(show)===show.activeSceneId;
  const newNote=existingOne?(isLiveNow?'This item is LIVE (screen stays unchanged until you send). Save song replaces “'+e(existingOne.song.title)+'” in this item with Undo, or choose Save to library only.':'Saves to your song library and replaces “'+e(existingOne.song.title)+'” in this item (no extra item added), or choose Save to library only.'):replacesInPlace?'Saves to your song library and loads into this empty item (no extra item added).':'Saves to your song library and adds to this show, or choose Save to library only.';
- $('#songDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">SONG</span><button class="icon-button" data-action="song-editor-close" aria-label="Close song editor">×</button></div><h2 id="songDialogTitle">'+(fresh?'New song':'Edit song')+'</h2>'+
+ $('#songDialog').innerHTML=dialogHead(fresh?'New song':'Edit song','songDialogTitle','song-editor-close','Close song editor')+
   '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isLibrary?'Fix the words and press Save. It changes your song library and marks the song as checked; songs already in a show keep their copy.':isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':catalogSong(song)?'This song is from the connected song catalog. Your changes are kept in this show only.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
   '<div class="field-row"><div>'+label('Title','songTitle')+input('songTitle',fresh?'':song.title,'maxlength="200" placeholder="The song\'s title"')+'</div><div>'+label('Author','songAuthor')+input('songAuthor',song.meta.author||song.meta.artist||'','maxlength="300"')+'</div></div>'+
   '<div class="field-row"><div>'+label('Copyright','songCopyright')+input('songCopyright',song.meta.copyright||'','maxlength="300"')+'</div><div>'+label('CCLI song number','songCcli')+input('songCcli',song.meta.ccli||'','maxlength="30"')+'</div></div>'+
@@ -3966,7 +4183,7 @@ async function loadGraphicsAssets(){
  catch(err){graphicsAssetError=err.message||'The image list could not be loaded.';}
 }
 async function openGraphics(){
- if(!isLocal){$('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div><p class="hint">Graphics use images stored by the local companion. Open the local studio to set them up.</p>';$('#graphicsDialog').showModal();return;}
+ if(!isLocal){$('#graphicsDialog').innerHTML=dialogHead('Graphics','graphicsTitle','graphics-close')+'<p class="hint">Graphics use images stored by the local companion. Open the local studio to set them up.</p>';$('#graphicsDialog').showModal();return;}
  graphicsDraft=cleanGraphics(live.graphics);previewBackground=false;savedEditing='';savedForm={kind:'logo',name:''};graphicsSetupOpen=null;
  await loadGraphicsAssets();renderGraphicsPanel();if(!$('#graphicsDialog').open)$('#graphicsDialog').showModal();
  // The preview's ticker can only be measured once it can be seen.
@@ -3975,27 +4192,31 @@ async function openGraphics(){
 function renderGraphicsPanel(){
  const air=cleanGraphics(live.graphics),g=graphicsDraft||air,opts=(list,value,names)=>list.map(x=>'<option value="'+x+'" '+(x===value?'selected':'')+'>'+(names?.[x]||(x.charAt(0).toUpperCase()+x.slice(1)).replace('-',' '))+'</option>').join('');
  const assetOpts=value=>'<option value="">None</option>'+(value&&!graphicsAssets.some(a=>a.id===value)?'<option value="'+value+'" selected>Current image</option>':'')+graphicsAssets.map(a=>'<option value="'+a.id+'" '+(a.id===value?'selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('');
- const num=(id,label,value,[min,max])=>'<label class="graphics-num">'+label+' <input class="input" id="'+id+'" type="number" min="'+min+'" max="'+max+'" value="'+e(value)+'"></label>';
+ const field=(name,control,cls='')=>'<label class="graphics-field '+cls+'"><span>'+name+'</span>'+control+'</label>';
+ const num=(id,name,value,[min,max],cls='')=>field(name,'<input class="input" id="'+id+'" type="number" min="'+min+'" max="'+max+'" value="'+e(value)+'">',cls);
+ const place=(id,name,value)=>field('Position','<select id="'+id+'" aria-label="'+name+' position">'+opts(GRAPHICS_POSITIONS,value)+'</select>');
+ const check=(id,name,on)=>'<label class="graphics-check"><input id="'+id+'" type="checkbox" '+(on?'checked':'')+'> '+name+'</label>';
  // A ticker that has run all its passes is still switched on, but nothing shows, so it offers Show again.
  const shownNow=el=>el==='ticker'?tickerShowing(air.ticker,serverNow()):air[el].visible;
  const toggle=(el,name)=>{const shown=shownNow(el);return '<button class="button'+(shown?' active':'')+'" data-action="graphics-'+(shown?'hide':'show')+'" data-graphics-el="'+el+'" aria-label="'+(shown?'Hide ':'Show ')+name+' on the graphics output">'+(shown?'Hide ':'Show ')+name+'</button>';};
  const offObs=el=>el==='timer'&&air.timer.onObs&&!air.timer.savedId&&!cleanTimer(live.timer).onObs;
  const places=el=>[air[el].onScreen&&'projector',air[el].onObs&&!offObs(el)&&'OBS'].filter(Boolean).join(' and ');
- const row=(title,el,body)=>'<fieldset class="graphics-row"><legend>'+title+' '+toggle(el,title.toLowerCase())+(shownNow(el)&&places(el)?' <span class="graphics-on">on: '+places(el)+'</span>':'')+(air[el].visible&&offObs(el)?' <span class="graphics-off">hidden from OBS by the Timer settings</span> <button class="button" data-action="timer">Timer settings</button>':'')+'</legend>'+body+'<div class="field-row graphics-places"><span>Show on</span><label><input id="'+graphicsIds[el]+'OnScreen" type="checkbox" '+(g[el].onScreen?'checked':'')+'> Projector</label><label><input id="'+graphicsIds[el]+'OnObs" type="checkbox" '+(g[el].onObs?'checked':'')+'> OBS</label></div></fieldset>';
- const margins=(id,item)=>num(id+'Margin','From the side',item.margin,GRAPHICS_LIMITS.margin)+num(id+'MarginY','From the top or bottom',item.marginY,GRAPHICS_LIMITS.marginY);
+ const row=(title,el,body)=>'<section class="graphics-card-panel'+(shownNow(el)?' on':'')+'"><div class="graphics-card-head"><strong>'+title+'</strong><span class="graphics-status">'+(!shownNow(el)?'Off':'LIVE'+(places(el)?' · '+places(el):''))+'</span>'+(air[el].visible&&offObs(el)?'<span class="graphics-off">Hidden from OBS by the Timer settings</span><button class="button" data-action="timer">Timer settings</button>':'')+toggle(el,title.toLowerCase())+'</div>'+body+'<div class="graphics-places"><span>Show on</span>'+check(graphicsIds[el]+'OnScreen','Projector',g[el].onScreen)+check(graphicsIds[el]+'OnObs','OBS',g[el].onObs)+'</div></section>';
+ const margins=(id,item)=>num(id+'Margin','Side gap (px)',item.margin,GRAPHICS_LIMITS.margin)+num(id+'MarginY','Edge gap (px)',item.marginY,GRAPHICS_LIMITS.marginY);
  const saved=settings().savedGraphics||[],editing=saved.find(s=>s.id===savedEditing);
- const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,label,max)=>'<label class="graphics-text">'+label+' <input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'"></label>';
-  return row(title,kind,'<div class="field-row">'+text('Title',first,GRAPHICS_LIMITS.titleLength)+text('Subtitle',second,GRAPHICS_LIMITS.subtitleLength)+'</div><div class="field-row"><select id="'+id+'Position" aria-label="'+title+' position">'+opts(GRAPHICS_POSITIONS,w.position)+'</select>'+margins(id,w)+num(id+'Size','Size %',w.size,GRAPHICS_LIMITS.cardSize)+num(id+'AutoHide','Auto-hide (s)',w.autoHideSeconds,GRAPHICS_LIMITS.autoHideSeconds)+'<label><input id="'+id+'Box" type="checkbox" '+(w.box?'checked':'')+'> Box</label><input id="'+id+'Color" type="color" value="'+w.color+'" aria-label="'+title+' box colour"></div>');};
- $('#graphicsDialog').innerHTML='<div class="dialog-top"><span class="eyebrow">GRAPHICS</span><button class="icon-button" data-action="graphics-close" aria-label="Close">×</button></div>'+
-  '<h2 id="graphicsTitle">Graphics</h2><p class="small-note">A logo, the timer, a title, a name, a full-screen picture and a ticker. Tick where each one shows: on the projector, in OBS, or both.</p>'+
-  (saved.length?'<div data-saved-graphics="edit"></div>':'')+'<details id="graphicsSetup" '+(graphicsSetupOpen??!saved.length?'open':'')+'><summary>'+(saved.length?'Set up or add a graphic':'Set up a graphic, then save it to switch it on and off with one press')+'</summary><div id="graphicsPreview" class="stage-frame lower-preview graphics-preview" aria-label="Preview of these settings; the checkerboard is transparent"></div><p class="small-note">Drag anything in the picture to place it. It snaps to the middle.</p><p id="graphicsError" class="small-note status-error" aria-live="polite"></p>'+(graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
-  row('Logo','logo','<div class="field-row"><select id="gLogoAsset" aria-label="Logo image">'+assetOpts(g.logo.assetId)+'</select>'+button('Upload','graphics-upload-logo','upload')+'</div><div class="field-row"><select id="gLogoPosition" aria-label="Logo position">'+opts(GRAPHICS_POSITIONS,g.logo.position)+'</select>'+num('gLogoSize','Size',g.logo.size,GRAPHICS_LIMITS.logoSize)+margins('gLogo',g.logo)+num('gLogoOpacity','Opacity %',g.logo.opacity,GRAPHICS_LIMITS.opacity)+'</div>')+
-  row('Timer','timer','<div class="field-row"><select id="gTimerPosition" aria-label="Timer position">'+opts(GRAPHICS_POSITIONS,g.timer.position)+'</select>'+num('gTimerSize','Size',g.timer.size,GRAPHICS_LIMITS.timerSize)+margins('gTimer',g.timer)+'<label><input id="gTimerHide" type="checkbox" '+(g.timer.hideAtZero?'checked':'')+'> Hide at 0:00</label>'+num('gTimerMinutes','Minutes when saved',g.timer.minutes,GRAPHICS_LIMITS.minutes)+'</div><div class="field-row">'+button('Start','graphics-timer-start')+button('Pause','graphics-timer-pause')+button('Reset','graphics-timer-reset')+'<span class="small-note" id="gTimerState"></span></div>'+tip('The same clock as the slide timer; set its duration and look in Timer. Turn off the slide timer overlay so OBS does not show it twice.'))+
-  row('Background','background','<div class="field-row"><select id="gBgKind" aria-label="Background type">'+opts(['color','image'],g.background.kind,{color:'Color',image:'Image'})+'</select><input id="gBgColor" type="color" value="'+g.background.color+'" aria-label="Background color"><select id="gBgAsset" aria-label="Background image">'+assetOpts(g.background.assetId)+'</select>'+button('Upload','graphics-upload-background','upload')+'<label><input id="gBgPreview" type="checkbox" '+(previewBackground?'checked':'')+'> Preview background</label></div>'+tip('A holding screen that covers everything under it. It stays off until you press Show.'))+
+ const words=(title,kind,first,second)=>{const id=wordsFields[kind],w=g[kind],text=(key,name,max)=>field(name,'<input class="input" id="'+id+key+'" maxlength="'+max+'" value="'+e(w[key.toLowerCase()])+'">','half');
+  return row(title,kind,'<div class="graphics-grid">'+text('Title',first,GRAPHICS_LIMITS.titleLength)+text('Subtitle',second,GRAPHICS_LIMITS.subtitleLength)+place(id+'Position',title,w.position)+num(id+'Size','Size (%)',w.size,GRAPHICS_LIMITS.cardSize)+margins(id,w)+num(id+'AutoHide','Auto-hide (s)',w.autoHideSeconds,GRAPHICS_LIMITS.autoHideSeconds)+field('Box color','<input id="'+id+'Color" type="color" value="'+w.color+'" aria-label="'+title+' box color">')+check(id+'Box','Box behind the words',w.box)+'</div>');};
+ $('#graphicsDialog').innerHTML=dialogHead('Graphics','graphicsTitle','graphics-close')+
+  (saved.length?'<div data-saved-graphics="edit"></div>':'')+'<details id="graphicsSetup" '+(!saved.length||graphicsSetupOpen?'open':'')+'><summary'+(saved.length?'':' hidden')+'>Set up or add a graphic</summary><div class="graphics-layout"><div class="graphics-side"><div id="graphicsPreview" class="stage-frame lower-preview graphics-preview" aria-label="Preview of these settings; the checkerboard is transparent"></div><p class="small-note">Drag anything in the picture to place it. It snaps to the middle.</p><p id="graphicsError" class="small-note status-error" aria-live="polite"></p>'+(graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
+  '<div class="saved-form"><strong>'+(editing?'Change “'+e(editing.name)+'”':'Save to the list')+'</strong><select id="gSavedKind" aria-label="Which graphic to save" '+(editing?'disabled':'')+'>'+graphicsEls.map(kind=>'<option value="'+kind+'" '+(kind===savedForm.kind?'selected':'')+'>'+KIND_NAMES[kind]+'</option>').join('')+'</select><input class="input" id="gSavedName" maxlength="60" placeholder="Name, such as Church logo" aria-label="Name in the list" value="'+e(savedForm.name)+'">'+button(editing?'Save changes':'Save to list','graphics-saved-save')+(editing?button('Cancel','graphics-saved-cancel'):'')+'</div>'+
+  '<div class="timer-actions"><button class="button primary" data-action="graphics-apply" title="Send these settings; elements that are on air update, nothing is shown or hidden">Apply settings</button>'+button('Open graphics window','graphics-window')+'</div><p class="small-note">Apply updates graphics that are already on. Show and Hide switch each one.</p></div><div class="graphics-cards">'+
+  row('Logo','logo','<div class="graphics-grid five">'+field('Image','<select id="gLogoAsset" aria-label="Logo image">'+assetOpts(g.logo.assetId)+'</select>','wide')+button('Upload','graphics-upload-logo','upload')+place('gLogoPosition','Logo',g.logo.position)+num('gLogoSize','Width (px)',g.logo.size,GRAPHICS_LIMITS.logoSize)+margins('gLogo',g.logo)+num('gLogoOpacity','Opacity (%)',g.logo.opacity,GRAPHICS_LIMITS.opacity)+'</div>')+
+  row('Timer','timer','<div class="graphics-grid">'+place('gTimerPosition','Timer',g.timer.position)+num('gTimerSize','Text size (px)',g.timer.size,GRAPHICS_LIMITS.timerSize)+margins('gTimer',g.timer)+num('gTimerMinutes','Countdown (min)',g.timer.minutes,GRAPHICS_LIMITS.minutes,savedForm.kind==='timer'?'':'only-saved')+check('gTimerHide','Hide at 0:00',g.timer.hideAtZero)+'</div><div class="graphics-clock">'+button('Start','graphics-timer-start')+button('Pause','graphics-timer-pause')+button('Reset','graphics-timer-reset')+'<span class="small-note" id="gTimerState"></span>'+tip('The same clock as the slide timer; set its duration and look in Timer. Turn off the slide timer overlay so OBS does not show it twice.')+'</div>')+
+  row('Background','background','<div class="graphics-grid">'+field('Type','<select id="gBgKind" aria-label="Background type">'+opts(['color','image'],g.background.kind,{color:'Color',image:'Image'})+'</select>')+field('Color','<input id="gBgColor" type="color" value="'+g.background.color+'" aria-label="Background color">')+field('Image','<select id="gBgAsset" aria-label="Background image">'+assetOpts(g.background.assetId)+'</select>')+button('Upload','graphics-upload-background','upload')+check('gBgPreview','Show in the preview',previewBackground)+'</div><p class="small-note">A holding screen that covers everything under it. It stays off until you press Show.</p>')+
   words('Title card','card','Title','Subtitle')+words('Name','name','Name','Role or second line')+
-  row('Ticker','ticker','<div class="field-row"><label class="graphics-text">Words <input class="input" id="gTickerText" maxlength="'+GRAPHICS_LIMITS.tickerLength+'" placeholder="Such as: You are welcome to our service" value="'+e(g.ticker.text)+'"></label></div><div class="field-row"><select id="gTickerPosition" aria-label="Ticker position">'+opts(['bottom','top'],g.ticker.position)+'</select><select id="gTickerPasses" aria-label="How many times it runs">'+[1,2,3,5,10,0].map(n=>'<option value="'+n+'" '+(String(n)===String(g.ticker.passes)?'selected':'')+'>Runs '+tickerRuns(n)+'</option>').join('')+'</select>'+num('gTickerSpeed','Speed',g.ticker.speed,GRAPHICS_LIMITS.tickerSpeed)+num('gTickerSize','Size %',g.ticker.size,GRAPHICS_LIMITS.tickerSize)+'<input id="gTickerColor" type="color" value="'+g.ticker.color+'" aria-label="Ticker band colour"></div>'+tip('Words that scroll from right to left in a band, like the news. It runs the times chosen and then goes away by itself. Titles, names and the lower third move up out of its way while it runs. Speed is pixels a second: 120 is easy to read. The phone can send a quick one too.'))+
-  '<div class="saved-form"><strong>'+(editing?'Change “'+e(editing.name)+'”':'Save to the list')+'</strong><select id="gSavedKind" aria-label="Which graphic to save" '+(editing?'disabled':'')+'>'+graphicsEls.map(kind=>'<option value="'+kind+'" '+(kind===savedForm.kind?'selected':'')+'>'+KIND_NAMES[kind]+'</option>').join('')+'</select><input class="input" id="gSavedName" maxlength="60" placeholder="Name, such as Church logo" aria-label="Name in the list" value="'+e(savedForm.name)+'">'+button(editing?'Save changes':'Save to list','graphics-saved-save','','primary')+(editing?button('Cancel','graphics-saved-cancel'):'')+'</div>'+
-  '<div class="timer-actions"><button class="button primary" data-action="graphics-apply" title="Send these settings; elements that are on air update, nothing is shown or hidden">Apply settings</button>'+button('Open graphics window','graphics-window')+'<button class="button" data-action="graphics-clean" title="Take images that the graphics and the shows in this studio do not use out of the image library. Their files are kept, so shows saved elsewhere still show them.">Remove unused from image library</button></div></details>';
+  row('Ticker','ticker','<div class="graphics-grid">'+field('Words','<input class="input" id="gTickerText" maxlength="'+GRAPHICS_LIMITS.tickerLength+'" placeholder="Such as: You are welcome to our service" value="'+e(g.ticker.text)+'">','full')+field('Position','<select id="gTickerPosition" aria-label="Ticker position">'+opts(['bottom','top'],g.ticker.position)+'</select>')+field('Runs','<select id="gTickerPasses" aria-label="How many times it runs">'+[1,2,3,5,10,0].map(n=>'<option value="'+n+'" '+(String(n)===String(g.ticker.passes)?'selected':'')+'>'+tickerRuns(n).replace(/^./,c=>c.toUpperCase())+'</option>').join('')+'</select>')+num('gTickerSpeed','Speed (px/s)',g.ticker.speed,GRAPHICS_LIMITS.tickerSpeed)+num('gTickerSize','Size (%)',g.ticker.size,GRAPHICS_LIMITS.tickerSize)+field('Band color','<input id="gTickerColor" type="color" value="'+g.ticker.color+'" aria-label="Ticker band color">')+'</div>'+tip('Words that scroll from right to left in a band, like the news. It runs the times chosen and then goes away by itself. Titles, names and the lower third move up out of its way while it runs. A speed of 120 is easy to read. The phone can send a quick one too.'))+
+  '</div></div></details><div class="graphics-foot"><button class="button" data-action="graphics-clean" title="Take images that the graphics and the shows in this studio do not use out of the image library. Their files are kept, so shows saved elsewhere still show them.">Remove unused images</button></div>';
+ $('#gSavedKind').addEventListener('change',ev=>$('#gTimerMinutes').closest('.graphics-field').classList.toggle('only-saved',ev.target.value!=='timer'));
  for(const el of $('#graphicsSetup').querySelectorAll('input,select'))el.addEventListener('input',previewGraphics);
  $('#graphicsPreview').addEventListener('pointerdown',dragGraphic);
  $('#graphicsSetup').addEventListener('toggle',()=>startTickers($('#graphicsPreview')));
@@ -4247,8 +4468,7 @@ async function dispatchQuickText({id,label,heading,body,target}){
 function openTemplateDialog(preset,blanks){
  const d=$('#templateDialog');if(!d)return dispatchQuickText(preset);
  const defTarget=QUICK_TEXT_TARGETS.includes(preset?.target)?preset.target:'slide';
- d.innerHTML='<div class="dialog-top"><span class="eyebrow">QUICK TEMPLATE</span><button class="icon-button" type="button" data-tpl="close" aria-label="Close">×</button></div>'+
-  '<h2 id="templateTitle">'+e(preset.label||'Fill in template')+'</h2>'+
+ d.innerHTML='<div class="dialog-top"><h2 id="templateTitle">'+e(preset.label||'Fill in template')+'</h2><button class="icon-button" type="button" data-tpl="close" aria-label="Close">×</button></div>'+
   '<form id="templateForm">'+blanks.map((name,i)=>'<label class="label" for="tplField'+i+'">'+e(name.charAt(0).toUpperCase()+name.slice(1))+'</label><input class="input" id="tplField'+i+'" data-tpl-name="'+e(name)+'" maxlength="120" autocomplete="off" required>').join('')+
   '<label class="label" for="tplTarget">Send to</label><select id="tplTarget" class="input"><option value="slide"'+(defTarget==='slide'?' selected':'')+'>Full screen slide</option><option value="ticker"'+(defTarget==='ticker'?' selected':'')+'>Scrolling ticker</option><option value="stage"'+(defTarget==='stage'?' selected':'')+'>Stage display only</option></select>'+
   '<p id="tplPreview" class="small-note"></p>'+

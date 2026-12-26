@@ -18,7 +18,7 @@ const tracked=String(git(['ls-tree','-r','--name-only',commit])).split('\n').fil
 const top=['package.json','README.md','LICENSE','THIRD_PARTY_NOTICES.md','server.mjs','apibible.mjs','bibles.mjs','psalm-titles.json','ziputil.mjs','remote-server.mjs','remote-content.mjs','projector.mjs','song-search.mjs','song-store.mjs','song-catalog.mjs','song-search-worker.mjs','bible-search.mjs','listen.mjs','listen-worker.mjs','easyworship.mjs','notices.mjs','updates.mjs','obs-ws.mjs','diagnostics.mjs','service-log.mjs','Start Wordlight.cmd','Stop Wordlight.cmd',
  // Start and Stop Wordlight.cmd run the launcher with crash recovery from tools/launcher.
  'tools/launcher/run.cmd','tools/launcher/start.mjs','tools/launcher/supervisor.mjs','tools/launcher/shared.mjs','tools/launcher/update.mjs'];
-const names=[...top,...tracked.filter(n=>/^dist\/[^/]+\.(html|css|js|mjs)$/.test(n)).sort()];
+const names=[...top,...tracked.filter(n=>/^dist\/[^/]+\.(html|css|js|mjs|woff2)$/.test(n)).sort()];
 const files={};
 for(const name of names){
  if(!tracked.includes(name))throw new Error(name+' is not in '+commit+'; nothing was built.');

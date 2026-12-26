@@ -638,7 +638,13 @@ test('Studio 2.0: rich slide customizer, Markdown toolbar, presets, double-click
  await run("document.querySelector('#blackout').click()");
  await until("document.querySelector('#liveLabel').textContent==='BLACK'&&document.querySelector('#blackout').classList.contains('on')",'phone shows BLACK badge on blackout');
  await run("document.querySelector('#blank').click()");
- await until("document.querySelector('#liveLabel').textContent==='LIVE'",'phone restores LIVE slide');
+ await until("document.querySelector('#liveLabel').textContent==='SENT · No output'",'phone honestly reports SENT · No output when no screen is open');
+ {
+  const outAc=new AbortController();
+  fetch(site+'api/events?view=output',{signal:outAc.signal}).catch(()=>{});
+  try{await until("document.querySelector('#liveLabel').textContent==='LIVE'",'phone shows LIVE once an output is open');}
+  finally{outAc.abort();}
+ }
  // Unlabeled custom standby (label:'') still inserts Standby: Custom option instead of colliding with Black (Neon N9).
  const customLive=(await (await fetch(site+'api/state')).json()).live;
  await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...customLive,updated:Date.now()+15,blank:true,blankBlack:false,standby:{id:'',label:'',assetId,obsScene:''}}})});

@@ -6,16 +6,16 @@ export const REFERENCE_SIZE={min:24,max:90,default:58},LOWER_REFERENCE_SIZE={min
 const sizeIn=(v,limits)=>v===''||v==null||!Number.isFinite(Number(v))?limits.default:Math.round(Math.max(limits.min,Math.min(limits.max,Number(v))));
 export function referenceSize(v){return sizeIn(v,REFERENCE_SIZE);}
 export function lowerReferenceSize(v){return sizeIn(v,LOWER_REFERENCE_SIZE);}
-export const FONTS={serif:{name:'Georgia',css:"Georgia,serif"},sans:{name:'Segoe UI',css:"'Segoe UI',sans-serif"},arial:{name:'Arial',css:"Arial,sans-serif"},verdana:{name:'Verdana',css:"Verdana,sans-serif"},trebuchet:{name:'Trebuchet MS',css:"'Trebuchet MS',sans-serif"},times:{name:'Times New Roman',css:"'Times New Roman',serif"},palatino:{name:'Palatino',css:"'Palatino Linotype',Palatino,serif"},mono:{name:'Courier New',css:"'Courier New',monospace"}};
+export const FONTS={serif:{name:'Noto Serif (Bundled)',css:"'Wordlight Serif',Georgia,serif"},sans:{name:'Inter (Bundled)',css:"'Wordlight Sans','Segoe UI',sans-serif"},arial:{name:'Arial (system)',css:"Arial,sans-serif"},verdana:{name:'Verdana (system)',css:"Verdana,sans-serif"},trebuchet:{name:'Trebuchet MS (system)',css:"'Trebuchet MS',sans-serif"},times:{name:'Times New Roman (system)',css:"'Times New Roman',serif"},palatino:{name:'Palatino (system)',css:"'Palatino Linotype',Palatino,serif"},mono:{name:'Courier New (system)',css:"'Courier New',monospace"}};
 export const THEMES = {
- midnight:{name:'Midnight',bg:'#141e29',fg:'#f4eedf',accent:'#e6c68a',glow:'#4e596c66',line:'#e5d4ab33',line2:'#e5d4ab08',line3:'#e5d4ab04'},
+ midnight:{name:'Midnight',bg:'#141e29',fg:'#f4eedf',accent:'#9fc3e6',glow:'#4e596c66',line:'#cbd5e133',line2:'#cbd5e10a',line3:'#cbd5e105'},
  obsidian:{name:'Obsidian',bg:'#0b0f17',fg:'#f1f5f9',accent:'#38bdf8',glow:'#1e3a5f66',line:'#38bdf833',line2:'#38bdf80a',line3:'#38bdf805'},
  cobalt:{name:'Sanctuary Blue',bg:'#0f2342',fg:'#f4f7fb',accent:'#60a5fa',glow:'#2563eb55',line:'#93c5fd33',line2:'#93c5fd0a',line3:'#93c5fd05'},
- forest:{name:'Olive grove',bg:'#163b31',fg:'#f2efdf',accent:'#d8c98b',glow:'#7a906a55',line:'#d6deaa33',line2:'#d6deaa08',line3:'#d6deaa04'},
+ forest:{name:'Olive Grove',bg:'#163b31',fg:'#f2efdf',accent:'#86d3b5',glow:'#7a906a55',line:'#a7d3b033',line2:'#a7d3b00a',line3:'#a7d3b005'},
  ember:{name:'Crimson Slate',bg:'#1c1218',fg:'#f8f3f4',accent:'#f472b6',glow:'#9d174d55',line:'#f9a8d433',line2:'#f9a8d40a',line3:'#f9a8d405'},
  plum:{name:'Evening',bg:'#2a2033',fg:'#f2e9de',accent:'#e6b8aa',glow:'#936e8655',line:'#e2b8aa33',line2:'#e2b8aa08',line3:'#e2b8aa04'},
  alabaster:{name:'Alabaster',bg:'#f3f6fa',fg:'#111827',accent:'#0284c7',glow:'#bae6fd55',line:'#0284c733',line2:'#0284c70a',line3:'#0284c705'},
- parchment:{name:'Parchment',bg:'#eee4cd',fg:'#423c30',accent:'#8b5b31',glow:'#c3a26844',line:'#67472833',line2:'#67472808',line3:'#67472804'}
+ parchment:{name:'Parchment',bg:'#eee4cd',fg:'#423c30',accent:'#8b5b31',glow:'#b5a69033',line:'#67472833',line2:'#67472808',line3:'#67472804'}
 };
 export const DEFAULT = {
  schema:1,title:'New show',reference:'John 1:1',translation:'KJV',
@@ -318,8 +318,8 @@ export function nextHighlightColor(d){
  const palette=highlightPalette(d);
  return palette.find(h=>!used.has(h.color))?.color||palette[d.notes.length%palette.length].color;
 }
-export function highlightSegments(text,entries,fallback='#e6c68a'){
- const defaultColor=safeColor(fallback)||'#e6c68a';
+export function highlightSegments(text,entries,fallback='#38bdf8'){
+ const defaultColor=safeColor(fallback)||'#38bdf8';
  const highlights=(Array.isArray(entries)?entries:[]).map(h=>typeof h==='string'?{word:h,color:defaultColor}:h)
  .filter(h=>h&&typeof h.word==='string'&&h.word.trim())
  .map(h=>({word:h.word.trim(),color:safeColor(h.color)||defaultColor,emphasis:safeEmphasis(h.emphasis),bold:!!h.bold,italic:!!h.italic})).sort((a,b)=>b.word.length-a.word.length);
@@ -343,7 +343,7 @@ export function highlightSegments(text,entries,fallback='#e6c68a'){
 }
 
 export function safeEmphasis(v){return ['highlight','underline','text','outline','none'].includes(v)?v:'highlight';}
-export function contrastInk(color){const hex=safeColor(color)||'#e6c68a';const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);const l=.2126*c[0]+.7152*c[1]+.0722*c[2];return (l+.05)/.05>=1.05/(l+.05)?'#000000':'#ffffff';}
+export function contrastInk(color){const hex=safeColor(color)||'#38bdf8';const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);const l=.2126*c[0]+.7152*c[1]+.0722*c[2];return (l+.05)/.05>=1.05/(l+.05)?'#000000':'#ffffff';}
 const numberIn=(v,min,max,fallback)=>Math.max(min,Math.min(max,Number(v)||fallback));
 export const TEXT_LAYOUTS=['title','content','quote','split','statement','list','image-left','image-right','announce'];
 export const HEADER_STYLES=['plain','banner','pill','bar','underline'];

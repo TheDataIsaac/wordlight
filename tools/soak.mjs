@@ -53,7 +53,7 @@ try{
   const t0=performance.now(),r=await post({live:next,base:current});
   took.push(performance.now()-t0);
   const answer=await r.json().catch(()=>({}));
-  if(!r.ok)refused++;if(answer.superseded)superseded++;else if(r.ok)current=next.updated;if(answer.saveFailed)unsaved++;
+  if(!r.ok)refused++;if(answer.superseded)superseded++;else if(r.ok)current=Number(answer.updated||next.updated);if(answer.saveFailed)unsaved++;
   // Every 50 sends, a late send made from an older screen (a slow lookup, a phone tap): it must be refused, screen unchanged.
   if(i%50===25){staleSent++;const late=await (await post({live:{...next,index:0,updated:current+1},base:current-1})).json().catch(()=>({}));
    const now=(await (await fetch(base+'/api/state?only=live')).json()).live;if(late.superseded&&Number(now.updated)===current)staleTook++;}

@@ -1,12 +1,17 @@
 // Phone remote page. It is a controller: it sends what was typed or tapped, and Wordlight on the laptop finds the text,
 // builds the screen and sends it out. Live updates arrive over one event stream that reconnects on its own; closing the
-// phone or losing Wi-Fi never changes the screen. Browsing never changes the screen; only Send, Go, a tap in Slides and
-// the controls at the bottom do. A song result opens with one tap and has its own Send button. Everywhere else one tap
+// phone or losing Wi-Fi never changes the screen. Browsing never changes the screen; only Send, a tap in Slides and
+// the controls on the live card and at the bottom do. A song result opens with one tap and has its own Send button. Everywhere else one tap
 // previews (picks) and a double tap sends at once: verses, song parts, show items and slides, and saved texts.
 import {timerSigned,timerState,formatTimer} from './remote/timer.mjs';
 import {highlightRanges} from './remote/phonetic.mjs';
 const $=id=>document.getElementById(id);
+// True only while the live stream is delivering: set by a screen that arrives on it, cleared as soon as it drops. Without
+// it the phone shows the last screen it heard of, and never says that screen is on air.
+let streamConnected=false;
 let live=null,clockOffset=0,events=null,busy=false,shows=[],picked=null,messageTimer,retryTimer,books=[],versions=[],versionsLoaded=false,tab='bible',deckShown='';
+// Which run of Wordlight the live screen came from, the run before it, and the newest output counts heard from it (see mergeLive).
+let lastSessionId='',pastSessionId='',lastOutputsRev=0;
 const browse={showId:'',sceneId:'',offset:0,total:0};
 let songSettings={phoneTap:'select',checkFirst:true};
 const pickState={bookId:'',chapter:0};
@@ -17,7 +22,8 @@ const save=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}ca
 // crypto.randomUUID needs HTTPS; getRandomValues works on a plain LAN address.
 function commandId(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}
 function say(text){$('message').textContent=text;clearTimeout(messageTimer);messageTimer=setTimeout(()=>{$('message').textContent='';},4000);}
-function setConnection(ok,text){const el=$('connection');el.textContent=text||(ok?'Connected':'Reconnecting…');el.className='connection '+(ok?'ok':'bad');}
+function setConnection(ok,text){const el=$('connection');el.textContent=text||(ok?'Connected':'Reconnecting…');el.className='connection '+(ok?'ok':'bad');if(!ok)streamLost();}
+function streamLost(){if(!streamConnected)return;streamConnected=false;if(live){paintTally();paintStandby();}}
 function element(tag,className,text){const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=text;return el;}
 // A double tap is two taps on the same thing (the same key) within the window. Keys name what was tapped, not the
 // button, so a list that is drawn again between the two taps still counts them as one double tap.
@@ -36,7 +42,7 @@ function applyTheme(name){
  document.documentElement.dataset.theme=light?'light':'dark';
  $('themeToggle').textContent=light?'Dark':'Light';
  $('themeToggle').setAttribute('aria-label',light?'Switch to the dark look':'Switch to the light look');
- document.querySelector('meta[name="theme-color"]')?.setAttribute('content',light?'#f4f6f9':'#0f141b');
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content',light?'#ffffff':'#131922');
 }
 function savedTheme(){try{return localStorage.getItem(THEME_KEY)==='light'?'light':'dark';}catch{return 'dark';}}
 applyTheme(savedTheme());
@@ -61,7 +67,7 @@ async function request(path,body,waitMs=6000){
 
 // ---- Views ----
 function showLogin(){
- stopOpeningSong();events?.close();events=null;live=null;
+ stopOpeningSong();events?.close();events=null;live=null;lastSessionId='';pastSessionId='';lastOutputsRev=0;
  $('remote').hidden=true;$('signOut').hidden=true;$('sendBar').hidden=true;$('controls').hidden=true;$('login').hidden=false;
  setConnection(false,'Signed out');
 }
@@ -101,34 +107,94 @@ function showTab(name){
 for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>showTab(b.dataset.tab));
 
 // ---- Live slide ----
-function applyLive(summary,trust=false){
- if(!summary||typeof summary.updated!=='number')return;
- // A slow command reply must not replace a newer screen that already arrived on the live stream. A new stream and a
- // refusal are the companion's word, even if older: it may have restarted from the last save.
- if(live&&!trust&&summary.updated<live.updated)return;
- live=summary;clockOffset=summary.serverNow-Date.now();
- const sb=live.standby||{},blankNow=!!(live.blank||!live.count),textCleared=!!(!blankNow&&live.clearText);
+// What the audience can see now. Only 'live' is red, and only when the laptop has just said an open output shows the slide.
+// 'stale': the live stream is down, so this is the last screen heard of. 'unknown': the laptop has not said which outputs
+// are open. 'unseen': outputs are open but none shows the slide, such as an OBS lower third that is off. 'none': none open.
+function airState(live,connected){
+ if(!connected)return 'stale';
+ if(!live||live.blank||!live.count)return 'hidden';
+ if(live.clearText)return 'cleared';
+ const o=live.outputs;
+ if(!o)return 'unknown';
+ if(o.screen>0||(o.obsLower>0&&live.lowerThird))return 'live';
+ return o.total>0?'unseen':'none';
+}
+const AIR_BADGE={stale:'LAST KNOWN',hidden:'HIDDEN',cleared:'CLEARED',unknown:'SENT',unseen:'SENT',none:'SENT',live:'LIVE'};
+const AIR_LABEL={...AIR_BADGE,unseen:'SENT · Not showing',none:'SENT · No output'};
+const AIR_CAUTION=['cleared','unknown','unseen','none'];
+function paintOnAir(badge){
+ const air=airState(live,streamConnected);
+ badge.textContent=AIR_BADGE[air];badge.classList.toggle('stale',air==='stale');badge.classList.toggle('caution',AIR_CAUTION.includes(air));badge.classList.toggle('hidden-screen',air==='hidden');
+}
+// Every on-air mark on the page: the live card's badge and rim, the lower third's light and the marks in the lists. Painted
+// for each new screen, and again when the stream drops.
+function paintTally(){
+ const sb=live.standby||{},blankNow=!!(live.blank||!live.count),textCleared=!blankNow&&!!live.clearText,air=airState(live,streamConnected),stale=air==='stale',caution=AIR_CAUTION.includes(air);
  const standbyShowing=!!(blankNow&&!live.blankBlack&&(sb.hasGraphic||sb.hasObs)),blackShowing=!!(blankNow&&live.blankBlack);
- $('liveLabel').textContent=blackShowing?'BLACK':standbyShowing?'STANDBY':blankNow?'HIDDEN':textCleared?'NO WORDS':'LIVE';
- $('liveLabel').classList.toggle('hidden-screen',blankNow&&!standbyShowing);
- $('liveLabel').classList.toggle('standby-screen',standbyShowing||textCleared);
+ const label=$('liveLabel'),card=document.querySelector('.live'),lower=$('lowerThird');
+ label.textContent=stale?AIR_LABEL.stale:blackShowing?'BLACK':standbyShowing?'STANDBY':AIR_LABEL[air];
+ label.classList.toggle('stale',stale);
+ label.classList.toggle('hidden-screen',!stale&&blankNow&&!standbyShowing);
+ label.classList.toggle('standby-screen',!stale&&standbyShowing);
+ label.classList.toggle('caution',caution);
  $('liveStandby').textContent=standbyShowing&&sb.label?sb.label:textCleared?'Background kept':'';$('liveStandby').hidden=!((standbyShowing&&sb.label)||textCleared);
- document.querySelector('.live').classList.toggle('blanked',blankNow);
- document.querySelector('.live').classList.toggle('standby',standbyShowing);
- $('livePlace').textContent=[live.showTitle,live.sceneName].filter(Boolean).join(' · ');
+ card.classList.toggle('stale',stale);
+ card.classList.toggle('blanked',blankNow);
+ card.classList.toggle('standby',!stale&&standbyShowing);
+ card.classList.toggle('caution',caution);
+ // The lower third has its own red: an OBS lower third source is open and the band is on it now.
+ const lowerLive=!!(streamConnected&&live.outputs&&live.outputs.obsLower>0&&live.lowerThird&&!blankNow&&!textCleared);
+ lower.textContent='Lower third: '+(live.lowerThird?'On':'Off');lower.classList.toggle('on',lowerLive);lower.setAttribute('aria-pressed',String(!!live.lowerThird));
+ for(const badge of document.querySelectorAll('.slides .on-air'))paintOnAir(badge);
+}
+// Joins a summary from the laptop to what the phone already knows. Command replies and the live stream can arrive in any
+// order, and outputs open and close without the slide changing, so the two are judged apart:
+// - The slide: within one run of Wordlight only the same or a newer screen is taken, even from a refusal (409), or a late
+//   one could undo a newer Hide, Clear words or Lower third. The first word from a restarted Wordlight is always taken,
+//   as it may have gone back to its last save.
+// - The outputs: only a higher outputsRev replaces them, or a late reply could bring back a false LIVE.
+// A new sessionId means Wordlight restarted, so revisions start again. A late reply from the run before it is dropped.
+// slideChanged and outputsChanged say what was taken.
+function mergeLive(state,incoming){
+ const id=incoming?.sessionId||'';
+ if(!incoming||typeof incoming.updated!=='number'||id&&id===state.pastSessionId)return {...state,slideChanged:false,outputsChanged:false};
+ const restarted=!!id&&id!==state.sessionId,seenRev=restarted||!state.live?0:state.outputsRev;
+ const numbered=typeof incoming.outputsRev==='number',outputsChanged=numbered?incoming.outputsRev>seenRev:!seenRev;
+ const slideChanged=!state.live||restarted||incoming.updated>=state.live.updated;
+ const outputs=outputsChanged?incoming.outputs:state.live?.outputs,outputsRev=outputsChanged&&numbered?incoming.outputsRev:seenRev;
+ return {
+  live:slideChanged?{...incoming,outputs}:outputsChanged?{...state.live,outputs}:state.live,
+  sessionId:restarted?id:state.sessionId,pastSessionId:restarted?state.sessionId:state.pastSessionId,outputsRev,slideChanged,outputsChanged
+ };
+}
+// Never touches streamConnected: only the live stream itself can say it is delivering.
+function applyLive(summary){
+ const merged=mergeLive({live,sessionId:lastSessionId,pastSessionId,outputsRev:lastOutputsRev},summary);
+ ({live,sessionId:lastSessionId,pastSessionId,outputsRev:lastOutputsRev}=merged);
+ if(!merged.slideChanged){if(merged.outputsChanged)paintTally();return;}
+ clockOffset=summary.serverNow-Date.now();
+ const textCleared=!live.blank&&!!live.count&&!!live.clearText;
+ paintTally();
  $('livePosition').textContent=live.count?(live.index+1)+' of '+live.count:'';
  $('liveTitle').textContent=live.count?(live.current?.title||live.sceneName||'Slide '+(live.index+1)):'Nothing on screen yet';
+ $('livePlace').textContent=livePlaceText(live,$('liveTitle').textContent);
  paintLiveText();
- $('liveTheme').textContent=live.theme||'';$('liveTheme').hidden=!live.theme;
- $('liveNext').textContent=live.next?'Next: '+live.next.title:live.verseSteps?'Next goes to the next verse.':live.count?'This is the last slide.':'';
+ // The look's name stays off the card: it is no use to someone stepping slides.
+ $('liveTheme').textContent=live.theme||'';
+ $('liveNext').textContent=verseMode()?live.nextVerseTitle?'Next: '+live.nextVerseTitle:live.hasNextVerse?'Next goes to the next verse.':'This is the last verse.':live.next?'Next: '+live.next.title:live.count?'This is the last slide.':'';
  $('blank').textContent=live.blank&&live.count?'Show screen':'Hide screen';$('blank').classList.toggle('restore',!!(live.blank&&live.count));
- $('lowerThird').textContent='Lower 3rd: '+(live.lowerThird?'On':'Off');$('lowerThird').classList.toggle('on',!!live.lowerThird);$('lowerThird').setAttribute('aria-pressed',String(!!live.lowerThird));
  $('clearText').textContent=textCleared?'Show words':'Clear words';$('clearText').classList.toggle('on',textCleared);$('clearText').setAttribute('aria-pressed',String(textCleared));
  $('cameraOnly').textContent=live.cameraOnly?'Restore overlays':'Camera only';$('cameraOnly').classList.toggle('on',!!live.cameraOnly);$('cameraOnly').setAttribute('aria-pressed',String(!!live.cameraOnly));
- $('back').hidden=!live.backTo;$('back').textContent='‹ Back to '+live.backTo;
+ $('back').hidden=!live.backTo;$('backText').textContent='Back to '+(live.backTo||'');
  paintStandby();updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
  if(tab==='screen'){if(deckKey()!==deckShown)loadScreen(0);else markScreen();}
+}
+// The show and item on the line above the title, without whatever the title already says: the same name, or a passage
+// from the same chapter ("John 3:16-18" above "John 3:16").
+function livePlaceText({showTitle,sceneName},title){
+ const chapter=title.match(/^(.*\S \d+):\d/)?.[1];
+ return [showTitle,sceneName].filter((part,i,all)=>part&&part!==title&&all.indexOf(part)===i&&!(chapter&&part.startsWith(chapter+':'))).join(' · ');
 }
 // The live slide's words. A Markdown slide comes with its headings, bullets and quotes as plain-text blocks, laid out
 // here with text nodes only. A line break between blocks keeps textContent readable as plain text.
@@ -147,10 +213,14 @@ function paintLiveText(){
  }
  box.classList.add('live-blocks');box.replaceChildren(...rows);
 }
+// With a Bible verse on screen the two buttons step verse by verse, past any word study or text slide (those are one tap
+// away in Slides). Any other slide, or a verse with no other verse to go to, steps slide by slide.
+const verseMode=()=>!!live?.currentIsVerse&&(live.hasPrevVerse||live.hasNextVerse);
 function updateButtons(){
- const none=!live||!live.count,first=live?.index===0,last=live?.index>=live?.count-1;
- $('previous').disabled=none||(first&&!live.verseSteps);$('next').disabled=none||(last&&!live.verseSteps);
- $('next').textContent=last&&live?.verseSteps?'Next verse ›':'Next ›';$('previous').textContent=first&&live?.verseSteps?'‹ Prev verse':'‹ Previous';
+ const none=!live||!live.count,first=live?.index===0,last=live?.index>=live?.count-1,verses=verseMode();
+ $('previous').disabled=none||(verses?!live.hasPrevVerse:first);$('next').disabled=none||(verses?!live.hasNextVerse:last);
+ $('nextText').textContent=verses?'Next verse':'Next';$('previousText').textContent=verses?'Prev verse':'Previous';
+ $('next').setAttribute('aria-label',verses?'Next verse on screen':'Next slide on screen');$('previous').setAttribute('aria-label',verses?'Prev verse on screen':'Previous slide on screen');
  $('blank').disabled=none;
  $('clearText').disabled=none||!!live.blank;
  $('lowerThird').disabled=!live;$('cameraOnly').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
@@ -177,7 +247,7 @@ function paintStandby(){
  }
  if(sel.value!==val)sel.value=val;
  black.hidden=!(hasActive||isBlack);
- black.classList.toggle('on',isBlack);
+ black.classList.toggle('on',isBlack&&streamConnected);
  black.setAttribute('aria-pressed',String(isBlack));
 }
 
@@ -221,7 +291,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.tim
 // applies the command at most once and answers a retry with the first result. ----
 // Next, Previous, Hide and a tap on a slide never wait for a verse or song still loading: Hide has to work at once.
 async function command(body){
- const urgent=['next','previous','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
+ const urgent=['next','previous','verse','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
  if(busy&&!urgent)return false;
  if(!urgent){busy=true;updateButtons();}
  body.id=commandId();
@@ -235,18 +305,23 @@ async function command(body){
    if((reveals||attempt&&!urgent)&&body.base===undefined&&seen!==undefined)body.seen=seen;
    try{
     const r=await request('/remote/api/command',body);
-    if(r.data.live)applyLive(r.data.live,r.status===409);
+    if(r.data.live)applyLive(r.data.live);
     if(r.status!==200&&r.status!==401)say(r.data.error||'That did not work.');
     return r.status===200;
    }catch{
-    if(attempt>=2){say('Could not reach Wordlight. Check the screen before trying again.');return false;}
+    if(attempt>=2){
+     // Nothing here is known to be on air any more. A new stream brings the current screen as soon as Wordlight answers.
+     if(events){setConnection(false);connectEvents();}
+     say('Could not reach Wordlight. Check the screen before trying again.');return false;
+    }
     await sleep(500*2**attempt);
    }
   }
  }finally{if(!urgent){busy=false;updateButtons();}}
 }
-$('previous').addEventListener('click',()=>live&&command({action:'previous',base:live.updated}));
-$('next').addEventListener('click',()=>live&&command({action:'next',base:live.updated}));
+function step(delta){if(live)command({...(verseMode()?{action:'verse',delta}:{action:delta>0?'next':'previous'}),base:live.updated});}
+$('previous').addEventListener('click',()=>step(-1));
+$('next').addEventListener('click',()=>step(1));
 function canRemoteArrowStep(ev){
  if(ev.isComposing||ev.keyCode===229)return false;
  if(ev.ctrlKey||ev.metaKey||ev.altKey||ev.shiftKey)return false;
@@ -317,7 +392,7 @@ async function loadBible(){
   const name=x=>(x.label||x.id.toUpperCase())+(x.installed?' · offline':'');
   $('version').replaceChildren(...v.data.versions.map(x=>option(x.id,name(x),x.id===choice)));
   // The second version is saved in the studio's settings, which take the built-in versions only.
-  $('secondVersion').replaceChildren(option('','No second version',!songSettings.secondVersion),...v.data.versions.filter(x=>!x.id.startsWith('ao:')).map(x=>option(x.id,name(x),x.id===songSettings.secondVersion)));
+  $('secondVersion').replaceChildren(option('','None',!songSettings.secondVersion),...v.data.versions.filter(x=>!x.id.startsWith('ao:')).map(x=>option(x.id,name(x),x.id===songSettings.secondVersion)));
   versionsLoaded=true;paintPicker();
  }catch{}
 }
@@ -347,7 +422,7 @@ function isQuote(text){
  return !/\d/.test(text)&&text.split(/\s+/).filter(w=>w.length>1).length>=2&&!books.some(b=>b.name.toLowerCase().startsWith(name));
 }
 // Verses that contain the typed words, from the Bibles installed on the laptop. A tap picks a verse, a double tap sends
-// it, in the version chosen above. With pickTop, the best match is picked (never sent) so Go never sends a guess.
+// it, in the version chosen above. With pickTop, the best match is picked (never sent) so Send never puts a guess on the screen.
 async function searchWords(text,pickTop=false){
  const mine=++lookRequest;
  let r;try{r=await request('/remote/api/bible/search?q='+encodeURIComponent(text));}catch{if(mine===lookRequest)note('Could not reach Wordlight.');return;}
@@ -398,7 +473,7 @@ function paintRecent(){
  });return c;}));
 }
 $('reference').addEventListener('input',lookSoon);
-// Go on the phone keyboard sends straight away; the laptop finds the verse itself if the preview has not finished.
+// Send on the phone keyboard sends straight away; the laptop finds the verse itself if the preview has not finished.
 $('bibleForm').addEventListener('submit',async ev=>{
  ev.preventDefault();clearTimeout(lookTimer);lookRequest++;
  if(!$('reference').value.trim())return;
@@ -458,11 +533,23 @@ async function searchSongs(){
  if(r.status!==200){say(r.data.error||'The song library could not be read.');return;}
  // Until the catalog has answered too, Back from a song searches again, so its songs are not left out.
  songsShownFor=r.data.catalogPending?null:q;$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;
- const rows=r.data.songs.map(s=>songRow(s,q));
+ const rows=songRows(r.data.songs,q);
  $('songResults').replaceChildren(...(rows.length?rows:[element('li','muted',r.data.catalogPending?'Looking in the song catalog…':'No songs found.')]),...catalogProblem(r.data));
  if(r.data.catalogPending)catalogTimer=setTimeout(()=>addCatalogSongs(mine,q),CATALOG_WAIT_MS);
 }
-function songRow(s,q){const li=element('li','song-row');li.append(songCard(s,q),songSendButton(s));return li;}
+// Songs that only sound like the words, or come close to them, are guesses: their Send is quieter, so they get opened first.
+const isGuess=s=>s.match==='close'||s.match==='heard';
+function songRow(s,q){const li=element('li','song-row'+(isGuess(s)?' guess':''));li.append(songCard(s,q),songSendButton(s));return li;}
+// Results in the order the laptop ranked them, with a small heading where they turn from sure matches to guesses, and
+// back again. last is the row already above them, if any.
+function songRows(songs,q,last=null){
+ const rows=[];let guess=last?last.classList.contains('guess'):null;
+ for(const s of songs){
+  if(guess!==null&&guess!==isGuess(s))rows.push(element('li','match-group',isGuess(s)?'Possible matches':'More matches'));
+  guess=isGuess(s);rows.push(songRow(s,q));
+ }
+ return rows;
+}
 const catalogProblem=data=>data.catalogError?[element('li','muted',data.catalogError)]:[];
 // The catalog's songs go below the ones already listed, so nothing moves under a finger. A new search or an opened song
 // drops them.
@@ -471,7 +558,7 @@ async function addCatalogSongs(mine,q){
  let data;try{const r=await request('/remote/api/songs?q='+encodeURIComponent(q));data=r.status===200?r.data:{songs:[],catalogError:r.data.error};}catch{data={songs:[],catalogError:'The song catalog did not answer in time.'};}
  if(mine!==songRequest)return;
  songsShownFor=q;
- const list=$('songResults'),rows=(data.songs||[]).filter(s=>s.source==='catalog').map(s=>songRow(s,q));
+ const list=$('songResults'),rows=songRows((data.songs||[]).filter(s=>s.source==='catalog'),q,[...list.querySelectorAll('.song-row')].at(-1));
  if(!list.querySelector('.song-row'))list.replaceChildren(...(rows.length||data.catalogError?[]:[element('li','muted','No songs found.')]));
  list.append(...rows,...catalogProblem(data));
 }
@@ -479,14 +566,15 @@ async function addCatalogSongs(mine,q){
 // matched, or the opening line and chorus when browsing, and the order of its sections.
 function songCard(s,query=''){
  const b=element('button','song-card');b.type='button';b.setAttribute('aria-pressed','false');
- const title=element('span','title');
- appendHighlighted(title,s.name,query);
+ const head=element('span','song-head'),title=element('span','title'),name=element('span','song-name');
+ appendHighlighted(name,s.name,query);title.append(name);
  if(s.source==='catalog')title.append(element('span','match-kind','Catalog'));
  if(s.status==='reserve')title.append(element('span','check-first','Check first'));
  if(s.match==='heard')title.append(element('span','match-kind','Sounds like'));
  else if(s.match==='close')title.append(element('span','match-kind close','Close match'));
- b.append(title);
- if(s.category)b.append(element('span','meta',s.category));
+ head.append(title);
+ if(s.category)head.append(element('span','meta',s.category));
+ b.append(head);
  if(s.line){
   const lyric=element('span','lyric');if(s.section)lyric.append(element('span','section',s.section+': '));appendHighlighted(lyric,s.line,query);b.append(lyric);
   if(s.nextLine){const nx=element('span','lyric-next');appendHighlighted(nx,s.nextLine,query);b.append(nx);}
@@ -559,7 +647,9 @@ function paintRecentSongs(){
  const list=$('songSearch').value.trim()?[]:recentSongs();
  $('recentSongs').replaceChildren(...list.map(s=>gridButton(s.name,()=>openSong(s))));
 }
-$('songSearch').addEventListener('input',()=>{paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,40);});
+function songQueryChanged(){$('songClear').hidden=!$('songSearch').value;paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,40);}
+$('songSearch').addEventListener('input',songQueryChanged);
+$('songClear').addEventListener('click',()=>{$('songSearch').value='';clearPicked();songQueryChanged();$('songSearch').focus();});
 $('songBack').addEventListener('click',()=>{clearPicked();stopOpeningSong();$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();if(songsShownFor!==$('songSearch').value.trim())searchSongs();});
 
 // ---- Slides on screen: a tap goes straight to that slide ----
@@ -595,7 +685,7 @@ function markScreen(){
  for(const b of $('screenSlides').querySelectorAll('button')){
   const on=!!live&&Number(b.dataset.index)===live.index;let badge=b.querySelector('.on-air');
   if(on&&!badge){badge=element('span','on-air');b.prepend(badge);}
-  if(on)badge.textContent=live.blank?'HIDDEN':'LIVE';else badge?.remove();
+  if(on)paintOnAir(badge);else badge?.remove();
   // Brought into view once for each slide that goes live, and when the tab is opened. Otherwise the list stays where
   // the operator scrolled it.
   if(on&&tab==='screen'&&scrolledTo!==deckShown+'|'+live.index){scrolledTo=deckShown+'|'+live.index;b.scrollIntoView({block:'nearest',behavior:'smooth'});}
@@ -646,7 +736,7 @@ function markItems(){
  for(const b of $('items').querySelectorAll('button')){
   const on=!!live&&live.showId===browse.showId&&live.sceneId===b.dataset.scene;let badge=b.querySelector('.on-air');
   if(on&&!badge){badge=element('span','on-air');b.prepend(badge);}
-  if(on)badge.textContent=live.blank?'HIDDEN':'LIVE';else badge?.remove();
+  if(on)paintOnAir(badge);else badge?.remove();
  }
 }
 async function loadSlides(offset){
@@ -676,9 +766,8 @@ function markOnAir(){
  const here=live&&live.showId===browse.showId&&live.sceneId===browse.sceneId;
  for(const b of $('slides').querySelectorAll('button')){
   const on=here&&live.current?.id===b.dataset.id;let badge=b.querySelector('.on-air');
-  if(on&&!badge){badge=element('span','on-air',live.blank?'HIDDEN':'LIVE');b.prepend(badge);}
-  else if(on)badge.textContent=live.blank?'HIDDEN':'LIVE';
-  else badge?.remove();
+  if(on&&!badge){badge=element('span','on-air');b.prepend(badge);}
+  if(on)paintOnAir(badge);else badge?.remove();
  }
 }
 $('showPick').addEventListener('change',ev=>{browse.showId=ev.target.value;browse.sceneId='';clearPicked();loadShows();});
@@ -849,9 +938,8 @@ function paintGraphics(){
 function connectEvents(){
  events?.close();
  events=new EventSource('/remote/api/events');heard=Date.now();
- let fresh=true;
- events.onopen=()=>{setConnection(true);fresh=true;heard=Date.now();settingsSoon();};
- events.onmessage=ev=>{heard=Date.now();try{applyLive(JSON.parse(ev.data),fresh);fresh=false;}catch{}};
+ events.onopen=()=>{setConnection(true);heard=Date.now();settingsSoon();};
+ events.onmessage=ev=>{heard=Date.now();try{const summary=JSON.parse(ev.data);streamConnected=true;applyLive(summary);}catch{}};
  events.addEventListener('ping',()=>{heard=Date.now();});
  // Shows or drafts saved in the studio: reload the Shows list if it is open. Switching to Shows always loads it.
  events.addEventListener('shows',()=>{heard=Date.now();if(tab==='shows')showsSoon();});
@@ -880,7 +968,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!events&&
 let heard=Date.now();
 function reviveStream(){if(events&&!document.hidden&&!$('remote').hidden&&Date.now()-heard>60000){setConnection(false);connectEvents();}}
 setInterval(reviveStream,10000);document.addEventListener('visibilitychange',reviveStream);
-window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;}});
+window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;setConnection(false);}});
 window.addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&!$('remote').hidden){clearTimeout(retryTimer);checkSession();}});
 
 $('login').addEventListener('submit',async ev=>{

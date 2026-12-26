@@ -1,12 +1,35 @@
 // Quick jump (Ctrl+K or Cmd+K): one box to reach a Bible verse, a song, an item in this show, a quick text, an OBS
 // scene or a studio action. Enter opens the highlighted result (a verse or song goes to the preview), Shift+Enter
-// sends it to the screen where that makes sense. app.js supplies the hooks that do the work.
+// sends it to the screen where that makes sense. A result that changes the screen or stream on plain Enter (a quick
+// text without blanks, an OBS scene, Hide screen…) carries a live badge, and the footer says what Enter does. app.js supplies the hooks that do the work.
 import {parseReference} from './reference.mjs';
 import {usableScenes} from './obs-scenes.mjs';
+import {templateBlanks,fillTemplate} from './songs.mjs';
 
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SONG_DELAY_MS=150;
 const LIMITS={item:8,standby:12,quick:12,scene:12,action:20,song:8};
+
+const QUICK_TARGETS={slide:'Full slide',ticker:'Ticker',stage:'Stage display'};
+// Studio actions from app.js that change the screen or stream the moment they run, known by title.
+const LIVE_ACTION=/^(Show: |Take off: |Show screen$|Hide screen$|Show words$|Clear words|Camera only|Restore stream overlays|Blackout)/;
+// The rundown calls a Presentation item Slides, so its row here does too.
+const itemDetail=detail=>String(detail||'').replace(/(^|· )Presentation(?= ·|$)/,'$1Slides');
+const FOOTERS={
+ send:'Enter / Click sends live now · Esc close',
+ change:'Enter / Click changes live now · Esc close',
+ blanks:'Enter / Click fill blanks · Esc close',
+ preview:'↑↓ move · Enter preview · Shift+Enter send live · Esc close',
+ standby:'↑↓ move · Enter select · Shift+Enter show now · Esc close',
+ open:'↑↓ move · Enter open · Esc close',
+ none:'Esc close'
+};
+const footerFor=r=>FOOTERS[!r?'none':r.live||(r.blanks?'blanks':r.kind==='standby'?'standby':r.send?'preview':'open')];
+// The words of a quick text for its row, with {plate} shown as [plate]. The saved text is not touched.
+function quickPreview(q,blanks){
+ const text=[q.heading,q.body].filter(Boolean).join(' · ');
+ return blanks.length?fillTemplate(text,Object.fromEntries(blanks.map(name=>[name,'['+name+']']))):text;
+}
 
 let hooks=null,dialog=null,returnFocus=null;
 let results=[],active=0,songHits=[],songQuery='',songRequest=0,songTimer=0;
@@ -17,7 +40,7 @@ export function setupPalette(h){
  dialog.innerHTML='<div class="palette-search"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 21l-6-6M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0"/></svg>'+
   '<input id="paletteQuery" class="palette-input" type="text" autocomplete="off" spellcheck="false" maxlength="120" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" aria-label="Quick jump" placeholder="Jump to a verse (John 3:16), song, item, quick message or action…"></div>'+
   '<ul id="paletteList" class="palette-list" role="listbox" aria-label="Results"></ul>'+
-  '<p class="palette-footer">↑↓ navigate · Enter / Click open · Shift+Enter / Double-click send · Esc close</p>';
+  '<p class="palette-footer">'+FOOTERS.none+'</p>';
  const input=dialog.querySelector('#paletteQuery');
  input.addEventListener('input',()=>refresh(true));
  input.addEventListener('keydown',onKey);
@@ -71,14 +94,17 @@ function bibleReference(query){
 function refresh(typed){
  const query=dialog.querySelector('#paletteQuery').value.trim(),words=query.toLowerCase().split(/\s+/).filter(Boolean);
  const reference=bibleReference(query),list=[];
- if(reference)list.push({kind:'bible',group:'Bible',title:reference,detail:'Enter shows it in the preview · Shift+Enter sends it',send:true,run:sendNow=>hooks.lookupReference(reference,sendNow)});
+ if(reference)list.push({kind:'bible',group:'Bible',title:reference,detail:'Bible verse',send:true,run:sendNow=>hooks.lookupReference(reference,sendNow)});
  const add=(kind,group,rows)=>{let n=0;for(const row of rows){if(n>=LIMITS[kind])break;list.push({kind,group,...row});n++;}};
- add('item','Items in this show',(hooks.getShowItems?.()||[]).filter(i=>matches(words,i.title,i.detail,'item')).map(i=>({title:i.title,detail:i.detail,send:!!i.send,run:sendNow=>i.jump(sendNow)})));
- add('standby','Standby screens',(hooks.getStandbyPresets?.()||[]).filter(p=>matches(words,p.name,p.obsScene||'','standby holding section graphic')).map(p=>({title:p.name,detail:'Enter selects standby · Shift+Enter shows now'+(p.obsScene?' · OBS: '+p.obsScene:''),send:true,run:sendNow=>hooks.selectStandby(p,{hideNow:sendNow})})));
- add('quick','Quick text',(hooks.getQuickTexts?.()||[]).filter(q=>matches(words,q.label,q.heading,q.body,'quick text message announcement')).map(q=>({title:q.label,detail:'Puts it on screen · '+[q.heading,q.body].filter(Boolean).join(' · '),run:()=>hooks.sendQuickText(q)})));
+ add('item','Items in this show',(hooks.getShowItems?.()||[]).filter(i=>matches(words,i.title,i.detail,itemDetail(i.detail),'item')).map(i=>({title:i.title,detail:itemDetail(i.detail),send:!!i.send,run:sendNow=>i.jump(sendNow)})));
+ add('standby','Standby screens',(hooks.getStandbyPresets?.()||[]).filter(p=>matches(words,p.name,p.obsScene||'','standby holding section graphic')).map(p=>({title:p.name,detail:'For the next Hide; shows now if the screen is already hidden'+(p.obsScene?' · OBS: '+p.obsScene:''),send:true,run:sendNow=>hooks.selectStandby(p,{hideNow:sendNow})})));
+ add('quick','Quick text',(hooks.getQuickTexts?.()||[]).filter(q=>matches(words,q.label,q.heading,q.body,'quick text message announcement')).map(q=>{
+  const blanks=templateBlanks(q);
+  return {title:q.label,detail:[QUICK_TARGETS[q.target]||QUICK_TARGETS.slide,quickPreview(q,blanks)].filter(Boolean).join(' · '),live:blanks.length?'':'send',blanks:blanks.length>0,run:()=>hooks.sendQuickText(q)};
+ }));
  const obs=hooks.getObsStatus?.();
- if(obs?.connected)add('scene','OBS scenes',usableScenes(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',run:()=>hooks.switchObsScene(n)})));
- add('action','Actions',(hooks.getActions?.()||[]).filter(a=>matches(words,a.title,a.detail||'',a.keywords||'')).map(a=>({title:a.title,detail:a.detail||'',run:()=>a.run()})));
+ if(obs?.connected)add('scene','OBS scenes',usableScenes(obs.scenes||[]).filter(n=>matches(words,n,'obs scene')).map(n=>({title:n,detail:n===obs.currentScene?'Showing in OBS now':'Switch OBS to this scene',live:'change',run:()=>hooks.switchObsScene(n)})));
+ add('action','Actions',(hooks.getActions?.()||[]).filter(a=>matches(words,a.title,a.detail||'',a.keywords||'')).map(a=>({title:a.title,detail:a.detail||'',live:LIVE_ACTION.test(a.title)?'change':'',run:()=>a.run()})));
  // Song results arrive later, so they go last and never move what the arrow keys are on.
  if(!reference&&query===songQuery)add('song','Songs',songHits.map(hit=>({title:hit.name,detail:[hit.category,hit.line||hit.preview?.first].filter(Boolean).join(' · ')||'Song',send:true,run:sendNow=>hooks.openSong(hit,sendNow)})));
  const before=results[active];results=list;
@@ -102,18 +128,20 @@ function queueSongs(query,reference){
 
 function paint(query){
  const list=dialog.querySelector('#paletteList');let group='';
- if(!results.length){list.innerHTML='<li class="palette-empty" role="presentation">'+(query?'Nothing found for “'+e(query)+'”.':'Type to search.')+'</li>';dialog.querySelector('#paletteQuery').removeAttribute('aria-activedescendant');return;}
+ if(!results.length){list.innerHTML='<li class="palette-empty" role="presentation">'+(query?'Nothing found for “'+e(query)+'”.':'Type to search.')+'</li>';dialog.querySelector('#paletteQuery').removeAttribute('aria-activedescendant');paintFooter();return;}
  list.innerHTML=results.map((r,i)=>{
   const head=r.group!==group?'<li class="palette-group" role="presentation">'+e(r.group)+'</li>':'';group=r.group;
-  return head+'<li class="palette-item" role="option" id="palette-opt-'+i+'" data-index="'+i+'" aria-selected="false"><span class="palette-title">'+e(r.title)+'</span>'+(r.detail?'<span class="palette-detail">'+e(r.detail)+'</span>':'')+(r.send?'<kbd class="palette-send">⇧ Enter sends</kbd>':'')+'</li>';
+  return head+'<li class="palette-item'+(r.live?' is-live-action':'')+'" role="option" id="palette-opt-'+i+'" data-index="'+i+'" aria-selected="false"><span class="palette-title">'+e(r.title)+'</span>'+(r.detail?'<span class="palette-detail">'+e(r.detail)+'</span>':'')+(r.live?'<span class="palette-live-badge">'+(r.live==='send'?'SENDS LIVE':'CHANGES LIVE')+'</span>':r.send?'<kbd class="palette-send">Shift+Enter '+(r.kind==='standby'?'shows now':'sends')+'</kbd>':'')+'</li>';
  }).join('');
  paintActive(true);
 }
+function paintFooter(){dialog.querySelector('.palette-footer').textContent=footerFor(results[active]);}
 function paintActive(scroll){
  const list=dialog.querySelector('#paletteList');
  list.querySelectorAll('.palette-item').forEach(row=>{const on=Number(row.dataset.index)===active;row.classList.toggle('active',on);row.setAttribute('aria-selected',String(on));});
  const row=list.querySelector('#palette-opt-'+active);
  dialog.querySelector('#paletteQuery').setAttribute('aria-activedescendant',row?row.id:'');
+ paintFooter();
  if(scroll)row?.scrollIntoView({block:'nearest'});
 }
 

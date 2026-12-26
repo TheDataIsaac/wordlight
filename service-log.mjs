@@ -84,12 +84,15 @@ export function describeLiveItem(live){
  return {kind:'slide',key:'slide:'+(live.sceneName||'')+':'+title.toLowerCase(),title,heading,showTitle:str(live.showTitle,120),sceneName:str(live.sceneName,100)};
 }
 
+// John 3:16-18 reads John 3:16–18 in chapters and summaries. Logged entries keep the plain hyphen.
+const refText=text=>String(text??'').replace(/(\d+:\d+)-(?=\d)/g,'$1–');
+
 function chapterLabel(entry){
  if(entry.kind==='song')return entry.title||'Song';
- if(entry.kind==='scripture')return entry.reference+(entry.translation?' ('+entry.translation+')':'');
+ if(entry.kind==='scripture')return refText(entry.reference)+(entry.translation?' ('+entry.translation+')':'');
  if(entry.kind==='standby')return entry.label||entry.obsScene||'Standby';
- if(entry.kind==='marker')return entry.label||'Marked moment'+(entry.liveTitle?' ('+entry.liveTitle+')':'');
- if(entry.kind==='slide')return entry.title||'Slide';
+ if(entry.kind==='marker')return entry.label||'Marked moment'+(entry.liveTitle?' ('+refText(entry.liveTitle)+')':'');
+ if(entry.kind==='slide')return refText(entry.title||'Slide');
  return '';
 }
 
@@ -210,8 +213,8 @@ export function summarizeServiceDay(entries,date){
 
  const lines=['Service log · '+date];
  if(songs.length)lines.push('','Songs sung ('+songs.length+'):',...songs.map(s=>'- '+s.timeLabel+'  '+s.title+(s.times>1?' (×'+s.times+')':'')));
- if(scriptures.length)lines.push('','Scriptures shown ('+scriptures.length+'):',...scriptures.map(v=>'- '+v.timeLabel+'  '+v.reference+(v.translation?' ('+v.translation+(v.secondTranslation?' / '+v.secondTranslation:'')+')':'')));
- if(markers.length)lines.push('','Marked moments ('+markers.length+'):',...markers.map(m=>'- '+(m.streamTimecode||m.timeLabel)+'  '+m.label+(m.liveTitle?' ['+m.liveTitle+']':'')));
+ if(scriptures.length)lines.push('','Scriptures shown ('+scriptures.length+'):',...scriptures.map(v=>'- '+v.timeLabel+'  '+refText(v.reference)+(v.translation?' ('+v.translation+(v.secondTranslation?' / '+v.secondTranslation:'')+')':'')));
+ if(markers.length)lines.push('','Marked moments ('+markers.length+'):',...markers.map(m=>'- '+(m.streamTimecode||m.timeLabel)+'  '+m.label+(m.liveTitle?' ['+refText(m.liveTitle)+']':'')));
  if(youtubeChapters.text)lines.push('','YouTube chapters:',youtubeChapters.text);
 
  return {date,totalEvents:list.length,firstAt,lastAt,spanMinutes,songs,scriptures,markers,timeline,youtubeChapters,plainSummary:lines.join('\n')};

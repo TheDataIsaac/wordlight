@@ -4,10 +4,12 @@ import {verseCount,chapterCount} from './versification.mjs';
 export const SECTIONS=[
  ['law','Law','GEN','DEU'],['history','History','JOS','EST'],['poetry','Poetry','JOB','SNG'],['major','Major prophets','ISA','DAN'],['minor','Minor prophets','HOS','MAL'],
  ['gospels','Gospels','MAT','JHN'],['acts','Acts','ACT','ACT'],['paul','Paul’s letters','ROM','PHM'],['general','Other letters','HEB','JUD'],['revelation','Revelation','REV','REV']];
-const SHORT={JDG:'Jdg',RUT:'Rut','1SA':'1Sa','2SA':'2Sa','1KI':'1Ki','2KI':'2Ki','1CH':'1Ch','2CH':'2Ch',PSA:'Psa',PRO:'Pro',ECC:'Ecc',SNG:'Sng',EZK:'Ezk',JOL:'Joe',NAM:'Nah',MRK:'Mrk',JHN:'Jhn',PHP:'Php',PHM:'Phm','1JN':'1Jn','2JN':'2Jn','3JN':'3Jn',JUD:'Jud'};
+// Short names follow the book code (Gen, 1Co, 2Th), except these three. Jude is spelled out so it never reads as Judges.
+const SHORT={JOL:'Joe',NAM:'Nah',JUD:'Jude'};
+const shortName=code=>SHORT[code]||code.replace(/^(\d?)([A-Z])(.*)$/,(_,number,first,rest)=>number+first+rest.toLowerCase());
 const id=book=>BIBLE_BOOKS.findIndex(b=>b.id===book);
 export function sectionOf(bookId){const i=id(bookId);return SECTIONS.find(([, , first,last])=>i>=id(first)&&i<=id(last))?.[0]||'';}
-export function pickerBooks(){return BIBLE_BOOKS.map(b=>({id:b.id,english:b.english,name:b.name,short:SHORT[b.id]||b.id[0]+b.id.slice(1).toLowerCase(),section:sectionOf(b.id),chapters:chapterCount(b.id)}));}
+export function pickerBooks(){return BIBLE_BOOKS.map(b=>({id:b.id,english:b.english,name:b.name,short:shortName(b.id),section:sectionOf(b.id),chapters:chapterCount(b.id)}));}
 const before=(a,b)=>a.chapter<b.chapter||a.chapter===b.chapter&&a.verse<b.verse;
 // A click sets the anchor (first verse); the next click sets the other end, in either order. After a complete
 // range a plain click starts again. Shift-click always spans from the anchor to the clicked verse.

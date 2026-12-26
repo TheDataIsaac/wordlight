@@ -73,10 +73,10 @@ async function loadScreens(){
 function paintProjector(){
  const box=$('projectorSection');if(!box)return;
  const chosen=hooks.settings().projectorDisplay||'',screens=screensData?.screens||[];
- const options=['<option value="">Automatic (first extra screen)</option>',...screens.map(s=>'<option value="'+e(s.id)+'"'+(s.id===chosen?' selected':'')+'>'+e(s.label)+'</option>')];
+ const options=['<option value="">Automatic (extra screen)</option>',...screens.map(s=>'<option value="'+e(s.id)+'"'+(s.id===chosen?' selected':'')+'>'+e(s.label)+'</option>')];
  // A display chosen earlier but not plugged in now stays chosen, so Present uses it again once it is back.
  if(chosen&&!screens.some(s=>s.id===chosen))options.push('<option value="'+e(chosen)+'" selected>Saved display (not connected)</option>');
- box.innerHTML='<div class="settings-row"><label for="setProjectorDisplay">Projector opens on</label><select id="setProjectorDisplay">'+options.join('')+'</select><button class="button" type="button" data-extras="screens-refresh">Refresh</button></div>'+
+ box.innerHTML='<div class="settings-field"><label for="setProjectorDisplay">Projector opens on</label><div class="standby-asset-row"><select id="setProjectorDisplay" title="Automatic uses the first extra screen">'+options.join('')+'</select><button class="button" type="button" data-extras="screens-refresh">Refresh</button></div></div>'+
   (screensError?'<p class="small-note status-error">'+e(screensError)+'</p>':!screensData?'<p class="small-note">Looking for screens…</p>':'');
  $('setProjectorDisplay').addEventListener('change',ev=>hooks.changeSettings({projectorDisplay:ev.target.value}));
 }
@@ -84,6 +84,7 @@ function paintProjector(){
 // ---- Standby / service-section holding screens ----
 function paintStandby(){
  const box=$('standbySection');if(!box||!hooks)return;
+ box.classList.add('settings-wide');
  const list=hooks.settings().standbyPresets||[],assets=hooks.getAssets?.()||[],active=hooks.getLiveStandby?.()||{};
  const showingNow=!!hooks.isStandbyShowing?.();
  if(editingStandbyId&&!list.some(p=>p.id===editingStandbyId)){editingStandbyId='';standbyForm.name='';standbyForm.assetId='';standbyForm.obsScene='';}
@@ -94,7 +95,7 @@ function paintStandby(){
   +(standbyForm.assetId&&!assets.some(a=>a.id===standbyForm.assetId)?'<option value="'+e(standbyForm.assetId)+'" selected>Selected image</option>':'')
   +assets.map(a=>'<option value="'+e(a.id)+'"'+(a.id===standbyForm.assetId?' selected':'')+'>'+e(a.name)+'</option>').join('');
  const isCurrent=p=>!!((p.id&&active.id===p.id)||(p.assetId&&active.assetId===p.assetId&&p.obsScene===active.obsScene));
- box.innerHTML='<h3>Standby screens <span class="settings-optional">holding graphics</span></h3><p class="small-note">Shown on the projector when you hide the screen (B), instead of black. Select sets the section for your next Hide; Show now puts it on screen straight away. Link an OBS scene to switch OBS automatically when Auto is on.</p>'+
+ box.innerHTML='<h3>Standby screens <span class="settings-optional">holding graphics</span></h3><p class="small-note">Shown instead of black when you hide the screen (B). Link an OBS scene to switch OBS too.</p>'+
   (list.length?'<ul class="standby-list">'+list.map((p,i)=>{
    const on=isCurrent(p),onAir=on&&showingNow,isEd=editingStandbyId===p.id;
    const meta=[p.assetId?assetName(p.assetId):'',p.obsScene?'OBS: '+p.obsScene:''].filter(Boolean).join(' · ');
@@ -104,7 +105,7 @@ function paintStandby(){
     '<div class="standby-order"><button class="icon-button standby-move" type="button" data-extras="sb-up" data-sb="'+e(p.id)+'" aria-label="Move '+e(p.name)+' up" title="Move up"'+(i===0?' disabled':'')+'>↑</button><button class="icon-button standby-move" type="button" data-extras="sb-down" data-sb="'+e(p.id)+'" aria-label="Move '+e(p.name)+' down" title="Move down"'+(i===list.length-1?' disabled':'')+'>↓</button></div>'+
     thumb+'<div class="quick-text-words"><strong>'+e(p.name)+(on?' <span class="standby-active-tag">'+(onAir?'On screen':'Selected')+'</span>':'')+(isEd?' <span class="standby-edit-tag">Editing</span>':'')+'</strong><span>'+e(meta)+'</span></div>'+
     '<div class="standby-actions">'+useBtn+'<button class="button" type="button" data-extras="sb-edit" data-sb="'+e(p.id)+'">Edit</button><button class="button danger" type="button" data-extras="sb-remove" data-sb="'+e(p.id)+'">Remove</button></div></li>';
-  }).join('')+'</ul>':'<p class="small-note">No standby screens yet. Upload section graphics (for example Praise &amp; Worship) to switch to them while searching for the next song.</p>')+
+  }).join('')+'</ul>':'<p class="small-note">No standby screens yet. Add one for each section, such as Praise &amp; Worship.</p>')+
   (full?'<p class="small-note">That is the most ('+MAX_STANDBY_PRESETS+'). Remove one to add another.</p>':
   '<div class="standby-add'+(editing?' editing':'')+'"><input class="input" id="sbName" maxlength="60" placeholder="Section name" aria-label="Section name" value="'+e(standbyForm.name)+'"><div class="standby-asset-row"><select id="sbAsset" aria-label="Standby image">'+assetOpts+'</select><button class="button" type="button" data-extras="sb-upload">Upload</button></div><input class="input" id="sbObsScene" list="obsSceneOptions" maxlength="120" placeholder="OBS scene (optional)" aria-label="OBS scene (optional)" value="'+e(standbyForm.obsScene)+'"><div class="standby-form-btns"><button class="button primary" type="button" data-extras="sb-add">'+(editing?'Save':'Add')+'</button>'+(editing?'<button class="button" type="button" data-extras="sb-cancel">Cancel</button>':'')+'</div></div>');
  $('sbName')?.addEventListener('input',ev=>{standbyForm.name=ev.target.value;});
@@ -177,12 +178,13 @@ async function saveStandbyPreset(){
 const TARGET_LABELS={slide:'Slide',ticker:'Ticker',stage:'Stage'};
 function paintQuickTexts(){
  const box=$('quickTextsSection');if(!box)return;
+ box.classList.add('settings-wide');
  const list=hooks.settings().quickTexts||[],full=list.length>=MAX_QUICK_TEXTS;
  const preview=t=>[t.heading,t.body].filter(Boolean).join(' · ');
- box.innerHTML='<h3>Quick text &amp; templates</h3><p class="small-note">Shared with the phone remote for one-tap announcements. Put blanks like <code>{plate}</code> or <code>{name}</code> inside the words to fill them in when sending.</p>'+
+ box.innerHTML='<h3>Quick text &amp; templates</h3><p class="small-note">One-tap announcements, here and on the phone. Blanks like <code>{plate}</code> are filled in when you send.</p>'+
   (list.length?'<ul class="quick-text-list">'+list.map(t=>'<li class="quick-text-row"><div class="quick-text-words"><strong>'+e(t.label)+'</strong> <small class="settings-optional">'+e(TARGET_LABELS[t.target]||'Slide')+'</small><span>'+e(preview(t))+'</span></div><button class="button" type="button" data-extras="qt-send" data-qt="'+e(t.id)+'">Send</button><button class="button" type="button" data-extras="qt-remove" data-qt="'+e(t.id)+'">Remove</button></li>').join('')+'</ul>':'<p class="small-note">No quick texts yet.</p>')+
   (full?'<p class="small-note">That is the most (12). Remove one to add another.</p>':
-  '<div class="quick-text-add"><input class="input" id="qtLabel" maxlength="40" placeholder="Button label" aria-label="Button label" value="'+e(quickForm.label)+'"><input class="input" id="qtHeading" maxlength="120" placeholder="Heading (optional)" aria-label="Heading" value="'+e(quickForm.heading)+'"><input class="input" id="qtBody" maxlength="500" placeholder="Words (e.g. Car {plate} blocking gate)" aria-label="Words on screen" value="'+e(quickForm.body)+'"><select id="qtTarget" aria-label="Send to"><option value="slide"'+(quickForm.target==='slide'?' selected':'')+'>Slide</option><option value="ticker"'+(quickForm.target==='ticker'?' selected':'')+'>Ticker</option><option value="stage"'+(quickForm.target==='stage'?' selected':'')+'>Stage</option></select><button class="button" type="button" data-extras="qt-add">Add</button></div>');
+  '<div class="quick-text-add"><input class="input" id="qtLabel" maxlength="40" placeholder="Button label" aria-label="Button label" value="'+e(quickForm.label)+'"><input class="input" id="qtHeading" maxlength="120" placeholder="Heading (optional)" aria-label="Heading" value="'+e(quickForm.heading)+'"><input class="input" id="qtBody" maxlength="500" placeholder="Words (e.g. Car {plate} blocking gate)" aria-label="Words on screen" value="'+e(quickForm.body)+'"><div class="standby-asset-row"><select id="qtTarget" aria-label="Send to"><option value="slide"'+(quickForm.target==='slide'?' selected':'')+'>Slide</option><option value="ticker"'+(quickForm.target==='ticker'?' selected':'')+'>Ticker</option><option value="stage"'+(quickForm.target==='stage'?' selected':'')+'>Stage</option></select><button class="button" type="button" data-extras="qt-add">Add</button></div></div>');
  for(const [id,key] of [['qtLabel','label'],['qtHeading','heading'],['qtBody','body']])$(id)?.addEventListener('input',ev=>{quickForm[key]=ev.target.value;});
  $('qtTarget')?.addEventListener('change',ev=>{quickForm.target=ev.target.value;});
  $('qtBody')?.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();addQuickText();}});
@@ -211,13 +213,13 @@ function obsLine(s){
 function paintObs(){
  const box=$('obsWsSection');if(!box)return;
  const s=obsStatus||{},rules=obsForm.rules||s.rules||{},enabled=obsForm.enabled??!!s.enabled;
- box.innerHTML='<h3>OBS scene sync <span class="settings-optional">optional</span></h3><p class="small-note">Switches OBS scenes as Wordlight changes what is on screen. Leave it off if OBS is not on this computer or the local network. Needs OBS 28 or newer (Tools › WebSocket Server Settings).</p>'+
+ box.innerHTML='<h3>OBS scene sync <span class="settings-optional">optional</span></h3><p class="small-note">Switches OBS scenes to match what is on screen. Needs OBS 28 or newer (Tools › WebSocket Server Settings).</p>'+
   '<label><input type="checkbox" id="obsWsEnabled"'+(enabled?' checked':'')+'> Switch OBS scenes automatically</label>'+
   '<div class="obs-connection"><label for="obsWsUrl">Address</label><input class="input" id="obsWsUrl" maxlength="200" spellcheck="false" placeholder="ws://127.0.0.1:4455" value="'+e(obsForm.url??s.url??'')+'">'+
   '<label for="obsWsPassword">Password</label><input class="input" id="obsWsPassword" type="password" maxlength="128" autocomplete="off" placeholder="'+(s.hasPassword?'Saved · leave blank to keep':'OBS WebSocket password')+'" value="'+e(obsForm.password)+'">'+
   (s.hasPassword?'<button class="button" type="button" data-extras="obs-clear-password">Clear password</button>':'')+'</div>'+
   '<p class="obs-status-line" id="obsWsStatus" role="status"></p>'+
-  '<fieldset class="obs-rules"><legend>Scene for each kind of slide (blank leaves OBS as it is)</legend>'+RULES.map(([kind,name])=>'<label for="obsRule-'+kind+'">'+name+'</label><input class="input" id="obsRule-'+kind+'" data-rule="'+kind+'" list="obsSceneOptions" maxlength="120" value="'+e(rules[kind]||'')+'">').join('')+'</fieldset>'+
+  '<fieldset class="obs-rules"><legend>Scene for each kind of slide (blank: no change)</legend>'+RULES.map(([kind,name])=>'<label for="obsRule-'+kind+'">'+name+'</label><input class="input" id="obsRule-'+kind+'" data-rule="'+kind+'" list="obsSceneOptions" maxlength="120" value="'+e(rules[kind]||'')+'">').join('')+'</fieldset>'+
   '<datalist id="obsSceneOptions"></datalist>'+
   '<div class="remote-actions"><button class="button" type="button" data-extras="obs-test"'+(obsBusy?' disabled':'')+'>Test connection</button><button class="button primary" type="button" data-extras="obs-save"'+(obsBusy?' disabled':'')+'>Save</button></div>'+
   '<div id="obsSceneButtons" class="obs-scene-buttons"></div>';
@@ -300,11 +302,11 @@ function paintCatalog(){
  const head='<h3>Song catalog <span class="settings-optional">optional</span></h3>';
  if(!s&&!note){box.innerHTML=head+'<p class="small-note">Checking…</p>';return;}
  if(!s?.configured){
-  box.innerHTML=head+'<p class="small-note">Connect an invite-only remote song catalog with a code from its administrator.</p>'+
-   '<div class="obs-connection"><label for="catalogCode">Connection code</label><input class="input" id="catalogCode" type="password" autocomplete="off" spellcheck="false" maxlength="2000" value="'+e(catalogForm.code)+'"><button class="button" type="button" data-extras="catalog-connect"'+busy+'>Connect</button></div>'+
-   '<details id="catalogManual"'+(catalogForm.manual?' open':'')+'><summary class="small-note">Or enter server URL and key separately</summary><div class="obs-connection">'+
-   '<label for="catalogUrl">Server URL</label><input class="input catalog-wide" id="catalogUrl" autocomplete="off" spellcheck="false" maxlength="500" placeholder="https://" value="'+e(catalogForm.url)+'">'+
-   '<label for="catalogKey">Key</label><input class="input" id="catalogKey" type="password" autocomplete="off" spellcheck="false" maxlength="300" value="'+e(catalogForm.key)+'"><button class="button" type="button" data-extras="catalog-connect-manual"'+busy+'>Connect</button></div></details>'+line;
+  box.innerHTML=head+'<p class="small-note">Invite only. Paste the code from the catalog’s administrator.</p>'+
+   '<label for="catalogCode">Connection code</label><div class="lookup-row"><input class="input" id="catalogCode" type="password" autocomplete="off" spellcheck="false" maxlength="2000" value="'+e(catalogForm.code)+'"><button class="button" type="button" data-extras="catalog-connect"'+busy+'>Connect</button></div>'+
+   '<details id="catalogManual"'+(catalogForm.manual?' open':'')+'><summary class="small-note">Use a server URL and key instead</summary>'+
+   '<label for="catalogUrl">Server URL</label><input class="input" id="catalogUrl" autocomplete="off" spellcheck="false" maxlength="500" placeholder="https://" value="'+e(catalogForm.url)+'">'+
+   '<label for="catalogKey">Key</label><div class="lookup-row"><input class="input" id="catalogKey" type="password" autocomplete="off" spellcheck="false" maxlength="300" value="'+e(catalogForm.key)+'"><button class="button" type="button" data-extras="catalog-connect-manual"'+busy+'>Connect</button></div></details>'+line;
   for(const [id,key] of [['catalogCode','code'],['catalogUrl','url'],['catalogKey','key']]){
    $(id).addEventListener('input',ev=>{catalogForm[key]=ev.target.value;});
    $(id).addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();connectCatalog(key!=='code');}});
@@ -354,7 +356,7 @@ function paintBackups(){
   else actions='<button class="button" type="button" data-extras="backup-restore" data-backup="'+e(b.name)+'"'+(restoring?' disabled':'')+'>Restore</button>';
   return '<li class="backup-row"><div><strong>'+e(b.timeLabel||b.name)+'</strong><span>'+e(meta)+'</span></div><div class="backup-actions">'+actions+'</div></li>';
  };
- box.innerHTML='<h3>Backups</h3><p class="small-note">Wordlight keeps copies of your shows. Restoring one first saves a backup of the shows you have now, so it can be undone.</p>'+
+ box.innerHTML='<h3>Backups</h3><p class="small-note">Copies of your shows. Your current shows are backed up before a restore, so you can undo it.</p>'+
   (confirmName?'<p class="small-note backup-warning">Restoring replaces every show in the studio with the backup’s shows. The screen does not change.</p>':'')+
   (backupsError?'<p class="small-note status-error">'+e(backupsError)+'</p>':!backupsData?'<p class="small-note">Loading backups…</p>':list.length?'<ul class="backup-list">'+list.map(row).join('')+'</ul>':'<p class="small-note">No backups yet. One is made as you work.</p>')+
   '<div class="remote-actions"><button class="button" type="button" data-extras="backups-refresh">Refresh</button></div>';
@@ -378,6 +380,7 @@ async function loadDiagnostics(){
 const STATUS_WORD={ok:'OK',warn:'Check',info:'Note'};
 function paintDiagnostics(){
  const box=$('diagnosticsSection');if(!box)return;
+ box.classList.add('settings-wide');
  const checks=diagData?.readiness||[],open=box.querySelector('details')?.open;
  box.innerHTML='<h3>Before the service</h3>'+
   (diagError?'<p class="small-note status-error">'+e(diagError)+'</p>':!diagData?'<p class="small-note">Checking…</p>':
@@ -385,7 +388,7 @@ function paintDiagnostics(){
   (diagData.network?.dualWarning?'<p class="small-note status-error">Note: Both Wi-Fi and Ethernet are active. If you use NDI, turn Wi-Fi off so NDI stays steady.</p>':''))+
   '<div class="remote-actions"><button class="button" type="button" id="copyProblemReport" data-extras="diag-copy"'+(diagData?.report?'':' disabled')+'>Copy problem report</button><button class="button" type="button" data-extras="diag-refresh">Refresh</button><button class="button" type="button" data-action="service-log-open">Service log</button><span class="small-note diag-copy-note" role="status">'+e(copyNote)+'</span></div>'+
   (diagData?.report?'<details class="diag-details"'+(open?' open':'')+'><summary>View report</summary><pre class="diag-report">'+e(diagData.report)+'</pre></details>':'')+
-  '<p class="small-note">The report has versions, screens and recent errors, never passwords or show contents. Send it to whoever helps you with Wordlight.</p>';
+  '<p class="small-note">The report never includes passwords or show contents.</p>';
 }
 async function copyReport(){
  const text=diagData?.report||'';if(!text)return;

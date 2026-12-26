@@ -30,14 +30,14 @@ export const DISPLAY_OPTIONS=[
 ];
 export const VALIGN_OPTIONS=[['top','Top'],['center','Middle'],['bottom','Bottom']];
 export const SHADOW_OPTIONS=[['none','None'],['soft','Soft'],['strong','Strong'],['outline','Outline']];
-export const SCRIM_OPTIONS=[['none','None'],['card','Frosted card'],['gradient-bottom','Bottom fade'],['gradient-full','Full wash']];
+export const SCRIM_OPTIONS=[['none','None'],['card','Solid panel'],['gradient-bottom','Bottom fade'],['gradient-full','Full wash']];
 
 const MD_BUTTONS=[
  ['h1','H1','Heading 1 (# )'],
  ['h2','H2','Heading 2 (## )'],
  ['bold','B','Bold (**text**)'],
  ['italic','I','Italic (*text*)'],
- ['mark','Hi','Highlight (==text==)'],
+ ['mark','Mark','Highlight (==text==)'],
  ['pill','Pill','Inline badge (`text`)'],
  ['quote','“ ”','Blockquote (> )'],
  ['ul','•','Bullet list (- )'],
@@ -75,29 +75,29 @@ export function slidesPanelMarkup({slide:s,draft,canUndo,companionReady,tip,butt
   SLIDE_PRESETS.map(p=>'<button type="button" class="preset-chip'+(s?.preset===p.id?' active':'')+'" data-action="slide-preset" data-preset="'+esc(p.id)+'">'+esc(p.name)+'</button>').join('')+
  '</div>';
 
+ // Applying a quick style redraws the panel, so the group stays open while styles are being tried.
+ const editing=!!s,keepOpen=!editing||(typeof document!=='undefined'&&!!document.querySelector('.slides-templates[data-editing][open]'));
+ const templates='<details class="slide-group slides-templates"'+(editing?' data-editing':'')+(keepOpen?' open':'')+'><summary>+ New slide / Quick styles</summary>'+
+  '<p class="mini-label">New slide</p><div class="template-buttons">'+[['title','Title'],['content','Heading + text'],['quote','Quote'],['split','Split layout']].map(([id,name])=>button(name,'template-'+id)).join('')+'</div>'+
+  '<p class="mini-label">'+(editing?'Quick styles for this slide':'Quick styles')+'</p>'+presets+'</details>';
+
  const header='<div class="panel-head"><h3 class="section-title">Slides</h3>'+
   '<label class="inline-check" title="Keep Bible / pasted passage slides in this item"><input id="includePassage" type="checkbox" '+(draft.includePassage!==false?'checked':'')+'>Include passage</label></div>'+
-  '<div class="template-buttons">'+[['title','Title'],['content','Heading + text'],['quote','Quote'],['split','Split layout']].map(([id,name])=>button(name,'template-'+id)).join('')+'</div>'+
-  '<p class="mini-label">Quick styles</p>'+presets+
   (canUndo?button('Undo removed slide','undo-slide'):'');
 
  if(!s){
-  return header+'<div class="subtle-card"><strong>Pick a layout or quick style above.</strong><p class="hint">Write with Markdown (headings, bold, highlights, bullets, quotes), customize headers, and add pictures. Turn off “Include passage” for a text-only presentation.</p></div>';
+  return header+templates+'<div class="subtle-card"><strong>Pick a layout or quick style to start.</strong><p class="hint">Turn off “Include passage” for a text-only presentation.</p></div>';
  }
 
  const pictureBlock=s.image
-  ?'<div class="picture-controls"><label class="label" for="textImageFit">Picture'+(s.name?' · '+esc(s.name):'')+'</label><div class="field-row"><select id="textImageFit"><option value="contain" '+(s.imageFit!=='cover'?'selected':'')+'>Show whole picture</option><option value="cover" '+(s.imageFit==='cover'?'selected':'')+'>Fill screen (crop edges)</option></select>'+button('Remove picture','remove-picture')+'</div><p class="small-note">Use Image left / Image right layout for side-by-side, or add a Scrim below for text over photos.</p></div>'
-  :(companionReady?'<div class="slide-inline-row">'+button('Attach picture to slide','slide-attach-picture','upload')+'</div>':'');
+  ?'<div class="picture-controls"><label class="label" for="textImageFit">Picture'+(s.name?' · '+esc(s.name):'')+'</label><div class="field-row"><select id="textImageFit"><option value="contain" '+(s.imageFit!=='cover'?'selected':'')+'>Show whole picture</option><option value="cover" '+(s.imageFit==='cover'?'selected':'')+'>Fill screen (crop edges)</option></select>'+button('Remove picture','remove-picture')+'</div></div>'
+  :'';
 
  const mdToolbar='<div class="md-toolbar" role="toolbar" aria-label="Markdown formatting">'+
   MD_BUTTONS.map(([kind,label,title])=>'<button type="button" class="md-btn" data-action="md-fmt" data-md="'+kind+'" title="'+esc(title)+'">'+esc(label)+'</button>').join('')+
  '</div>';
 
  return header+
-  '<div class="slide-edit-toolbar">'+button('Duplicate','duplicate-text')+button('Earlier','slide-earlier')+button('Later','slide-later')+button('Delete','delete-text','','danger')+'</div>'+
-  pictureBlock+
-  '<div class="field-row"><div><label class="label" for="textKicker">Eyebrow / kicker</label><input class="input" id="textKicker" value="'+esc(s.kicker)+'" maxlength="120" placeholder="e.g. ANNOUNCEMENT, POINT 1"></div>'+
-  '<div><label class="label" for="textLayout">Layout</label><select id="textLayout">'+selectOpts(LAYOUT_OPTIONS,s.layout)+'</select></div></div>'+
   '<label class="label" for="textHeading">Heading</label><input class="input" id="textHeading" value="'+esc(s.heading)+'" maxlength="400" placeholder="Add a heading">'+
   '<label class="label" for="textSubtitle">Subheading</label><input class="input" id="textSubtitle" value="'+esc(s.subtitle)+'" maxlength="600" placeholder="Optional subheading">'+
   '<div class="label-row"><label class="label" for="textBody">Body text</label><label class="inline-check"><input id="textMarkdown" type="checkbox" '+(s.markdown?'checked':'')+'>Markdown</label></div>'+
@@ -105,6 +105,11 @@ export function slidesPanelMarkup({slide:s,draft,canUndo,companionReady,tip,butt
   '<textarea id="textBody" rows="7" maxlength="30000" placeholder="'+(s.markdown?'Supports ## Heading, **bold**, *italic*, ==highlight==, - bullets, > quote. Blank line = new slide.':'Type or paste any text. Leave a blank line to start a new slide.')+'">'+esc(s.body)+'</textarea>'+
   '<div class="body-tools"><label><input id="textBold" type="checkbox" '+(s.bold?'checked':'')+'> <b>Bold</b></label><label><input id="textItalic" type="checkbox" '+(s.italic?'checked':'')+'> <i>Italic</i></label>'+(!s.markdown?'<label><input id="textBullets" type="checkbox" '+(s.bullets?'checked':'')+'> Bullets</label>':'<input id="textBullets" type="checkbox" '+(s.bullets?'checked':'')+' hidden>')+'</div>'+
   '<div class="slide-inline-row">'+button('Highlight selected phrase','mark-selection')+tip('Select words in any field above, then click to highlight, underline, recolor or outline them.')+'</div>'+
+  templates+
+  '<div class="slide-edit-toolbar" role="group" aria-label="This slide">'+button('Earlier','slide-earlier')+button('Later','slide-later')+(!s.image&&companionReady?button('Attach picture','slide-attach-picture','upload'):'')+button('Duplicate','duplicate-text')+button('Delete','delete-text','','danger')+'</div>'+
+  pictureBlock+
+  '<div class="field-row"><div><label class="label" for="textKicker">Line above heading</label><input class="input" id="textKicker" value="'+esc(s.kicker)+'" maxlength="120" placeholder="e.g. ANNOUNCEMENT, POINT 1"></div>'+
+  '<div><label class="label" for="textLayout">Layout</label><select id="textLayout">'+selectOpts(LAYOUT_OPTIONS,s.layout)+'</select></div></div>'+
   '<div class="customizer-block"><p class="mini-label">Header style</p>'+pillGroup('slide-header-style','header-style',HEADER_STYLE_OPTIONS,s.headerStyle,'Header style')+
   '<div class="field-row compact-row"><div><label class="label" for="textDisplay">Heading treatment</label><select id="textDisplay">'+selectOpts(DISPLAY_OPTIONS,s.display)+'</select></div>'+
   '<div><label class="label" for="textHeaderColor">Header accent</label><div class="color-inline"><input id="textHeaderColor" type="color" value="'+headColor+'"><button type="button" class="button ghost-sm" data-action="reset-header-color" title="Follow slide theme">Auto</button></div></div></div>'+
