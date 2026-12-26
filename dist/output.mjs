@@ -145,7 +145,7 @@ function applyTimerAppearance(element,timer,scale=1){
 const timerOnView=timer=>isObsOutput?timer.onObs:timer.onScreen;
 let timerTickHandle=null,cachedTimerSrc=null,cachedTimerApp=null,cachedTimerAppKey='',cachedGfxSrc=null,cachedGfxTimerSize=64;
 // Timers run on the companion's clock, so a window on a laptop whose own clock is out still shows the same time.
-let clockOffset=0;
+let clockOffset=0,clockSynced=!['localhost','127.0.0.1'].includes(location.hostname);
 const serverNow=()=>Date.now()+clockOffset;
 function timerLookCache(rawTimer,timer){
  if(rawTimer!==cachedTimerSrc||!cachedTimerApp){
@@ -180,7 +180,7 @@ function paintTimers(){
  const canvas=stage?.firstElementChild;
  if(canvas&&!canvas.classList.contains('graphics-canvas')){
   let overlay=canvas.querySelector('.timer-overlay:not(.graphics-timer)');
-  const visible=timer.visible&&!canvas.classList.contains('blank')&&timerOnView(timer);
+  const visible=timer.visible&&(!timer.running||clockSynced)&&!canvas.classList.contains('blank')&&timerOnView(timer);
   if(!visible){overlay?.remove();}
   else{
    if(!overlay){overlay=document.createElement('div');overlay.className='timer-overlay';canvas.append(overlay);}
@@ -310,8 +310,9 @@ async function connectLocal(){
   const r=await fetch('/api/state?only=live',{signal:AbortSignal.timeout(2500)});
   if(!r.ok)throw new Error('not ready');
   const s=await r.json();if(s.app!=='wordlight')return;
-  connectTry=0;isLocal=true;clockOffset=clockDifference(s.serverNow,asked);
+  connectTry=0;isLocal=true;clockOffset=clockDifference(s.serverNow,asked);clockSynced=true;
   if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
+  else paintTimers();
   if(events)events.close();
   const stream=new EventSource('/api/events?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&delta=1');
   events=stream;lastEventAt=Date.now();
@@ -354,6 +355,7 @@ async function connectLocal(){
    window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});
   }
  }catch{
+  if(!clockSynced){clockSynced=true;paintTimers();}
   if(isLocal&&events&&events.readyState!==EventSource.CLOSED)return;
   connectTry++;setTimeout(connectLocal,Math.min(30000,1000*2**Math.min(5,connectTry-1)));
  }

@@ -2505,7 +2505,7 @@ function showTimer(){
 }
 // Notes the companion's clock from one of its answers. sentAt is when it was asked.
 function noteClock(at,sentAt){
- clockOffset=clockDifference(at,sentAt);paintClockNote();
+ clockOffset=clockDifference(at,sentAt);paintClockNote();paintTimers();
  if(Math.abs(clockOffset)>3000&&!clockWarned&&!isOutput){clockWarned=true;toast(clockNote());}
 }
 function clockNote(){
