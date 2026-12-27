@@ -9,9 +9,10 @@ import {lowerThirdMarkup} from './dist/slide-render.mjs';
 import {cleanLowerThird,lowerThirdBandStyle,lowerThirdContent,TOP_SAFE,LOWER_THIRD_LIMITS} from './dist/lowerthird.mjs';
 const roundTrip=d=>cleanDraft(JSON.parse(JSON.stringify(d)));
 
-test('Fit settings default to off, keep bounds, and survive save, scenes, copies, import and live snapshots',()=>{
- const old=cleanDraft({...DEFAULT});assert.equal(old.fit,false);assert.equal(old.fitPadding,FIT_PADDING.default);
- assert.equal(cleanTextSlide({}).fit,false);assert.equal(fitPadding(-5),0);assert.equal(fitPadding(9999),240);assert.equal(fitPadding('abc'),64);
+test('Fit settings default to on, stay off when saved off, keep bounds, and survive save, scenes, copies, import and live snapshots',()=>{
+ const old=cleanDraft({...DEFAULT});assert.equal(old.fit,true);assert.equal(old.fitPadding,FIT_PADDING.default);
+ assert.equal(createShow('New').draft.fit,true);assert.equal(cleanDraft({...DEFAULT,fit:false}).fit,false);assert.equal(cleanTextSlide({fit:false}).fit,false);
+ assert.equal(cleanTextSlide({}).fit,true);assert.equal(fitPadding(-5),0);assert.equal(fitPadding(9999),240);assert.equal(fitPadding('abc'),64);
  const d=cleanDraft({...DEFAULT,fit:true,fitPadding:120,textSlides:[{id:'t',heading:'Hi',body:'Body',fit:true,fitPadding:30}]});
  assert.equal(roundTrip(d).fit,true);assert.equal(roundTrip(d).fitPadding,120);assert.equal(roundTrip(d).textSlides[0].fitPadding,30);
  const sent=snapshot(d);assert.equal(sent.style.fit,true);assert.equal(sent.style.fitPadding,120);assert.equal(sent.slides.find(s=>s.type==='text').format.fit,true);

@@ -57,7 +57,8 @@ export function cleanDraft(v){
  if(expanded.slides>SONG_LIMITS.expandedSlidesPerShow)throw new Error('The songs in this show expand to '+expanded.slides+' slides; a show supports up to '+SONG_LIMITS.expandedSlidesPerShow+'. Put some songs in another scene.');
  if(expanded.chars>SONG_LIMITS.expandedTextPerShow)throw new Error('The songs in this show expand to '+expanded.chars+' characters; a show supports up to '+SONG_LIMITS.expandedTextPerShow+'. Put some songs in another scene.');
  const songText=d.songs.reduce((n,s)=>n+songTextLength(s.song),0);if(songText>SONG_LIMITS.textPerShow)throw new Error('The songs in this show have '+songText+' characters of lyrics; a show supports up to '+SONG_LIMITS.textPerShow+'.');
- d.fit=v.fit===true;d.fitPadding=fitPadding(v.fitPadding);
+ // Fit to screen is on unless a show turned it off: the church uses it for every service.
+ d.fit=v.fit!==false;d.fitPadding=fitPadding(v.fitPadding);
  d.includePassage=v.includePassage!==false;d.previewId=str(v.previewId,120);d.selectedNoteId=str(v.selectedNoteId,100);return d;
 }
 export const assetId=v=>typeof v==='string'&&/^[a-f0-9]{16}$/.test(v)?v:'';
@@ -390,7 +391,7 @@ export function cleanTextSlide(s={},i=0){
   headingFont:FONTS[s.headingFont]?s.headingFont:'',subtitleFont:FONTS[s.subtitleFont]?s.subtitleFont:'',
   headingBold:s.headingBold!==false,headingItalic:!!s.headingItalic,
   subtitleBold:!!s.subtitleBold,subtitleItalic:!!s.subtitleItalic,
-  fit:s.fit===true,fitPadding:fitPadding(s.fitPadding)
+  fit:s.fit!==false,fitPadding:fitPadding(s.fitPadding)
  };
 }
 // Inset in canvas pixels kept clear around fitted text. Saved designs without it use the default.
