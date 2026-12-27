@@ -157,7 +157,7 @@ test('With no answer the studio says it is checking, then shows what is really o
 test('A link that has gone quiet for 8 seconds is noticed, and the banner says what to check',{skip},async()=>{
  const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"window.streams=0;window.jump=0;window.still=0;window.deaf=false;window.cut=false;const now=Date.now.bind(Date);Date.now=()=>(window.still||now())+window.jump;const Real=EventSource;window.EventSource=class extends Real{constructor(...a){super(...a);window.streams++;for(const type of ['open','message','ping'])super.addEventListener(type,ev=>{if(cut){ev.stopImmediatePropagation();return;}if(!deaf)window.heardAt=now();});}addEventListener(type,f){super.addEventListener(type,type==='ping'?ev=>{if(!deaf)f(ev);}:f);}};"});
  try{
-  await studio();const open=await run('streams');
+  await studio();await until('window.heardAt>0','the stream to speak');const open=await run('streams');
   // No ping is heard from here on. The clock is held at 7.5 seconds after the last word, so the real wait covers two looks
   // (one every 1.5 seconds) without passing 8 seconds.
   await run('window.deaf=true;window.still=heardAt;window.jump=7500');await wait(3300);assert.equal(await run('streams'),open,'7.5 seconds without a word is not yet a lost link');
