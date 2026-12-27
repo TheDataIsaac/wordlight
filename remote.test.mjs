@@ -40,13 +40,14 @@ async function login(pass=password){
 }
 let commandCount=0;
 const command=(cookie,body,id='cmd-'+(++commandCount)+'-'+Date.now())=>remote('POST','/remote/api/command',{cookie,body:{id,...body}});
-// Opens an event stream and collects its messages. named also keeps each message's event name ('message' if none).
+// Opens an event stream and collects its messages, without the pings that come every 3 seconds. named keeps those too, and
+// each message's event name ('message' if none).
 function stream(targetPort,pathname,headers={}){
  return new Promise((resolve,reject)=>{
   const req=http.get({host:'127.0.0.1',port:targetPort,path:pathname,headers:{Host:'127.0.0.1:'+targetPort,...headers}},res=>{
    const messages=[],named=[];let buffer='';
    const ended=new Promise(done=>res.on('close',done));
-   res.on('data',c=>{buffer+=c;let i;while((i=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,i);buffer=buffer.slice(i+2);const lines=block.split('\n'),line=lines.find(l=>l.startsWith('data: '));if(line){const data=JSON.parse(line.slice(6));messages.push(data);named.push({event:lines.find(l=>l.startsWith('event: '))?.slice(7)||'message',data,raw:block});}}});
+   res.on('data',c=>{buffer+=c;let i;while((i=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,i);buffer=buffer.slice(i+2);const lines=block.split('\n'),line=lines.find(l=>l.startsWith('data: '));if(line){const data=JSON.parse(line.slice(6)),event=lines.find(l=>l.startsWith('event: '))?.slice(7)||'message';if(event!=='ping')messages.push(data);named.push({event,data,raw:block});}}});
    resolve({status:res.statusCode,messages,named,ended,close:()=>req.destroy()});
   });
   req.on('error',reject);
@@ -208,7 +209,8 @@ test('Next and previous: a resent command id is applied once and a stale screen 
  assert.equal(first.status,200);assert.equal(first.body.live.index,1);
  // The same id again (a network retry) answers the same and does not move a second time.
  const repeat=await command(cookie,{action:'next',base:live.updated},'retry-next-0001');
- assert.deepEqual(repeat.body,first.body);
+ const answer=({body})=>({...body,live:{...body.live,serverNow:0}});// The clock in a repeated answer is the clock of now.
+ assert.deepEqual(answer(repeat),answer(first));assert.ok(repeat.body.live.serverNow>=first.body.live.serverNow);
  assert.equal((await state()).live.index,1);
  // A new tap carrying the old screen is refused instead of jumping.
  const stale=await command(cookie,{action:'next',base:live.updated});
@@ -531,20 +533,21 @@ test('Many commands at once are answered or refused, never left growing',async()
  assert.equal((await state()).live.blank,false);
 });
 
-test('A damaged or tampered password file leaves the remote off until a new password is set',async()=>{
+test('A damaged or tampered password file, with no good copy, leaves the remote off until a new password is set',async()=>{
  await stopServer();
- const file=path.join(dataDir,'remote.json'),good=JSON.parse(await readFile(file,'utf8'));
+ const file=path.join(dataDir,'remote.json'),copy=path.join(dataDir,'remote.prev.json'),good=JSON.parse(await readFile(file,'utf8'));
  assert.equal(good.enabled,true);
  for(const bad of [{...good.password,hash:''},{...good.password,N:2},{...good.password,salt:'AAAA'},{algorithm:'scrypt'}]){
   assert.equal(validStoredPassword(bad),false);assert.equal(await checkPassword('',bad),false);assert.equal(await checkPassword(password,bad),false);
  }
- await writeFile(file,JSON.stringify({...good,password:{...good.password,hash:''}}));
+ // The copy is tampered with too, then gone altogether.
+ for(const target of [file,copy])await writeFile(target,JSON.stringify({...good,password:{...good.password,hash:''}}));
  await startServer();
  let s=(await admin('GET','status')).body;
  assert.equal(s.enabled,false);assert.equal(s.hasPassword,false);assert.match(s.error,/damaged/);
  assert.equal(await portOpen(remotePort),false);
  await stopServer();
- await writeFile(file,'{not json');
+ await rm(copy);await writeFile(file,'{not json');
  await startServer();
  s=(await admin('GET','status')).body;assert.equal(s.hasPassword,false);assert.match(s.error,/damaged/);
  assert.equal((await admin('POST','password',{password})).status,200);
@@ -553,6 +556,53 @@ test('A damaged or tampered password file leaves the remote off until a new pass
  await stopServer();await startServer();
  assert.ok(await until(()=>portOpen(remotePort)));
  await login();
+});
+
+test('A damaged settings file is replaced by its copy, which never brings back an old password or turns the remote on again',async()=>{
+ const file=path.join(dataDir,'remote.json'),copy=path.join(dataDir,'remote.prev.json'),old=password;
+ const damage=async()=>{await stopServer();assert.equal(await readFile(copy,'utf8'),await readFile(file,'utf8'),'the copy is up to date');await writeFile(file,'');await startServer();};
+ password='newer pass 3';assert.equal((await admin('POST','password',{password})).status,200);
+ await damage();
+ assert.ok(await until(()=>portOpen(remotePort)),'on again by itself');
+ assert.equal((await remote('POST','/remote/api/login',{body:{password:old}})).status,401);await login();
+ assert.equal((await admin('POST','enabled',{enabled:false})).status,200);
+ await damage();
+ const s=(await admin('GET','status')).body;assert.deepEqual([s.enabled,s.hasPassword,s.running,s.error],[false,true,false,'']);
+ assert.equal((await admin('POST','enabled',{enabled:true})).body.running,true);
+});
+
+test('A damaged settings file is kept aside, the copy is used when there is a good one, and the operator is told',async()=>{
+ const good=JSON.stringify({version:1,enabled:true,password:await hashPassword(password)}),tampered=JSON.stringify({version:1,enabled:true,password:{...JSON.parse(good).password,N:2}});
+ for(const [text,copy,recovered] of [['{not json',good,true],['',good,true],['[]',good,true],[tampered,good,true],['{not json',null,false],['{not json',tampered,false]]){
+  const dir=await mkdtemp(path.join(tmpdir(),'wordlight-remote-damaged-')),name=JSON.stringify([text.slice(0,20),!!copy,recovered]),notices=[];
+  await writeFile(path.join(dir,'remote.json'),text);if(copy)await writeFile(path.join(dir,'remote.prev.json'),copy);
+  const open=()=>createRemote({getState:()=>({}),dataDir:dir,root:cwd,localOrigins:()=>[],onNotice:said=>notices.push(said),port:18836,bind:'127.0.0.1'});
+  const status=async made=>{let body;await made.handleAdmin({method:'GET',headers:{}},{writeHead(){},end(sent){body=JSON.parse(sent);}},new URL('http://127.0.0.1/api/remote/status'));return body;};
+  const made=open();let again;
+  try{
+   await made.start();
+   const s=await status(made);assert.deepEqual([s.running,s.hasPassword],[recovered,recovered],name);
+   if(recovered)assert.equal(s.error,'',name);else assert.match(s.error,/damaged/,name);
+   const kept=(await readdir(dir)).filter(n=>/^remote-damaged-.*\.json$/.test(n));
+   assert.equal(kept.length,1,name);assert.equal(await readFile(path.join(dir,kept[0]),'utf8'),text,name);
+   assert.equal(notices.length,1,name);assert.ok(notices[0].includes(kept[0]),name);assert.match(notices[0],recovered?/saved copy is in use/:/Set a new password/,name);
+   assert.deepEqual((await readdir(dir)).filter(n=>n.endsWith('.tmp')),[],name);
+   if(recovered){
+    // The next start finds a good file and has nothing to say.
+    await made.close();again=open();await again.start();assert.equal((await status(again)).running,true,name);assert.equal(notices.length,1,name);
+   }
+  }finally{await made.close();await again?.close();await rm(dir,{recursive:true,force:true});}
+ }
+ // One that is there but cannot be read (here a folder in its place) is left alone, and a missing one means never set up.
+ for(const folder of [true,false]){
+  const dir=await mkdtemp(path.join(tmpdir(),'wordlight-remote-damaged-')),notices=[];
+  await writeFile(path.join(dir,'remote.prev.json'),good);if(folder)await mkdir(path.join(dir,'remote.json'));
+  const made=createRemote({getState:()=>({}),dataDir:dir,root:cwd,localOrigins:()=>[],onNotice:said=>{notices.push(said);throw new Error('a notice that fails stops nothing');},port:18836,bind:'127.0.0.1'});
+  try{
+   await made.start();assert.equal(await portOpen(18836),false);assert.equal(notices.length,folder?1:0);
+   assert.deepEqual((await readdir(dir)).sort(),folder?['remote.json','remote.prev.json']:['remote.prev.json']);
+  }finally{await made.close();await rm(dir,{recursive:true,force:true});}
+ }
 });
 
 test('Repeated wrong passwords lock that address for a while',async()=>{
@@ -642,13 +692,16 @@ test('Stepping past Genesis 1:1 or Revelation 22:21 on the phone says so and lea
 });
 
 test('Phones signing in at the same moment are all saved, in one whole sessions file',async()=>{
- // Two at a time, the most password checks the remote runs at once; their saves still overlap.
- for(let round=0;round<3;round++)await Promise.all([login(),login()]);
  const file=path.join(dataDir,'remote-sessions.json');
  const saved=async()=>{try{return Object.keys(JSON.parse(await readFile(file,'utf8'))).length;}catch{return 0;}};
- assert.ok(await until(async()=>await saved()>=6+1),'every sign-in is in the file');
- await wait(200);
- assert.deepEqual((await readdir(dataDir)).filter(n=>n.startsWith('remote-sessions.json.')),[],'no temporary files are left');
+ const temporary=async()=>(await readdir(dataDir)).filter(n=>n.startsWith('remote-sessions.json.'));
+ // Earlier tests signed phones in too, so count only the sign-ins added here.
+ const before=await saved();
+ // Two at a time, the most password checks the remote runs at once; their saves still overlap.
+ for(let round=0;round<3;round++)await Promise.all([login(),login()]);
+ assert.ok(await until(async()=>await saved()>=before+6,5000),'every sign-in is in the file');
+ await until(async()=>(await temporary()).length===0,3000);
+ assert.deepEqual(await temporary(),[],'no temporary files are left');
 });
 
 test('A phone or stage screen that reconnects replaces its own old stream, so reconnects never fill the places',async()=>{
@@ -670,20 +723,22 @@ test('A phone or stage screen that reconnects replaces its own old stream, so re
 });
 
 // A remote run in this process, so the test can give it the studio's stage message.
-async function remoteWith(stageControl,remotePortHere){
+// options(studio) can replace what the companion gives it; studio.change() is a change made in the studio.
+async function remoteWith(stageControl,remotePortHere,options=()=>({})){
  const dir=await mkdtemp(path.join(tmpdir(),'wordlight-remote-stage-'));
  await writeFile(path.join(dir,'remote.json'),JSON.stringify({version:1,enabled:true,password:await hashPassword(password)}));
  let st={library:{shows:[]},live:{...snapshot(fixture.service.draft,'text-w'),blank:false,timer:cleanTimer({durationMs:60000}),showTitle:'Sample service'}};
+ const studio={live:()=>st.live,change(next){st={...st,live:{...st.live,...next,updated:st.live.updated+1}};made.liveChanged(st.live);return st.live;}};
  const made=createRemote({getState:()=>st,commitLive:async change=>{const next=change(st);if(next){st={...st,live:next};made.liveChanged(next);}},dataDir:dir,root:cwd,localOrigins:()=>[],
   bible:{},findSongs:async()=>({items:[],total:0,offset:0}),readSong:async()=>{throw new Error('none');},settings:{get:()=>({}),change:async()=>({})},stage:()=>({message:stageControl?.get()||null}),
-  stageControl,port:remotePortHere,bind:'127.0.0.1'});
+  stageControl,port:remotePortHere,bind:'127.0.0.1',...options(studio)});
  await made.start();
  const host='127.0.0.1:'+remotePortHere,origin='http://'+host;
  const signIn=await request(remotePortHere,'POST','/remote/api/login',{body:{password},headers:{Origin:origin}});
  const cookie=signIn.headers['set-cookie'][0].split(';')[0];
  const send=body=>request(remotePortHere,'POST','/remote/api/command',{body:{id:'stage-'+(++commandCount)+'-'+Date.now(),...body},headers:{Origin:origin,Cookie:cookie}});
  const liveNow=async()=>(await request(remotePortHere,'GET','/remote/api/live',{headers:{Cookie:cookie}})).body;
- return {send,liveNow,cookie,state:()=>st,async stop(){await made.close();await rm(dir,{recursive:true,force:true});}};
+ return {send,liveNow,cookie,studio,state:()=>st,async stop(){await made.close();await made.idle();await rm(dir,{recursive:true,force:true});}};
 }
 
 test('The stage message can be set, hidden, shown and cleared from the phone, without touching the screen',async()=>{
@@ -758,15 +813,15 @@ test('Saving shows in the studio sends open phones a small shows event; screen c
  const cookie=await login(),{draft}=await state(),studio={Origin:'http://127.0.0.1:'+port};
  const phone=await stream(remotePort,'/remote/api/events',{Cookie:cookie});
  assert.ok(await until(()=>phone.messages.length===1));
- const showsEvents=()=>phone.named.filter(e=>e.event==='shows');
+ const heard=()=>phone.named.filter(e=>e.event!=='ping'),showsEvents=()=>phone.named.filter(e=>e.event==='shows');
  // Commands that change the screen send the live summary only, as before.
  assert.equal((await command(cookie,{action:'blank',blank:true})).status,200);
- assert.ok(await until(()=>phone.named.some(e=>e.data.blank===true)));
+ assert.ok(await until(()=>heard().some(e=>e.data.blank===true)));
  assert.equal((await command(cookie,{action:'blank',blank:false})).status,200);
- assert.ok(await until(()=>phone.named.at(-1).data.blank===false));
+ assert.ok(await until(()=>heard().at(-1).data.blank===false));
  await wait(100);
  assert.equal(showsEvents().length,0,'no shows event for a screen change');
- assert.ok(phone.named.every(e=>e.event==='message'));
+ assert.ok(heard().every(e=>e.event==='message'));
  // A save in the studio.
  assert.equal((await request(port,'POST','/api/state',{body:{draft},headers:studio})).status,200);
  assert.ok(await until(()=>showsEvents().length===1),'the phone hears the save');
@@ -778,7 +833,7 @@ test('Saving shows in the studio sends open phones a small shows event; screen c
  assert.ok(showsEvents()[1].data.showsVersion>first.data.showsVersion,'the counter goes up');
  // The live stream still works after it.
  assert.equal((await command(cookie,{action:'blank',blank:true})).status,200);
- assert.ok(await until(()=>phone.named.at(-1).event==='message'&&phone.named.at(-1).data.blank===true));
+ assert.ok(await until(()=>heard().at(-1).event==='message'&&heard().at(-1).data.blank===true));
  await command(cookie,{action:'blank',blank:false});
  phone.close();
 });
@@ -916,6 +971,71 @@ test('Phone remote selects saved standby presets, toggles blackout safely, and r
  }
 });
 
+test('A late Hide or standby from the phone never lifts a Blackout; Show screen and Blackout off still do',async()=>{
+ const preset={id:'sb-one',name:'Sample standby',assetId:'0123456789abcdef',obsScene:'Sample scene'};
+ const phone=await remoteWith(null,18833,()=>({settings:{get:()=>({standbyPresets:[preset]}),change:async()=>({})}}));
+ const screen=()=>{const {blank,blankBlack}=phone.state().live;return [blank,!!blankBlack];};
+ try{
+  const seen=phone.state().live.updated;
+  phone.studio.change({blank:true,blankBlack:true});
+  // Hide tapped before the Blackout, arriving after it. It is accepted, because hiding always is, but the screen stays black.
+  assert.equal((await phone.send({action:'blank',blank:true,seen})).status,200);assert.deepEqual(screen(),[true,true]);
+  const picked=await phone.send({action:'standby',presetId:'sb-one',hideNow:true});
+  assert.equal(picked.status,200);assert.equal(picked.body.live.blankBlack,true);assert.deepEqual(screen(),[true,true]);
+  assert.equal(phone.state().live.standby.id,'sb-one','the standby is chosen, ready for when the Blackout ends');
+  // Late reveals are refused; one that saw the Blackout is not.
+  for(const late of [{action:'blank',blank:false},{action:'blackout',black:false}]){assert.equal((await phone.send({...late,seen})).status,409);assert.deepEqual(screen(),[true,true]);}
+  assert.equal((await phone.send({action:'blackout',black:false,seen:phone.state().live.updated})).status,200);assert.deepEqual(screen(),[true,false],'back to the standby');
+  phone.studio.change({blank:true,blankBlack:true});
+  assert.equal((await phone.send({action:'blank',blank:false,seen:phone.state().live.updated})).status,200);assert.deepEqual(screen(),[false,false]);
+  // With no Blackout, Hide is an ordinary hide.
+  assert.equal((await phone.send({action:'blank',blank:true})).status,200);assert.deepEqual(screen(),[true,false]);
+ }finally{await phone.stop();}
+});
+
+test('A disk that is slow or refuses to save never holds up Hide or Blackout from the phone',{timeout:10000},async()=>{
+ let release=[],asked=[],toggled;
+ const phone=await remoteWith(null,18834,studio=>({
+  commitLive:async(change,options)=>{asked.push(options);const next=change({library:{shows:[]},live:studio.live()});if(!next)return;return {live:studio.change(next),saved:new Promise((done,fail)=>release.push({done,fail}))};},
+  cameraOnly:{get:()=>false,toggle:()=>new Promise(done=>{toggled=()=>done({cameraOnly:false,restored:false,changed:false});})}
+ }));
+ try{
+  let answered=0;const waiting=['One','Two','Three','Four','Five'].map(heading=>phone.send({action:'text',heading}).then(r=>{answered++;return r;}));
+  assert.ok(await until(()=>release.length===5),'none of them waits in the line for the save before it, and none is turned away');
+  const camera=phone.send({action:'camera-only',on:true});assert.ok(await until(()=>toggled));
+  for(const body of [{action:'blank',blank:true},{action:'blackout',black:true},{action:'blackout',black:false},{action:'clear-text',clear:true}]){
+   const started=Date.now(),r=await phone.send(body);
+   assert.equal(r.status,200,JSON.stringify(body));assert.ok(Date.now()-started<500,body.action+' waited for the disk');
+  }
+  assert.equal(answered,0,'a send is answered once it is saved');assert.ok(asked.every(o=>o?.deferSave===true));
+  // The screen did change, so a save that fails later is not reported as nothing changed.
+  release.forEach((save,i)=>i%2?save.fail(new Error('locked')):save.done(true));toggled();
+  assert.deepEqual((await Promise.all([...waiting,camera])).map(r=>r.status),[200,200,200,200,200,200]);
+ }finally{await phone.stop();}
+});
+
+test('Every live answer numbers the stage message and Camera only, and a repeated command carries the ones of now',async()=>{
+ let message=null,camera=false,revs=null;
+ const stageControl={get:()=>message,set(body){message=body.message?{text:body.message,hidden:false}:null;}};
+ const phone=await remoteWith(stageControl,18835,()=>({cameraOnly:{get:()=>camera,toggle:async on=>{camera=on;return {cameraOnly:on,restored:!on,changed:true};}},getRevs:()=>revs}));
+ try{
+  const first=await phone.liveNow();
+  assert.ok(Number.isInteger(first.stageRev)&&Number.isInteger(first.cameraOnlyRev));
+  assert.deepEqual([(await phone.liveNow()).stageRev,(await phone.liveNow()).cameraOnlyRev],[first.stageRev,first.cameraOnlyRev],'reading changes nothing');
+  const id='repeat-side-0001',sent=await phone.send({action:'stage',message:'Sample one',id});
+  assert.equal(sent.body.live.stageRev,first.stageRev+1);assert.equal(sent.body.live.cameraOnlyRev,first.cameraOnlyRev);
+  const on=await phone.send({action:'camera-only',on:true});
+  assert.equal(on.body.live.cameraOnlyRev,first.cameraOnlyRev+1);assert.equal(on.body.live.cameraOnly,true);
+  message={text:'Sample two',hidden:false};
+  const repeat=(await phone.send({action:'stage',message:'Sample one',id})).body.live;
+  assert.equal(repeat.stageMessage.text,'Sample two');assert.equal(repeat.stageRev,first.stageRev+2);assert.equal(repeat.cameraOnly,true);
+  const refused=await phone.send({action:'next',base:1});assert.equal(refused.status,409);assert.equal(refused.body.live.stageRev,repeat.stageRev);
+  // The companion's own numbers are used when it gives them.
+  revs={stageRev:40,cameraOnlyRev:50};
+  const given=await phone.liveNow();assert.deepEqual([given.stageRev,given.cameraOnlyRev],[40,50]);
+ }finally{await phone.stop();}
+});
+
 // A Bible deck as the studio sends it, with a word study after the verses.
 const verseSlide=verse=>({id:'passage-JHN-3-'+verse,type:'passage',text:'Studio verse '+verse,reference:'John 3:'+verse,translation:'KJV',versePoint:{bookId:'JHN',chapter:3,verse},title:'John 3:'+verse});
 const studySlide={id:'study-loved',type:'study',text:'Sample meaning',reference:'John 3:16',translation:'KJV',title:'Word study: loved',note:{id:'loved',word:'loved'}};
@@ -1000,7 +1120,7 @@ async function phoneRules(){
  const source=await pageSource(),rules=['mergeLive','airState'].map(name=>source.match(new RegExp('function '+name+'\\([\\s\\S]*?\\r?\\n\\}'))?.[0]);
  assert.ok(rules.every(Boolean));
  const {mergeLive,airState}=new Function(rules.join('\n')+';return {mergeLive,airState};')();
- let known={live:null,sessionId:'',pastSessionId:'',outputsRev:0};
+ let known={live:null,sessionId:'',retiredSessions:new Set(),outputsRev:0};
  return {take(incoming){known=mergeLive(known,incoming);return known;},air:()=>airState(known.live,true),get live(){return known.live;},get rev(){return known.outputsRev;}};
 }
 const summaryOf=(updated,outputsRev,screen,extra={})=>({sessionId:'run-one',updated,outputsRev,outputs:outputCounts(screen),count:1,...extra});
@@ -1072,6 +1192,40 @@ test('A restarted Wordlight starts the revisions again, and a late reply from th
  phone.take(summaryOf(95,2,1,next));assert.equal(phone.air(),'live');
 });
 
+test('A late reply from any earlier run is dropped, however many restarts ago, and only the last 20 are remembered',async()=>{
+ const run=(name,updated,screen)=>summaryOf(updated,1,screen,{sessionId:name});
+ for(const names of [['A','B'],['A','B','C'],['A','B','C','D']]){
+  const phone=await phoneRules(),last=names.at(-1);
+  for(const name of names)phone.take(run(name,100,0));
+  for(const name of names.slice(0,-1)){
+   const late=phone.take({...run(name,500,1),outputsRev:99,stageRev:99,cameraOnlyRev:99});
+   assert.deepEqual([late.dropped,late.slideChanged,late.outputsChanged,late.stageChanged,late.cameraChanged],[true,false,false,false,false],names.join()+' then '+name);
+   assert.equal(phone.live.sessionId,last);assert.equal(phone.live.updated,100);assert.equal(phone.air(),'none');
+  }
+  // The run that is on is still heard.
+  assert.equal(phone.take(run(last,101,0)).slideChanged,true);
+ }
+ const phone=await phoneRules();let known;
+ for(let i=0;i<=30;i++)known=phone.take(run('run-'+i,100,0));
+ assert.deepEqual([...known.retiredSessions],Array.from({length:20},(_,i)=>'run-'+(i+10)));
+});
+
+test('A late reply never brings back an older stage message or Camera only, on the same slide',async()=>{
+ const phone=await phoneRules(),at=(updated,stageRev,text,cameraOnlyRev,cameraOnly,extra)=>summaryOf(updated,1,1,{stageRev,stageMessage:text?{text,hidden:false}:null,cameraOnlyRev,cameraOnly,...extra});
+ const now=()=>[phone.live.stageMessage?.text||'',phone.live.cameraOnly];
+ phone.take(at(100,1,'',1,false));assert.deepEqual(now(),['',false]);
+ phone.take(at(100,2,'Newer words',2,true));assert.deepEqual(now(),['Newer words',true]);
+ phone.take(at(100,1,'',1,false));assert.deepEqual(now(),['Newer words',true],'same slide, older numbers');
+ phone.take(at(101,1,'',1,false));assert.equal(phone.live.updated,101);assert.deepEqual(now(),['Newer words',true],'a newer slide, but not what came with it');
+ // Each goes by its own number, even when the slide that came with it is older.
+ const late=phone.take(at(99,3,'Newest words',1,false));
+ assert.deepEqual([late.slideChanged,late.stageChanged,late.cameraChanged],[false,true,false]);
+ assert.equal(phone.live.updated,101);assert.deepEqual(now(),['Newest words',true]);
+ // A restarted Wordlight counts from the start again.
+ phone.take(at(90,1,'',1,false,{sessionId:'run-two'}));assert.deepEqual(now(),['',false]);
+ phone.take(at(90,2,'After restart',1,false,{sessionId:'run-two'}));assert.deepEqual(now(),['After restart',false]);
+});
+
 test('Every live answer carries the session and outputs revision, and a repeated command gets the outputs open now',async()=>{
  const cookie=await login(),live=async()=>(await remote('GET','/remote/api/live',{cookie})).body;
  assert.ok(await until(async()=>(await live()).outputs.total===0));
@@ -1100,6 +1254,20 @@ test('Every live answer carries the session and outputs revision, and a repeated
  phone.close();
 });
 
+test('A phone that connects just as an output opens gets one screen, with that output, and no second copy of it',async()=>{
+ const cookie=await login(),other=await login(),first=await stream(remotePort,'/remote/api/events',{Cookie:other});
+ assert.ok(await until(async()=>(await remote('GET','/remote/api/live',{cookie})).body.outputs.total===0));
+ await wait(100);const before=first.messages.length;
+ // The counts are pushed 40 ms after an output opens. This phone connects before that.
+ const output=await stream(port,'/api/events?view=output'),phone=await stream(remotePort,'/remote/api/events',{Cookie:cookie});
+ try{
+  assert.ok(await until(()=>first.messages.length===before+1),'the phone that was already open is told');
+  await wait(200);
+  assert.equal(phone.messages.length,1);assert.equal(phone.messages[0].outputs.screen,1);
+  assert.equal(first.messages.length,before+1);assert.equal(first.messages.at(-1).outputsRev,phone.messages[0].outputsRev);
+ }finally{output.close();phone.close();first.close();}
+});
+
 test('A restarted companion has a new session, which the phone takes even with a lower revision',async()=>{
  const cookie=await login(),live=async()=>(await remote('GET','/remote/api/live',{cookie})).body,before=await live(),gone=new Promise(r=>server.once('exit',r));
  assert.equal((await request(port,'POST','/api/app/quit',{body:{},headers:{Origin:'http://127.0.0.1:'+port}})).status,200);
@@ -1123,17 +1291,35 @@ async function runPage(first){
   focus(){}blur(){}scrollIntoView(){}click(){return this.handlers.click?.({target:this});}
  }
  const byId=new Map(),el=id=>{if(!byId.has(id))byId.set(id,new El());return byId.get(id);},card=new El();
- const document={documentElement:new El(),activeElement:null,hidden:false,getElementById:el,createElement:()=>new El(),createTextNode:text=>text,addEventListener(){},querySelector:q=>q==='.live'?card:null,querySelectorAll:()=>[]};
- const page={el,card,stream:null,replies:[]};
- class EventSource{static CLOSED=2;constructor(){this.readyState=1;page.stream=this;}addEventListener(){}close(){this.readyState=2;}}
+ const heard={},listen=(name,fn)=>(heard[name]??=[]).push(fn);
+ const document={documentElement:new El(),activeElement:null,hidden:false,getElementById:el,createElement:()=>new El(),createTextNode:text=>text,addEventListener:(name,fn)=>listen(name,fn),querySelector:q=>q==='.live'?card:null,querySelectorAll:()=>[]};
+ const page={el,card,stream:null,replies:[],sent:[],probes:0,live:first,liveReplies:null,skew:0,mono:0,waits:[],intervals:[],document,fire:name=>(heard[name]||[]).forEach(fn=>fn())};
+ class EventSource{static CLOSED=2;constructor(){this.readyState=1;this.on={};page.stream=this;}addEventListener(name,fn){this.on[name]=fn;}close(){this.readyState=2;}}
  const answer=(status,data)=>({status,json:async()=>data});
- const fetch=async url=>url==='/remote/api/live'?answer(200,first):url==='/remote/api/command'?new Promise((done,fail)=>page.replies.push(Object.assign((status,data)=>done(answer(status,data)),{drop:()=>fail(new TypeError('Failed to fetch'))}))):answer(503,{});
- const store={getItem:()=>null,setItem(){}},timeout=(fn,ms)=>{const t=setTimeout(fn,ms);t.unref();return t;};
- const names={document,window:{addEventListener(){}},localStorage:store,EventSource,fetch,confirm:()=>false,setTimeout:timeout,setInterval:()=>0,timerSigned:()=>0,timerState:()=>'',formatTimer:()=>'',highlightRanges:()=>[]};
+ const fetch=async(url,options)=>{
+  if(url==='/remote/api/live'){
+   page.probes++;if(!page.liveReplies)return answer(200,page.live);
+   // With liveReplies set, the test holds these answers too.
+   return new Promise((done,fail)=>{options.signal.addEventListener('abort',()=>fail(options.signal.reason));page.liveReplies.push(data=>done(answer(200,data)));});
+  }
+  if(url!=='/remote/api/command')return answer(503,{});
+  page.sent.push(JSON.parse(options.body));
+  return new Promise((done,fail)=>{
+   options.signal.addEventListener('abort',()=>fail(options.signal.reason));
+   page.replies.push(Object.assign((status,data)=>done(answer(status,data)),{drop:()=>fail(new TypeError('Failed to fetch'))}));
+  });
+ };
+ const store={getItem:()=>null,setItem(){}},timeout=(fn,ms)=>{page.waits.push({ms,run:fn});const t=setTimeout(fn,ms);t.unref();return t;};
+ class PageDate extends Date{static now(){return Date.now()+page.skew;}}
+ const names={document,Date:PageDate,performance:{now:()=>performance.now()+page.mono},window:{addEventListener:(name,fn)=>listen(name,fn)},localStorage:store,EventSource,fetch,confirm:()=>false,setTimeout:timeout,setInterval:(fn,ms)=>{page.intervals.push({ms,run:fn});return 0;},timerSigned:()=>0,timerState:()=>'',formatTimer:()=>'',highlightRanges:()=>[]};
  const source=(await pageSource()).replace(/^import .*$/gm,'');
  new Function(...Object.keys(names),source)(...Object.values(names));
  page.push=data=>page.stream.onmessage({data:JSON.stringify(data)});
  page.label=()=>el('liveLabel').textContent;
+ // A ping as the laptop sends it, naming the screen and outputs of a summary. changes makes it name another.
+ page.ping=(on,changes={})=>page.stream.on.ping({data:JSON.stringify({u:on.updated,b:!!on.blank,k:!!on.blankBlack,c:!!on.clearText,o:on.outputsRev,...changes})});
+ // Runs out the clock on the newest wait of this length, as if that much time had passed with no answer.
+ page.expire=ms=>{const i=page.waits.findLastIndex(w=>w.ms===ms);assert.ok(i>=0,'nothing waits '+ms+' ms');page.waits.splice(i,1)[0].run();return wait(10);};
  assert.ok(await until(()=>page.stream));
  return page;
 }
@@ -1173,12 +1359,163 @@ test('On the page, a late refusal leaves a newer Hide, Clear words or Lower thir
   assert.equal(phone.label(),label,text);assert.equal(phone.el(button).textContent,text);
  }
  const page=await runPage(at(100));page.stream.onopen();
- // Three tries with no answer: the last known screen is no longer called live, and a new stream is opened.
+ // From the first try with no answer the last known screen is no longer called live. After three a new stream is opened.
  page.push(at(103));assert.equal(page.label(),'LIVE');
  const old=page.stream;page.el('next').click();
- for(let i=0;i<3;i++){assert.ok(await until(()=>page.replies.length));assert.equal(page.label(),'LIVE');page.replies.shift().drop();}
- assert.ok(await until(()=>page.label()==='LAST KNOWN'));
- assert.equal(page.el('connection').textContent,'Reconnecting…');assert.match(page.el('message').textContent,/Could not reach Wordlight/);
+ for(let i=0;i<3;i++){assert.ok(await until(()=>page.replies.length));assert.equal(page.label(),i?'LAST KNOWN':'LIVE');page.replies.shift().drop();}
+ assert.ok(await until(()=>page.el('connection').textContent==='Reconnecting…'));
+ assert.equal(page.label(),'LAST KNOWN');assert.match(page.el('message').textContent,/Could not reach Wordlight/);
  assert.notEqual(page.stream,old);assert.equal(old.readyState,2,'the old stream is closed');
  page.stream.onopen();page.push(at(103));assert.equal(page.label(),'LIVE');assert.equal(page.el('connection').textContent,'Connected');
+});
+
+test('On the page, a control with no answer for 3.5 seconds ends LIVE at once, and only the answer or a screen brings it back while it waits',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,clearText:false,lowerThird:true,count:3,index:1,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated:100};
+ const page=await runPage(at);page.stream.onopen();page.push(at);assert.equal(page.label(),'LIVE');
+ const first=page.stream;
+ page.el('lowerThird').click();await page.expire(3500);
+ assert.equal(page.label(),'LAST KNOWN');assert.ok(!page.el('lowerThird').classList.contains('on'),'nor is the lower third red');
+ page.ping(at);assert.equal(page.label(),'LAST KNOWN','a ping cannot say what became of the control');assert.equal(page.probes,1);assert.equal(page.stream,first,'the stream was never given up');
+ assert.ok(await until(()=>page.sent.length===2));assert.equal(page.sent[1].id,page.sent[0].id,'the same command again');
+ page.replies[1](200,{ok:true,live:at});assert.ok(await until(()=>page.label()==='LIVE'));
+ // A screen on the stream does the same, and so does the answer to the next one.
+ page.el('blank').click();await page.expire(3500);assert.equal(page.label(),'LAST KNOWN');page.push(at);assert.equal(page.label(),'LIVE');
+ assert.ok(await until(()=>page.sent.length===4));page.replies[3](200,{ok:true,live:at});await wait(10);
+ page.el('blank').click();await page.expire(3500);assert.equal(page.label(),'LAST KNOWN');
+ assert.ok(await until(()=>page.sent.length===6));page.replies[5](200,{ok:true,live:at});assert.ok(await until(()=>page.label()==='LIVE'));
+ // An answer that does not say what is on leaves the doubt. Nothing is waiting then, so the next ping settles it.
+ page.el('blank').click();await page.expire(3500);assert.ok(await until(()=>page.sent.length===8));page.replies[7](429,{error:'Sample refusal'});await wait(10);
+ assert.equal(page.label(),'LAST KNOWN');page.ping(at);assert.equal(page.label(),'LIVE');
+});
+
+test('On the page, a ping that names another screen ends LIVE until the laptop has been asked what is on',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,blankBlack:false,clearText:false,standby:{},count:3,index:1,sessionId:'run-one',outputsRev:5,outputs:outputCounts(1),updated:100};
+ const page=await runPage(at);page.stream.onopen();page.push(at);page.ping(at);
+ assert.equal(page.label(),'LIVE');assert.equal(page.probes,1,'the same screen asks nothing');
+ let known=at;
+ for(const [name,ping,change,label] of [['a newer screen',{u:200},{updated:200},'LIVE'],['hidden',{b:true},{updated:201,blank:true},'HIDDEN'],['shown',{b:false},{updated:202,blank:false},'LIVE'],
+  ['words cleared',{c:true},{updated:203,clearText:true},'CLEARED'],['words back',{c:false},{updated:204,clearText:false},'LIVE'],['black',{b:true,k:true},{updated:205,blank:true,blankBlack:true},'BLACK'],
+  ['white again',{b:false,k:false},{updated:206,blank:false,blankBlack:false},'LIVE'],['the output closed',{o:6},{outputsRev:6,outputs:outputCounts(0)},'SENT · No output'],['the output is back',{o:7},{outputsRev:7,outputs:outputCounts(1)},'LIVE']]){
+  page.liveReplies=[];const probes=page.probes,next={...known,...change};
+  page.ping(known,ping);assert.equal(page.label(),'LAST KNOWN',name);
+  page.ping(known,ping);assert.equal(page.probes,probes+1,name+': asked once at a time');assert.equal(page.label(),'LAST KNOWN',name);
+  page.liveReplies[0](next);assert.ok(await until(()=>page.label()===label),name+': '+page.label());known=next;
+ }
+ // No answer leaves the doubt, and the next ping asks again.
+ page.liveReplies=[];page.ping(known,{u:300});await page.expire(3500);assert.equal(page.label(),'LAST KNOWN');
+ page.ping(known,{u:300});assert.equal(page.liveReplies.length,2);
+ // While a control waits, not even this answer brings LIVE back: the control may still change the screen.
+ page.el('blank').click();await page.expire(3500);known={...known,updated:300};page.liveReplies[1]?.(known);await wait(10);
+ assert.equal(page.label(),'LAST KNOWN');
+ assert.ok(await until(()=>page.sent.length===2));page.replies[1](200,{ok:true,live:known});assert.ok(await until(()=>page.label()==='LIVE'));
+ // A laptop whose screen is older than the one here cannot be matched, so it is never called live.
+ page.liveReplies=null;page.live={...known,updated:250};page.ping(known,{u:250});await wait(10);assert.equal(page.label(),'LAST KNOWN');
+ // A ping with nothing to compare settles nothing.
+ page.stream.on.ping({data:'1'});page.stream.on.ping({});assert.equal(page.label(),'LAST KNOWN');
+ page.push(known);assert.equal(page.label(),'LIVE');
+});
+
+test('On the page, after a wake or a new stream, no answer to a control brings LIVE back until the stream delivers',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,clearText:false,count:3,index:1,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated:100};
+ const page=await runPage(at),watch=page.intervals.find(i=>i.ms===1500);
+ for(const [name,lose,back] of [['wake',()=>{page.skew+=6000;page.fire('visibilitychange');},()=>page.push(at)],['wake, then a ping',()=>{page.skew+=6000;page.fire('online');},()=>page.ping(at)],['silence',()=>{page.skew+=9000;watch.run();},()=>page.push(at)]]){
+  page.stream.onopen();page.push(at);assert.equal(page.label(),'LIVE',name);
+  const old=page.stream;lose();assert.notEqual(page.stream,old,name);await wait(10);
+  assert.equal(page.label(),'LAST KNOWN',name+': the answer to a question is not the stream');
+  page.el('lowerThird').click();page.replies.pop()(200,{ok:true,live:at});await wait(10);
+  assert.equal(page.label(),'LAST KNOWN',name+': nor is the answer to a control');assert.ok(!page.el('lowerThird').classList.contains('on'),name);
+  back();assert.equal(page.label(),'LIVE',name);
+ }
+});
+
+test('On the page, an answer asked for before a newer screen came is dropped, even from a run never heard of',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at=(sessionId,updated,extra={})=>({...real,blank:false,clearText:false,count:3,index:1,sessionId,outputsRev:1,outputs:outputCounts(1),updated,...extra});
+ for(const newer of ['stream','control']){
+  const page=await runPage(at('run-one',100));page.stream.onopen();page.push(at('run-one',100));
+  // Asked of one run, which is replaced before its answer arrives.
+  page.liveReplies=[];page.skew+=6000;page.fire('visibilitychange');assert.equal(page.liveReplies.length,1);
+  const next=at('run-three',50,{blank:true});
+  if(newer==='stream'){page.stream.onopen();page.push(next);}else{page.el('next').click();page.replies.pop()(200,{ok:true,live:next});await wait(10);}
+  assert.equal(page.el('blank').textContent,'Show screen',newer);
+  page.liveReplies[0](at('run-two',500));await wait(10);
+  assert.equal(page.el('blank').textContent,'Show screen',newer+': the hidden screen stays');
+  if(newer==='stream')assert.equal(page.label(),'HIDDEN');
+  // One asked for afterwards is taken.
+  page.liveReplies=null;page.live=at('run-three',60);page.skew+=6000;page.fire('visibilitychange');await wait(10);
+  assert.equal(page.el('blank').textContent,'Hide screen',newer);
+ }
+});
+
+test('On the page, a slow online Bible leaves LIVE on and the other controls working',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,clearText:false,count:3,index:1,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated:100,stageMessage:null};
+ const page=await runPage(at);page.stream.onopen();page.push(at);
+ const actions=()=>page.sent.map(b=>b.action),first=page.stream;
+ page.el('reference').value='John 3:16';page.el('bibleForm').handlers.submit({preventDefault(){}});
+ assert.deepEqual(actions(),['bible']);
+ page.el('timerShow').click();page.el('stageFlash').click();page.el('blank').click();page.el('blackout').click();page.el('clearText').click();page.el('lowerThird').click();page.el('cameraOnly').click();
+ page.el('markLabel').value='Sample';page.el('markForm').handlers.submit({preventDefault(){}});
+ page.el('tickerText').value='Sample ticker';page.el('tickerForm').handlers.submit({preventDefault(){}});
+ assert.deepEqual(actions().slice(1),['timer','stage','blank','blackout','clear-text','lower-third','camera-only','mark','graphics']);
+ // A second tap on the same control waits its turn, so two timer changes never arrive the wrong way round.
+ page.el('timerShow').click();assert.equal(page.sent.length,10);assert.match(page.el('message').textContent,/Still working/);
+ for(const reply of page.replies.splice(1))reply(200,{ok:true,live:at});await wait(20);
+ page.el('timerShow').click();assert.equal(page.sent.length,11);page.replies.pop()(200,{ok:true,live:at});await wait(20);
+ // Three waits of 12 seconds with the live stream still speaking.
+ for(let i=0;i<3;i++){assert.ok(await until(()=>page.replies.length===1));await page.expire(12000);page.replies.pop();assert.equal(page.label(),'LIVE');}
+ assert.equal(page.stream,first);assert.match(page.el('message').textContent,/took too long/);
+ // The same three with nothing at all from the laptop.
+ page.el('bibleForm').handlers.submit({preventDefault(){}});page.skew=40000;
+ for(let i=0;i<3;i++){assert.ok(await until(()=>page.replies.length===1));await page.expire(12000);page.replies.pop();}
+ assert.equal(page.label(),'LAST KNOWN');assert.notEqual(page.stream,first);
+});
+
+test('On the page, a silent stream is replaced after 8 seconds, and at once when the phone wakes or finds the network',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,clearText:false,count:3,index:1,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated:100};
+ const page=await runPage(at),watch=page.intervals.find(i=>i.ms===1500);page.stream.onopen();page.push(at);assert.ok(watch);
+ let old=page.stream;const back=()=>{page.stream.onopen();page.push(at);assert.equal(page.label(),'LIVE');old=page.stream;};
+ page.skew+=7500;watch.run();assert.equal(page.stream,old,'two missed pings and a little more');
+ page.skew+=501;watch.run();assert.notEqual(page.stream,old);assert.equal(old.readyState,2);assert.equal(page.label(),'LAST KNOWN');back();
+ for(const [target,event] of [['document','visibilitychange'],['window','online']]){
+  page.skew+=4000;page.fire(event);assert.equal(page.stream,old,target+': heard a moment ago');
+  page.skew+=2000;const probes=page.probes;page.fire(event);
+  assert.notEqual(page.stream,old,event);assert.equal(page.probes,probes+1);assert.equal(page.label(),'LAST KNOWN');back();
+ }
+ // A ping counts as hearing from the laptop.
+ page.skew+=7500;page.ping(at);page.skew+=7500;watch.run();assert.equal(page.stream,old);page.ping(at);
+ page.document.hidden=true;page.skew+=60000;page.fire('visibilitychange');watch.run();assert.equal(page.stream,old,'nothing while the phone is asleep');
+});
+
+test('On the page, a clock that is put back never hides a silent stream',async()=>{
+ const cookie=await login(),real=(await remote('GET','/remote/api/live',{cookie})).body,at={...real,blank:false,clearText:false,count:3,index:1,sessionId:'run-one',outputsRev:1,outputs:outputCounts(1),updated:100};
+ const page=await runPage(at),watch=page.intervals.find(i=>i.ms===1500);let old;
+ const back=()=>{page.stream.onopen();page.push(at);assert.equal(page.label(),'LIVE');old=page.stream;},replaced=name=>{watch.run();assert.notEqual(page.stream,old,name);assert.equal(page.label(),'LAST KNOWN',name);back();};
+ back();
+ page.mono+=7500;watch.run();assert.equal(page.stream,old);
+ page.mono+=501;replaced('8 seconds by the page timer, with the time of day standing still');
+ page.skew-=1500;watch.run();assert.equal(page.stream,old,'a small correction is no reason to start again');
+ page.mono+=8001;replaced('8 seconds, less the correction');
+ page.skew-=2100;replaced('put back by more than 2 seconds');
+ page.skew-=3600000;page.fire('visibilitychange');assert.notEqual(page.stream,old,'the same on waking');back();
+ watch.run();assert.equal(page.stream,old,'and once heard from again it is settled');
+});
+
+test('An open phone stream is spoken to every three seconds, and each ping names the screen that is on',async()=>{
+ assert.match(await readFile(path.join(cwd,'remote-server.mjs'),'utf8'),/heartbeatMs=3000,/);
+ const cookie=await login(),open=await stream(remotePort,'/remote/api/events',{Cookie:cookie}),started=Date.now();
+ assert.ok(await until(()=>open.named.some(m=>m.event==='ping'),4000));assert.ok(Date.now()-started>=2500);open.close();
+ // A quick one, to see it follow the screen and the outputs.
+ let viewers={output:0};
+ const phone=await remoteWith(null,18837,()=>({heartbeatMs:30,getViewers:()=>viewers}));
+ const live=await stream(18837,'/remote/api/events',{Cookie:phone.cookie});
+ try{
+  const expected=s=>({u:s.updated,b:s.blank,k:s.blankBlack,c:s.clearText,o:s.outputsRev});
+  for(const change of [null,{action:'blank',blank:true},{action:'blackout',black:true},{action:'blank',blank:false},{action:'clear-text',clear:true},'outputs']){
+   if(change==='outputs')viewers={output:1};else if(change)assert.equal((await phone.send(change)).status,200);
+   const now=await phone.liveNow(),want=JSON.stringify(expected(now));
+   assert.ok(await until(()=>{const last=live.named.findLast(m=>m.event==='ping');return JSON.stringify(last?.data)===want;}),JSON.stringify(change));
+  }
+  // Every ping agrees with the screen sent before it on the same stream, so a healthy phone never has to ask.
+  let shown;for(const {event,data} of live.named)if(event==='ping')assert.deepEqual(data,expected(shown));else shown=data;
+  assert.equal(shown.outputs.screen,1);
+ }finally{live.close();await phone.stop();}
 });

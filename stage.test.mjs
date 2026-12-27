@@ -9,6 +9,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import http from 'node:http';
 import {stageState,cleanStageMessage} from './dist/stage.mjs';
+import {newerStage} from './dist/stage-setup.mjs';
 import {cleanTextSlide,snapshot,cleanDraft,DEFAULT,THEMES} from './dist/core.mjs';
 import {createShow} from './dist/library.mjs';
 import {BIBLE_BOOKS} from './dist/reference.mjs';
@@ -70,6 +71,17 @@ test('The message is one tidy line of at most 200 characters, and an empty one c
  assert.equal(stageState({slides:[],index:0},null,{nextLines:7}).nextLines,2);
 });
 
+test('In the stage dialog a slow look never replaces the answer to a newer message, nor one from a run that has ended',()=>{
+ const shown={sessionId:'b',stageRev:4},ended=new Set(['a']);
+ assert.equal(newerStage(null,{sessionId:'a',stageRev:1}),true,'the first answer');
+ assert.equal(newerStage(shown,{sessionId:'b',stageRev:3},ended),false,'asked before the newer message');
+ assert.equal(newerStage(shown,{sessionId:'b',stageRev:4},ended),true,'the same message, perhaps with another screen connected');
+ assert.equal(newerStage(shown,{sessionId:'b',stageRev:5},ended),true);
+ assert.equal(newerStage(shown,{sessionId:'c',stageRev:0},ended),true,'a restart counts from the start');
+ assert.equal(newerStage(shown,{sessionId:'a',stageRev:9},ended),false,'a run that has ended');
+ assert.equal(newerStage(shown,{message:null},ended),true,'an older companion sends no numbers');
+});
+
 // ---- The real companion ----
 const port=18880,remotePort=18885,remoteOrigin='http://127.0.0.1:'+remotePort;
 const cwd=path.dirname(fileURLToPath(import.meta.url));
@@ -125,6 +137,8 @@ test('The local stage page follows the screen, and only the local studio can set
   assert.equal((await request(port,'POST','/api/stage',{body:{message:'x'},headers:{Origin:'https://evil.example'}})).status,403);
   const set=await request(port,'POST','/api/stage',{body:{message:'  5 minutes  '},headers:local});
   assert.equal(set.status,200);assert.equal(set.body.message.text,'5 minutes');assert.equal(set.body.screens,1);
+  const looked=(await request(port,'GET','/api/stage')).body;
+  assert.ok(set.body.sessionId&&set.body.stageRev>0);assert.deepEqual([looked.sessionId,looked.stageRev],[set.body.sessionId,set.body.stageRev],'the dialog can tell a newer answer from an older one');
   assert.ok(await until(()=>s.messages.at(-1)?.message?.text==='5 minutes'),'the stage hears the message at once');
   // Hide takes it off the stage but keeps it; Show again brings it back.
   const hidden=await request(port,'POST','/api/stage',{body:{hidden:true},headers:local});
@@ -193,6 +207,6 @@ test('Verse listening is off and not downloaded at first, and only the local stu
 test('Output pages can ask for the screen alone, without the library',async()=>{
  const full=(await request(port,'GET','/api/state')).body,only=(await request(port,'GET','/api/state?only=live')).body;
  assert.ok(full.library,'the studio gets the library');
- assert.deepEqual(Object.keys(only).sort(),['app','live','serverNow'],'the screen and this computer’s clock, nothing else');
+ assert.deepEqual(Object.keys(only).sort(),['app','cameraOnlyRev','live','serverNow','sessionId','stageRev'],'the screen, its session/revisions and this computer’s clock, nothing else');
  assert.equal(only.live.updated,full.live.updated);
 });

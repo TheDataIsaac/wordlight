@@ -75,15 +75,18 @@ export async function tailLines(file,count=5){
 // ---- Talking to the server on the port ----
 // Plain HTTP without keep-alive by default so short-lived CLI commands exit cleanly; long-running watchdogs can pass
 // a shared keep-alive agent to avoid opening a fresh TCP socket every 5 seconds.
+// timeout is for the whole answer: one that arrives a few bytes at a time does not count as alive for ever.
 export function request(cfg,method,pathname,timeout,agent=false){
- return new Promise(resolve=>{
+ return new Promise(done=>{
+  let deadline=null;const resolve=answer=>{clearTimeout(deadline);done(answer);};
   const req=http.request({host:'127.0.0.1',port:cfg.port,path:pathname,method,agent,timeout,headers:method==='POST'?{'Content-Type':'application/json','Content-Length':2}:{}},res=>{
    let text='';res.setEncoding('utf8');
    res.on('data',chunk=>{if(text.length<100000)text+=chunk;});
    res.on('end',()=>{let body=null;try{body=JSON.parse(text);}catch{}resolve({status:res.statusCode,body});});
    res.on('close',()=>resolve({error:'closed'}));
   });
-  req.on('timeout',()=>{req.destroy();resolve({error:'timeout'});});
+  const tooLate=()=>{resolve({error:'timeout'});req.destroy();};
+  req.on('timeout',tooLate);deadline=setTimeout(tooLate,timeout);
   req.on('error',err=>resolve({error:err.code||'error'}));
   if(method==='POST')req.write('{}');
   req.end();

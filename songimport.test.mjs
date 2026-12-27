@@ -1,7 +1,11 @@
 // Songs from other programs: SongSelect (.usr and .txt), OpenLyrics, ChordPro and plain text. The lyrics below are made up.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {songToText,arrangementText} from './dist/songs.mjs';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {createSongStore} from './song-store.mjs';
+import {songToText,arrangementText,newSong,editSong} from './dist/songs.mjs';
 import {fromSongSelectUsr,fromSongSelectText,fromOpenLyrics,fromChordPro,fromPlainText,songFromImportedFile,decodeSongFile,rtfToText,fromEasyWorship} from './dist/song-import.mjs';
 
 const sections=song=>song.sections.map(s=>[s.label,s.slides]);
@@ -208,4 +212,25 @@ test('Damaged or hostile files take time in proportion to their size: unclosed t
  }
  const start=performance.now();rtfToText('{\rtf1 '+' '.repeat(1000000)+'}');
  assert.ok(performance.now()-start<1500,'RTF spaces');
+});
+test('A large import lets the rest of Wordlight run in between, and still goes in whole or not at all',async()=>{
+ const dataDir=await mkdtemp(path.join(tmpdir(),'wordlight-bulk-')),songs=Array.from({length:700},(_,i)=>editSong(newSong('Bulk '+i),{lyrics:'[Verse 1]\nLine '+i+' of the river\nMorning '+(i*7),arrangement:'Verse 1'}));
+ const store=createSongStore({dataDir});
+ try{
+  // Counted while the import runs: with 700 songs at 150 a time, each of its stages stops several times.
+  let turns=0,running=true;const count=()=>{if(running){turns++;setImmediate(count);}};
+  await store.ensureOpen();setImmediate(count);
+  const done=await store.importSongs(songs);running=false;
+  assert.deepEqual([done.code,done.body.added,done.body.failed],[200,700,0]);assert.ok(turns>=12,'other work ran '+turns+' times');
+  assert.equal(await store.count(),700);assert.equal((await store.search({query:'river 699'})).items[0].name,'Bulk 699');
+  assert.equal((await store.importSongs(songs)).body.skipped,700);
+  // The last song of the next import is refused by the database, long after the first batches were written.
+  store.close();const {DatabaseSync}=await import('node:sqlite'),db=new DatabaseSync(path.join(dataDir,'songs','songs.db'));
+  try{db.exec("CREATE TRIGGER fail_late BEFORE INSERT ON songs WHEN new.title='Late 399' BEGIN SELECT RAISE(ABORT,'disk full'); END;");}finally{db.close();}
+  const late=Array.from({length:400},(_,i)=>editSong(newSong('Late '+i),{lyrics:'[Verse 1]\nEvening '+i,arrangement:'Verse 1'}));
+  // A search in the middle must not remember songs that are then taken back.
+  const failing=store.importSongs(late),search=(async()=>{for(let i=0;i<20;i++){await new Promise(r=>setImmediate(r));await store.search({query:'evening'}).catch(()=>{});}})();
+  await assert.rejects(failing,/nothing was imported/);await search;
+  assert.equal(await store.count(),700);assert.equal((await store.search({query:'evening'})).total,0);
+ }finally{store.close();await rm(dataDir,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
 });

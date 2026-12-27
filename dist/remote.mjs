@@ -6,12 +6,19 @@
 import {timerSigned,timerState,formatTimer} from './remote/timer.mjs';
 import {highlightRanges} from './remote/phonetic.mjs';
 const $=id=>document.getElementById(id);
-// True only while the live stream is delivering: set by a screen that arrives on it, cleared as soon as it drops. Without
-// it the phone shows the last screen it heard of, and never says that screen is on air.
+// True only while the live stream is delivering: set by a screen that arrives on it, or a ping that names the screen shown
+// here, and cleared as soon as it drops or is replaced. Without it the phone shows the last screen it heard of, and never says that screen is on air.
 let streamConnected=false;
-let live=null,clockOffset=0,events=null,busy=false,shows=[],picked=null,messageTimer,retryTimer,books=[],versions=[],versionsLoaded=false,tab='bible',deckShown='';
-// Which run of Wordlight the live screen came from, the run before it, and the newest output counts heard from it (see mergeLive).
-let lastSessionId='',pastSessionId='',lastOutputsRev=0;
+// True from a control that got no answer, or a ping that names another screen, until the laptop has said again what is on.
+// The stream may still look open then, so the marks go back to LAST KNOWN at once instead of waiting for it to be found dead.
+let commandDoubt=false;
+// Commands still waiting for their answer.
+let inFlight=0;
+const onAirKnown=()=>streamConnected&&!commandDoubt;
+let live=null,clockOffset=0,events=null,shows=[],picked=null,messageTimer,retryTimer,books=[],versions=[],versionsLoaded=false,tab='bible',deckShown='';
+// Which run of Wordlight the live screen came from, the runs before it, and the newest output counts, stage message and Camera only
+// heard from it (see mergeLive).
+let lastSessionId='',retiredSessions=new Set(),lastOutputsRev=0,lastStageRev=0,lastCameraOnlyRev=0;
 const browse={showId:'',sceneId:'',offset:0,total:0};
 let songSettings={phoneTap:'select',checkFirst:true};
 const pickState={bookId:'',chapter:0};
@@ -23,7 +30,10 @@ const save=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}ca
 function commandId(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return [...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');}
 function say(text){$('message').textContent=text;clearTimeout(messageTimer);messageTimer=setTimeout(()=>{$('message').textContent='';},4000);}
 function setConnection(ok,text){const el=$('connection');el.textContent=text||(ok?'Connected':'Reconnecting…');el.className='connection '+(ok?'ok':'bad');if(!ok)streamLost();}
-function streamLost(){if(!streamConnected)return;streamConnected=false;if(live){paintTally();paintStandby();}}
+function paintConnected(){if(live){paintTally();paintStandby();}}
+function streamLost(){if(!streamConnected)return;streamConnected=false;paintConnected();}
+function streamLive(){if(streamConnected)return;streamConnected=true;paintConnected();}
+function setDoubt(on){if(commandDoubt===on)return;commandDoubt=on;paintConnected();}
 function element(tag,className,text){const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=text;return el;}
 // A double tap is two taps on the same thing (the same key) within the window. Keys name what was tapped, not the
 // button, so a list that is drawn again between the two taps still counts them as one double tap.
@@ -67,7 +77,7 @@ async function request(path,body,waitMs=6000){
 
 // ---- Views ----
 function showLogin(){
- stopOpeningSong();events?.close();events=null;live=null;lastSessionId='';pastSessionId='';lastOutputsRev=0;
+ stopOpeningSong();events?.close();events=null;live=null;lastOutputsRev=lastStageRev=lastCameraOnlyRev=0;commandDoubt=false;
  $('remote').hidden=true;$('signOut').hidden=true;$('sendBar').hidden=true;$('controls').hidden=true;$('login').hidden=false;
  setConnection(false,'Signed out');
 }
@@ -123,13 +133,13 @@ const AIR_BADGE={stale:'LAST KNOWN',hidden:'HIDDEN',cleared:'CLEARED',unknown:'S
 const AIR_LABEL={...AIR_BADGE,unseen:'SENT · Not showing',none:'SENT · No output'};
 const AIR_CAUTION=['cleared','unknown','unseen','none'];
 function paintOnAir(badge){
- const air=airState(live,streamConnected);
+ const air=airState(live,onAirKnown());
  badge.textContent=AIR_BADGE[air];badge.classList.toggle('stale',air==='stale');badge.classList.toggle('caution',AIR_CAUTION.includes(air));badge.classList.toggle('hidden-screen',air==='hidden');
 }
 // Every on-air mark on the page: the live card's badge and rim, the lower third's light and the marks in the lists. Painted
 // for each new screen, and again when the stream drops.
 function paintTally(){
- const sb=live.standby||{},blankNow=!!(live.blank||!live.count),textCleared=!blankNow&&!!live.clearText,air=airState(live,streamConnected),stale=air==='stale',caution=AIR_CAUTION.includes(air);
+ const sb=live.standby||{},blankNow=!!(live.blank||!live.count),textCleared=!blankNow&&!!live.clearText,air=airState(live,onAirKnown()),stale=air==='stale',caution=AIR_CAUTION.includes(air);
  const standbyShowing=!!(blankNow&&!live.blankBlack&&(sb.hasGraphic||sb.hasObs)),blackShowing=!!(blankNow&&live.blankBlack);
  const label=$('liveLabel'),card=document.querySelector('.live'),lower=$('lowerThird');
  label.textContent=stale?AIR_LABEL.stale:blackShowing?'BLACK':standbyShowing?'STANDBY':AIR_LABEL[air];
@@ -143,7 +153,7 @@ function paintTally(){
  card.classList.toggle('standby',!stale&&standbyShowing);
  card.classList.toggle('caution',caution);
  // The lower third has its own red: an OBS lower third source is open and the band is on it now.
- const lowerLive=!!(streamConnected&&live.outputs&&live.outputs.obsLower>0&&live.lowerThird&&!blankNow&&!textCleared);
+ const lowerLive=!!(onAirKnown()&&live.outputs&&live.outputs.obsLower>0&&live.lowerThird&&!blankNow&&!textCleared);
  lower.textContent='Lower third: '+(live.lowerThird?'On':'Off');lower.classList.toggle('on',lowerLive);lower.setAttribute('aria-pressed',String(!!live.lowerThird));
  for(const badge of document.querySelectorAll('.slides .on-air'))paintOnAir(badge);
 }
@@ -153,25 +163,46 @@ function paintTally(){
 //   one could undo a newer Hide, Clear words or Lower third. The first word from a restarted Wordlight is always taken,
 //   as it may have gone back to its last save.
 // - The outputs: only a higher outputsRev replaces them, or a late reply could bring back a false LIVE.
-// A new sessionId means Wordlight restarted, so revisions start again. A late reply from the run before it is dropped.
-// slideChanged and outputsChanged say what was taken.
+// - The stage message and Camera only: these change without a new screen too, so each goes by its own revision.
+// A new sessionId means Wordlight restarted, so revisions start again. A late reply from any of the last 20 runs before it
+// is dropped. slideChanged, outputsChanged, stageChanged and cameraChanged say what was taken.
 function mergeLive(state,incoming){
  const id=incoming?.sessionId||'';
- if(!incoming||typeof incoming.updated!=='number'||id&&id===state.pastSessionId)return {...state,slideChanged:false,outputsChanged:false};
+ if(!incoming||typeof incoming.updated!=='number'||id&&state.retiredSessions?.has(id))return {...state,dropped:true,slideChanged:false,outputsChanged:false,stageChanged:false,cameraChanged:false};
  const restarted=!!id&&id!==state.sessionId,seenRev=restarted||!state.live?0:state.outputsRev;
  const numbered=typeof incoming.outputsRev==='number',outputsChanged=numbered?incoming.outputsRev>seenRev:!seenRev;
  const slideChanged=!state.live||restarted||incoming.updated>=state.live.updated;
  const outputs=outputsChanged?incoming.outputs:state.live?.outputs,outputsRev=outputsChanged&&numbered?incoming.outputsRev:seenRev;
+ // Without a revision, the value comes with its slide, unless a numbered one is already known.
+ const first=restarted||!state.live,side=(key,revKey)=>{
+  const rev=incoming[revKey],seen=first?0:state[revKey]||0,changed=first||(typeof rev==='number'?rev>seen:slideChanged&&!seen);
+  return {changed,value:(changed?incoming:state.live)[key],rev:changed&&typeof rev==='number'?rev:seen};
+ };
+ const stage=side('stageMessage','stageRev'),camera=side('cameraOnly','cameraOnlyRev');
  return {
-  live:slideChanged?{...incoming,outputs}:outputsChanged?{...state.live,outputs}:state.live,
-  sessionId:restarted?id:state.sessionId,pastSessionId:restarted?state.sessionId:state.pastSessionId,outputsRev,slideChanged,outputsChanged
+  live:slideChanged||outputsChanged||stage.changed||camera.changed?{...(slideChanged?incoming:state.live),outputs,stageMessage:stage.value,cameraOnly:camera.value}:state.live,
+  sessionId:restarted?id:state.sessionId,retiredSessions:restarted&&state.sessionId?new Set([...state.retiredSessions||[],state.sessionId].slice(-20)):state.retiredSessions,outputsRev,stageRev:stage.rev,cameraOnlyRev:camera.rev,
+  dropped:false,slideChanged,outputsChanged,stageChanged:stage.changed,cameraChanged:camera.changed
  };
 }
-// Never touches streamConnected: only the live stream itself can say it is delivering.
-function applyLive(summary){
- const merged=mergeLive({live,sessionId:lastSessionId,pastSessionId,outputsRev:lastOutputsRev},summary);
- ({live,sessionId:lastSessionId,pastSessionId,outputsRev:lastOutputsRev}=merged);
- if(!merged.slideChanged){if(merged.outputsChanged)paintTally();return;}
+// Every question to the laptop and every screen from it takes the next turn. newestTurn is that of the newest screen taken.
+let turns=0,newestTurn=0;
+// Asks for the live screen outside the stream. take() joins the answer to the page, unless a screen has come on the stream or
+// with a command since the question was asked. It says whether the answer was taken.
+async function askLive(waitMs){
+ const turn=++turns,r=await request('/remote/api/live',undefined,waitMs);
+ return {status:r.status,summary:r.data,take:()=>r.status===200&&turn>=newestTurn&&applyLive(r.data,turn)};
+}
+// Whether the page shows this screen with these outputs.
+const showsNow=s=>!!live&&s.updated===live.updated&&!!s.blank===!!live.blank&&!!s.blankBlack===!!live.blankBlack&&!!s.clearText===!!live.clearText&&s.outputsRev===lastOutputsRev;
+// Never touches streamConnected: only the live stream itself can say it is delivering. False when the summary came from a
+// run of Wordlight that is over.
+function applyLive(summary,turn=++turns){
+ const merged=mergeLive({live,sessionId:lastSessionId,retiredSessions,outputsRev:lastOutputsRev,stageRev:lastStageRev,cameraOnlyRev:lastCameraOnlyRev},summary);
+ if(merged.dropped)return false;
+ if(merged.slideChanged||merged.outputsChanged||merged.stageChanged||merged.cameraChanged)newestTurn=turn;
+ ({live,sessionId:lastSessionId,retiredSessions,outputsRev:lastOutputsRev,stageRev:lastStageRev,cameraOnlyRev:lastCameraOnlyRev}=merged);
+ if(!merged.slideChanged){if(merged.outputsChanged)paintTally();if(merged.stageChanged)paintStage();if(merged.cameraChanged)paintCameraOnly();return true;}
  clockOffset=summary.serverNow-Date.now();
  const textCleared=!live.blank&&!!live.count&&!!live.clearText;
  paintTally();
@@ -184,12 +215,14 @@ function applyLive(summary){
  $('liveNext').textContent=verseMode()?live.nextVerseTitle?'Next: '+live.nextVerseTitle:live.hasNextVerse?'Next goes to the next verse.':'This is the last verse.':live.next?'Next: '+live.next.title:live.count?'This is the last slide.':'';
  $('blank').textContent=live.blank&&live.count?'Show screen':'Hide screen';$('blank').classList.toggle('restore',!!(live.blank&&live.count));
  $('clearText').textContent=textCleared?'Show words':'Clear words';$('clearText').classList.toggle('on',textCleared);$('clearText').setAttribute('aria-pressed',String(textCleared));
- $('cameraOnly').textContent=live.cameraOnly?'Restore overlays':'Camera only';$('cameraOnly').classList.toggle('on',!!live.cameraOnly);$('cameraOnly').setAttribute('aria-pressed',String(!!live.cameraOnly));
+ paintCameraOnly();
  $('back').hidden=!live.backTo;$('backText').textContent='Back to '+(live.backTo||'');
  paintStandby();updateButtons();markOnAir();paintTimer();paintGraphics();paintWords();paintStage();
  if(live.showId&&shows.length&&!shows.some(s=>s.id===live.showId))loadShows();
  if(tab==='screen'){if(deckKey()!==deckShown)loadScreen(0);else markScreen();}
+ return true;
 }
+function paintCameraOnly(){const b=$('cameraOnly'),on=!!live.cameraOnly;b.textContent=on?'Restore overlays':'Camera only';b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));}
 // The show and item on the line above the title, without whatever the title already says: the same name, or a passage
 // from the same chapter ("John 3:16-18" above "John 3:16").
 function livePlaceText({showTitle,sceneName},title){
@@ -224,7 +257,8 @@ function updateButtons(){
  $('blank').disabled=none;
  $('clearText').disabled=none||!!live.blank;
  $('lowerThird').disabled=!live;$('cameraOnly').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
- for(const b of document.querySelectorAll('#back,[data-timer],#timerShow,#send,[data-graphics],#savedGraphics button,#stageFlash,#stageToggle,#stageClear,#markBtn,#tickerSend,#tickerStop'))b.disabled=busy||!live;
+ $('markBtn').disabled=!live;
+ for(const [group,buttons] of Object.entries(GROUP_BUTTONS))for(const b of document.querySelectorAll(buttons))b.disabled=working.has(group)||!live;
 }
 let standbySig='';
 function paintStandby(){
@@ -247,7 +281,7 @@ function paintStandby(){
  }
  if(sel.value!==val)sel.value=val;
  black.hidden=!(hasActive||isBlack);
- black.classList.toggle('on',isBlack&&streamConnected);
+ black.classList.toggle('on',isBlack&&onAirKnown());
  black.setAttribute('aria-pressed',String(isBlack));
 }
 
@@ -287,29 +321,43 @@ function showTimerFields(){const until=$('timerMode').value==='until';$('timerMi
 $('timerMode').addEventListener('change',showTimerFields);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live?.timer?.running)tickTimer();});
 
-// ---- Commands: one at a time. A retry after a timeout or network error sends the same id, so the companion
-// applies the command at most once and answers a retry with the first result. ----
-// Next, Previous, Hide and a tap on a slide never wait for a verse or song still loading: Hide has to work at once.
+// ---- Commands. A retry after a timeout or network error sends the same id, so the companion applies the command at
+// most once and answers a retry with the first result. ----
+// Commands in a group go one at a time, so two taps on the timer arrive in the order they were made. The groups do not
+// wait for each other: a verse still loading never holds up the timer or the stage message. Next, Hide, Blackout and the
+// others that are in no group never wait for anything.
+const GROUPS={bible:'content',song:'content',text:'content',send:'content',timer:'timer','timer-set':'timer',graphics:'graphics','graphics-saved':'graphics',stage:'stage',back:'back'};
+const GROUP_BUTTONS={content:'#send',timer:'[data-timer],#timerShow',graphics:'[data-graphics],#savedGraphics button,#tickerSend,#tickerStop',stage:'#stageFlash,#stageToggle,#stageClear',back:'#back'};
+const working=new Set();
+// The laptop answers a control in milliseconds, so silence soon means a stalled Wi-Fi. A verse or a song may have to come
+// from the internet first.
+const LOCAL_WAIT_MS=3500,LOOKUP_WAIT_MS=12000;
 async function command(body){
- const urgent=['next','previous','verse','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
- if(busy&&!urgent)return false;
- if(!urgent){busy=true;updateButtons();}
- body.id=commandId();
+ const group=GROUPS[body.action],lookup=body.action==='bible'||body.action==='song';
+ if(working.has(group)){say('Still working on the last command. Try again in a moment.');return false;}
+ if(group){working.add(group);updateButtons();}
+ body.id=commandId();inFlight++;
  // Anything that puts words on the screen, or shows a hidden one, carries the screen seen at the tap, so the companion
- // can refuse it if another slide or a Hide came first. So does any other command repeated after a network gap. Next,
- // Previous and Back say it with base. Hide and Blackout never carry it: they must always work.
- const reveals=['bible','song','text','send'].includes(body.action)||body.action==='blank'&&!body.blank||body.action==='blackout'&&!body.black||body.action==='clear-text'&&!body.clear;
+ // can refuse it if another slide or a Hide came first. So does a timer or graphics command repeated after a network gap.
+ // Next, Previous and Back say it with base. Hide and Blackout never carry it: they must always work.
+ const reveals=group==='content'||body.action==='blank'&&!body.blank||body.action==='blackout'&&!body.black||body.action==='clear-text'&&!body.clear;
  const seen=body.seen??live?.updated;
  try{
   for(let attempt=0;;attempt++){
-   if((reveals||attempt&&!urgent)&&body.base===undefined&&seen!==undefined)body.seen=seen;
+   if((reveals||attempt&&group)&&body.base===undefined&&seen!==undefined)body.seen=seen;
+   // Next verse can also need the internet, past the verses on screen, so its last try waits for that answer.
+   const waitMs=lookup||body.action==='verse'&&attempt===2?LOOKUP_WAIT_MS:LOCAL_WAIT_MS;
    try{
-    const r=await request('/remote/api/command',body);
-    if(r.data.live)applyLive(r.data.live);
+    const r=await request('/remote/api/command',body,waitMs);
+    if(r.data.live&&applyLive(r.data.live))setDoubt(false);
     if(r.status!==200&&r.status!==401)say(r.data.error||'That did not work.');
     return r.status===200;
-   }catch{
+   }catch(err){
+    // A lookup that runs out of time says nothing about the Wi-Fi: the online Bible may just be slow.
+    const slowLookup=lookup&&err?.name==='AbortError';
+    if(attempt===0&&!slowLookup)setDoubt(true);
     if(attempt>=2){
+     if(slowLookup&&onAirKnown()&&silentFor()<=SILENT_MS){say('That took too long. Check the screen before trying again.');return false;}
      // Nothing here is known to be on air any more. A new stream brings the current screen as soon as Wordlight answers.
      if(events){setConnection(false);connectEvents();}
      say('Could not reach Wordlight. Check the screen before trying again.');return false;
@@ -317,7 +365,7 @@ async function command(body){
     await sleep(500*2**attempt);
    }
   }
- }finally{if(!urgent){busy=false;updateButtons();}}
+ }finally{inFlight--;if(group){working.delete(group);updateButtons();}}
 }
 function step(delta){if(live)command({...(verseMode()?{action:'verse',delta}:{action:delta>0?'next':'previous'}),base:live.updated});}
 $('previous').addEventListener('click',()=>step(-1));
@@ -457,7 +505,7 @@ function paintHints(text){
 // A double tap on a verse in the picker or a recent verse sends it straight away, in the version chosen above.
 async function sendVerseNow(reference){
  clearTimeout(lookTimer);lookRequest++;
- if(busy){say('Still working on the last command. Try again in a moment.');return;}
+ if(working.has('content')){say('Still working on the last command. Try again in a moment.');return;}
  if(await command({action:'bible',reference,version:$('version').value})){say('Sent: '+live.showTitle);bibleSent();clearPicked();}
 }
 function bibleSent(){
@@ -480,7 +528,7 @@ $('bibleForm').addEventListener('submit',async ev=>{
  $('reference').blur();
  const text=$('reference').value;
  if(isQuote(text.trim())){searchWords(text.trim(),true);return;}
- if(busy){say('Still working on the last command. Try again in a moment.');return;}
+ if(working.has('content')){say('Still working on the last command. Try again in a moment.');return;}
  if(await command(bibleCommand())){say('Sent: '+live.showTitle);bibleSent();clearPicked();}
  else{note($('message').textContent||'That verse was not sent.');offerInstalled(text);}
 });
@@ -910,7 +958,7 @@ function paintSavedGraphics(){
   box.dataset.names=names;
   box.replaceChildren(...items.map(item=>gridButton(item.name,()=>command({action:'graphics-saved',graphic:item.id,visible:!savedOn().includes(item.id)}))));
  }
- items.forEach((item,i)=>{const b=box.children[i],shown=on.includes(item.id);b.classList.toggle('on',shown);b.setAttribute('aria-pressed',String(shown));b.disabled=busy||!live;});
+ items.forEach((item,i)=>{const b=box.children[i],shown=on.includes(item.id);b.classList.toggle('on',shown);b.setAttribute('aria-pressed',String(shown));b.disabled=working.has('graphics')||!live;});
 }
 function paintGraphics(){
  if(!live)return;
@@ -937,18 +985,36 @@ function paintGraphics(){
 // ---- Connection ----
 function connectEvents(){
  events?.close();
- events=new EventSource('/remote/api/events');heard=Date.now();
- events.onopen=()=>{setConnection(true);heard=Date.now();settingsSoon();};
- events.onmessage=ev=>{heard=Date.now();try{const summary=JSON.parse(ev.data);streamConnected=true;applyLive(summary);}catch{}};
- events.addEventListener('ping',()=>{heard=Date.now();});
+ // What the old stream said is over. Until the new one delivers, no answer to a command can bring LIVE back.
+ streamLost();
+ events=new EventSource('/remote/api/events');noteHeard();
+ events.onopen=()=>{setConnection(true);noteHeard();settingsSoon();};
+ events.onmessage=ev=>{noteHeard();try{const summary=JSON.parse(ev.data);if(!applyLive(summary))return;streamLive();setDoubt(false);}catch{}};
+ events.addEventListener('ping',ev=>{noteHeard();heardPing(ev.data);});
  // Shows or drafts saved in the studio: reload the Shows list if it is open. Switching to Shows always loads it.
- events.addEventListener('shows',()=>{heard=Date.now();if(tab==='shows')showsSoon();});
- events.addEventListener('settings',()=>{heard=Date.now();settingsSoon();});
+ events.addEventListener('shows',()=>{noteHeard();if(tab==='shows')showsSoon();});
+ events.addEventListener('settings',()=>{noteHeard();settingsSoon();});
  events.onerror=()=>{
   setConnection(false);
   // The browser retries a dropped stream by itself. A refused stream (signed out) is checked here instead.
   if(events?.readyState===EventSource.CLOSED){events=null;clearTimeout(retryTimer);retryTimer=setTimeout(checkSession,3000);}
  };
+}
+// A ping names the screen that is on: updated, hidden, black, words cleared, and the outputs revision. When the page shows
+// that same screen the stream is good, unless a control is still waiting: only its answer, or a screen on the stream, says
+// what became of it. When it is another screen this page missed something, so nothing is called live until it has asked.
+function heardPing(text){
+ let p;try{p=JSON.parse(text);}catch{return;}
+ if(typeof p?.u!=='number'||!live)return;
+ if(!showsNow({updated:p.u,blank:p.b,blankBlack:p.k,clearText:p.c,outputsRev:p.o})){setDoubt(true);reconcile();return;}
+ if(!inFlight){streamLive();setDoubt(false);}
+}
+let reconciling=false;
+async function reconcile(){
+ if(reconciling)return;
+ reconciling=true;
+ // No answer leaves the doubt in place, and the next ping asks again.
+ try{const now=await askLive(LOCAL_WAIT_MS);if(now.take()&&showsNow(now.summary)&&!inFlight)setDoubt(false);}catch{}finally{reconciling=false;}
 }
 // The studio can save many times in a row while someone types, so the list reloads once they pause. loadShows keeps
 // the show and item chosen here while they still exist.
@@ -957,17 +1023,35 @@ function showsSoon(){clearTimeout(showsTimer);showsTimer=setTimeout(()=>{if(tab=
 function settingsSoon(){clearTimeout(settingsTimer);settingsTimer=setTimeout(()=>loadSettings(),300);}
 async function checkSession(){
  try{
-  const r=await request('/remote/api/live');
-  if(r.status===200){showRemote();applyLive(r.data);connectEvents();await loadBible();paintRecent();showTab(TABS.includes(tab)?tab:'bible');return;}
+  const r=await askLive();
+  if(r.status===200){showRemote();r.take();connectEvents();await loadBible();paintRecent();showTab(TABS.includes(tab)?tab:'bible');return;}
   if(r.status!==401){setConnection(false);retryTimer=setTimeout(checkSession,5000);}
  }catch{setConnection(false);clearTimeout(retryTimer);retryTimer=setTimeout(checkSession,5000);}
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!events&&!$('remote').hidden){clearTimeout(retryTimer);checkSession();}});
-// The companion sends something every 25 seconds. A stream that has been silent for a minute is dead even if the
-// browser still shows it open (Wi-Fi dropped, or the phone slept), so it is opened again and brings the current screen.
-let heard=Date.now();
-function reviveStream(){if(events&&!document.hidden&&!$('remote').hidden&&Date.now()-heard>60000){setConnection(false);connectEvents();}}
-setInterval(reviveStream,10000);document.addEventListener('visibilitychange',reviveStream);
+// The companion sends something every 3 seconds. A stream that has missed two of those is dead even if the browser still
+// shows it open (Wi-Fi dropped, or the phone slept), so it is opened again and brings the current screen. Looking every
+// 1.5 seconds, a dead stream is found within 9.5.
+const SILENT_MS=8000,WAKE_MS=5000;
+let heard=Date.now(),heardMono=performance.now();
+function noteHeard(){heard=Date.now();heardMono=performance.now();}
+// How long since the laptop was last heard, by whichever clock says longer: the page's own timer may stand still while the
+// phone sleeps, and the time of day can be corrected. Once that has gone back, it cannot tell how long, so ask again.
+function silentFor(){const byClock=Date.now()-heard;return byClock<-2000?Infinity:Math.max(performance.now()-heardMono,byClock);}
+function reviveStream(){if(events&&!document.hidden&&!$('remote').hidden&&silentFor()>SILENT_MS){setConnection(false);connectEvents();}}
+setInterval(reviveStream,1500);
+// The phone woke up or found the network again. Anything heard more than a moment ago may be out of date, so the screen
+// is asked for at once, and the marks say LAST KNOWN until the new stream delivers.
+async function wake(){
+ if(document.hidden||$('remote').hidden)return;
+ if(!events){clearTimeout(retryTimer);checkSession();return;}
+ if(onAirKnown()&&silentFor()<=WAKE_MS)return;
+ setDoubt(true);connectEvents();
+ const opened=events;
+ try{(await askLive(LOCAL_WAIT_MS)).take();}
+ catch{if(events===opened&&!streamConnected)setConnection(false);}
+}
+document.addEventListener('visibilitychange',wake);
+window.addEventListener('online',wake);
 window.addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;if(events){events.close();events=null;setConnection(false);}});
 window.addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&!$('remote').hidden){clearTimeout(retryTimer);checkSession();}});
 

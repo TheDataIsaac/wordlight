@@ -164,6 +164,8 @@ function rowParams(song,modified,uses=0){
 // Another program (a backup, an antivirus scan, a second Wordlight) holding the file for a moment, as against a file that
 // cannot be read. SQLite: 3 PERM, 5 BUSY, 6 LOCKED, 8 READONLY, 10 IOERR, 14 CANTOPEN.
 const fileInUse=err=>['EBUSY','EPERM','EACCES','SQLITE_BUSY','SQLITE_LOCKED'].includes(err?.code)||[3,5,6,8,10,14].includes(Number(err?.errcode)&0xff)||/database (table |schema )?is locked/i.test(err?.message||'');
+// Songs handled at once in an import before slides, Hide and the phone get their turn.
+const IMPORT_BATCH=150;
 const WRITE_TRIES=12,WRITE_RETRY_MS=100;
 const busyError=()=>Object.assign(new Error('The song library is temporarily busy. Try again in a moment.'),{status:503,temporary:true});
 function initDatabase(file){
@@ -233,9 +235,9 @@ function initDatabase(file){
     }catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
    }
   }
-  // node:sqlite waits on the main thread, so slides, Hide and the phone wait with it: never more than 50 ms.
+  // node:sqlite waits on the main thread, so slides, Hide and the phone wait with it: never more than 10 ms.
   // Writes try again without blocking (writeTx) when another program holds the library.
-  db.exec('PRAGMA busy_timeout=50');
+  db.exec('PRAGMA busy_timeout=10');
   return db;
  }catch(err){try{db.close();}catch{}throw err;}
 }
@@ -261,11 +263,12 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  const inQueue=task=>{const run=queue.then(task,task);queue=run.catch(()=>{});return run;};
  // One write in a transaction. If another program holds the library (a second Wordlight, a database browser, an
  // import), it tries again for about 2 s without blocking the server, then answers 503 busy. Never marks it damaged.
+ // work may pause (a large import does). Only one task at a time runs in the queue, so no other write joins its transaction.
  async function writeTx(work,message){
   for(let attempt=0;;attempt++){
    try{
     db.exec('BEGIN IMMEDIATE');
-    try{work();db.exec('COMMIT');}catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
+    try{await work();db.exec('COMMIT');}catch(err){try{db.exec('ROLLBACK');}catch{}throw err;}
     return;
    }catch(err){
     if(!fileInUse(err))throw libraryError(message);
@@ -800,6 +803,13 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
   });
  }
 
+ // Runs work on each item, letting the rest of Wordlight go first after every IMPORT_BATCH of them.
+ async function inBatches(items,work){
+  for(let i=0;i<items.length;i++){
+   if(i&&i%IMPORT_BATCH===0)await new Promise(r=>setImmediate(r));
+   work(items[i]);
+  }
+ }
  function importSongs(rows){
   return inQueue(async()=>{
    await ensureOpen();
@@ -807,21 +817,24 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
    const seen=new Set(),known=new Set();
    for(const r of existingRows){seen.add(r.id);known.add(r.dedupe_key);}
    const added=[],errors=[],modified=Date.now();let skipped=0;
-   for(const raw of rows){
-    if(nativeId(raw?.id)&&seen.has(raw.id)){skipped++;continue;}
+   await inBatches(rows,raw=>{
+    if(nativeId(raw?.id)&&seen.has(raw.id)){skipped++;return;}
     const key=sameSongKey(raw?.title||'',firstLineOf(raw));
-    if(known.has(key)){skipped++;continue;}
+    if(known.has(key)){skipped++;return;}
     known.add(key);
     const id=nativeId(raw?.id)?raw.id:'wl-'+crypto.randomUUID();
     try{added.push(librarySong(raw,id,modified));seen.add(id);}
     catch(err){errors.push((typeof raw?.title==='string'&&raw.title.trim()?raw.title.slice(0,80):'A song without a title')+': '+err.message);}
-   }
+   });
    const counts={added:added.length,skipped,failed:errors.length,errors:errors.slice(0,10)};
    if(existingRows.length+added.length>limit)return {code:409,body:{...counts,added:0,error:'This import would bring the library to '+(existingRows.length+added.length)+' songs; it holds '+limit+'. Nothing was imported.'}};
    if(!added.length)return {code:200,body:counts};
-   const prepared=added.map(song=>rowParams(song,modified,0));
-   await writeTx(()=>{for(const params of prepared)stmts.insertSong.run(params);},'The song library could not be written, so nothing was imported.');
-   for(const params of prepared)addFuzzy(params);
+   const prepared=[];await inBatches(added,song=>prepared.push(rowParams(song,modified,0)));
+   // Still one transaction: the import goes in whole or not at all. A search made meanwhile may have seen songs that were
+   // then taken back, so what it cached is dropped.
+   try{await writeTx(()=>inBatches(prepared,params=>stmts.insertSong.run(params)),'The song library could not be written, so nothing was imported.');}
+   catch(err){invalidate();throw err;}
+   await inBatches(prepared,addFuzzy);
    bump();
    return {code:200,body:counts};
   });

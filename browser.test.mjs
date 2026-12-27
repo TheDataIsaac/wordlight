@@ -812,7 +812,8 @@ test('Transparent OBS full-screen output keeps the canvas and blank screen see-t
  assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgba(0, 0, 0, 0)','blank transparent output stays see-through');
  await run('window.__wlOldPage=1').catch(()=>{});
  await cdp('Page.navigate',{url:site+'?view=output&obs=1'});
- await until("!window.__wlOldPage&&document.querySelector('#outputStage .stage-canvas')!==null",'regular opaque OBS stage');
+ // The page starts black, and the screen Wordlight has is hidden too.
+ await until("!window.__wlOldPage&&document.querySelector('#outputStage .stage-canvas.blank')!==null",'regular opaque OBS stage');
  assert.equal(await run("document.querySelector('#outputStage .stage-canvas').classList.contains('transparent-canvas')"),false);
  assert.equal(await run("getComputedStyle(document.querySelector('#outputStage .stage-canvas')).backgroundColor"),'rgb(0, 0, 0)','regular OBS blank stays solid black');
  await run("fetch('/api/state').then(r=>r.json()).then(s=>fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live:{...s.live,blank:false,updated:Math.max(Date.now(),Number(s.live?.updated||0))+1}})}))");

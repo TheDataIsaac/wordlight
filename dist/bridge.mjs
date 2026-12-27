@@ -16,7 +16,8 @@ async function call(pairing,path,options,request){
  if(response.status===401)return {state:'unpaired',message:data.error};
  if(response.status===409)return {state:'stale',liveUpdated:Number(data.liveUpdated)||0};
  if(!response.ok)return {state:'error',message:data.error||'The companion refused the request.'};
- return {state:'connected',viewers:cleanViewers(data.viewers),liveUpdated:Number(data.liveUpdated)||0};
+ // hideOnly: this Hide or Clear words was made from an older screen, so only the hiding was taken. live is what is up now.
+ return {state:'connected',viewers:cleanViewers(data.viewers),liveUpdated:Number(data.liveUpdated)||0,...(data.hideOnly&&data.live?{hideOnly:true,live:data.live}:{})};
 }
 // Output page counts as whole numbers. An older companion sends no graphics count, which reads as 0.
 export function cleanViewers(raw){
@@ -24,9 +25,55 @@ export function cleanViewers(raw){
  return {output:count(raw?.output),lower:count(raw?.lower),graphics:count(raw?.graphics)};
 }
 export function companionStatus(pairing,request=fetch){return call(pairing,'/api/bridge/status',{method:'GET'},request);}
-export function sendToCompanion(pairing,live,request=fetch){return call(pairing,'/api/bridge/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({live})},request);}
-// After a reconnect, resend only when this studio's screen is newer than the companion's.
-export function needsResend(live,remoteUpdated){return Number(live?.updated)>Number(remoteUpdated||0);}
+export function sendToCompanion(pairing,live,request=fetch,base){return call(pairing,'/api/bridge/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(base!==undefined?{live,base}:{live})},request);}
+// Whether a Send still owed should go again after a reconnect. seen is the companion's screen this studio last knew, which
+// the Send was made from: clocks on two computers cannot be compared, but that number can. A companion on that screen, or
+// on a later one, is asked again, and refuses the Send itself if its slide has changed since. One that has gone back to an
+// earlier screen (an old copy restored) is followed instead. A Hide is never refused, so an old one goes only while the
+// companion is still on that very screen; one just pressed (safety) always goes. Without seen, only times can be compared.
+export function needsResend(live,remoteUpdated,{seen,safety=false}={}){
+ if(!live)return false;
+ if(safety)return true;
+ const remote=Number(remoteUpdated||0);
+ if(seen===undefined)return Number(live.updated)>remote;
+ return live.blank||live.clearText?remote===Number(seen||0):remote>=Number(seen||0);
+}
+// Sends to the companion one at a time. Presses made while one is on its way wait, and only the newest of them goes, made
+// from the screen the companion has just confirmed; so two quick presses never refuse each other.
+// send(live,base,signal) resolves to a sendToCompanion result. push resolves to that result, or to {state:'superseded'}
+// for a press a newer one replaced. urgent (Hide, Blackout, Clear words) stops the Send in front of it instead of waiting.
+export function createBridgeQueue(send){
+ let seen=0,run=0,busy=null,waiting=null;
+ async function work(job){
+  const mine=run;
+  while(job){
+   const ctrl=busy=new AbortController(),base=seen;let result;
+   try{result=await send(job.live,base,ctrl.signal);}catch{result={state:'offline'};}
+   // Paired again meanwhile: this answer is about another companion.
+   if(mine!==run){job.resolve({state:'superseded'});return;}
+   // After hideOnly this studio does not have those slides yet, so a press already waiting must not replace them.
+   if(result.state==='connected'&&result.liveUpdated&&!result.hideOnly)seen=result.liveUpdated;
+   job.resolve(result);job=waiting;waiting=null;
+  }
+  busy=null;
+ }
+ return {
+  get seen(){return seen;},
+  get busy(){return !!busy;},
+  // The companion's screen has been read, so the next Send is made from it.
+  saw(updated){seen=Number(updated)||0;},
+  // Another companion, or none: nothing is known of its screen.
+  reset(){run++;busy?.abort();waiting?.resolve({state:'superseded'});seen=0;busy=waiting=null;},
+  push(live,{urgent=false}={}){
+   return new Promise(resolve=>{
+    const job={live,resolve};
+    if(!busy){work(job);return;}
+    waiting?.resolve({state:'superseded'});waiting=job;
+    if(urgent)busy.abort();
+   });
+  }
+ };
+}
 // The one screen this studio still owes the companion: a Send the user made that did not get through (offline or an
 // error). A cached or default screen is never owed. Any other answer settles the Send; a 409 means the companion
 // already has a newer screen, which always wins. The answer to a Send older than the latest one started changes
@@ -39,10 +86,11 @@ export function nextPending(pending,sent,state,latest=sent){
 }
 export function isOlderSend(sent,latest){return !!latest&&sent!==latest&&Number(sent?.updated)<Number(latest.updated);}
 // The companion's current screen, so a newly paired or reloaded web studio shows what is really on air.
-export async function companionLive(pairing,request=fetch){
+// based says that this studio names the screen each Send was made from, so the companion need not remember what it read.
+export async function companionLive(pairing,request=fetch,{based=false}={}){
  if(!pairing)return null;
  try{
-  const response=await request(COMPANION_URL+'/api/bridge/live',{method:'GET',mode:'cors',credentials:'omit',headers:{Authorization:'Bearer '+pairing.code},signal:AbortSignal.timeout(8000)});
+  const response=await request(COMPANION_URL+'/api/bridge/live'+(based?'?based=1':''),{method:'GET',mode:'cors',credentials:'omit',headers:{Authorization:'Bearer '+pairing.code},signal:AbortSignal.timeout(8000)});
   if(!response.ok)return null;return (await response.json())?.live||null;
  }catch{return null;}
 }

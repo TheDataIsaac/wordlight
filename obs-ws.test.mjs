@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createHash,randomBytes} from 'node:crypto';
-import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir,rm,stat,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {validateObsUrl,cleanObsConfig,sceneForLive,obsAuth,createObsWs,DEFAULT_OBS_URL} from './obs-ws.mjs';
@@ -31,7 +31,7 @@ function readFrames(buffer){
 
 // Scenes as OBS lists them in GetSceneList: index 0 is the bottom scene in the OBS window.
 async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture'],notReadyCount=0,eventDelayMs=0,skipSameSceneEvent=false,coalescePick=''}={}){
- const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),current:scenes.at(-1),scenes,notReadyLeft:notReadyCount,eventDelayMs,skipSameSceneEvent,coalescePick};
+ const obs={requests:[],connections:0,sockets:new Set(),senders:new Set(),frozen:false,current:scenes.at(-1),scenes,notReadyLeft:notReadyCount,eventDelayMs,skipSameSceneEvent,coalescePick};
  const server=http.createServer((req,res)=>{res.writeHead(404);res.end();});
  server.on('upgrade',(req,socket)=>{
   obs.connections++;obs.sockets.add(socket);socket.on('close',()=>obs.sockets.delete(socket));socket.on('error',()=>{});
@@ -45,6 +45,8 @@ async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']
   send({op:0,d:{obsWebSocketVersion:'5.5.0',rpcVersion:1,...(password?{authentication:{salt,challenge}}:{})}});
   let buffer=Buffer.alloc(0);
   socket.on('data',chunk=>{
+   // A frozen OBS keeps its connections open but reads and answers nothing, not even a goodbye.
+   if(obs.frozen)return;
    const read=readFrames(Buffer.concat([buffer,chunk]));buffer=read.rest;
    for(const {opcode,payload} of read.frames){
     if(opcode===8){socket.end(frame(8,payload.subarray(0,2)));return;}
@@ -59,6 +61,7 @@ async function fakeObs({password='',scenes=['Blank','Words','Songs','Scripture']
      if(obs.notReadyLeft>0){obs.notReadyLeft--;reply(false,null,'OBS is not ready to perform the request.',207);continue;}
      if(d.requestType==='GetSceneList')reply(true,{currentProgramSceneName:obs.current,currentPreviewSceneName:null,scenes:obs.scenes.map((sceneName,sceneIndex)=>({sceneIndex,sceneName}))});
      else if(d.requestType==='SetCurrentProgramScene'){
+      if(obs.ignoreSwitches>0){obs.ignoreSwitches--;continue;}
       if(!obs.scenes.includes(d.requestData?.sceneName)){reply(false,null,'No source was found by the name of `'+d.requestData?.sceneName+'`.');continue;}
       const targetScene=d.requestData.sceneName,changedScene=obs.current!==targetScene;
       if(obs.coalescePick&&obs.coalescePick!==targetScene){
@@ -545,4 +548,171 @@ test('OBS NotReady (207) on startup retries scene sync, and delayed CurrentProgr
  await until(()=>obs5.switches().length===2);
  await new Promise(r=>setTimeout(r,40));
  assert.equal(link5.status().currentScene,'Camera 1');
+});
+
+const song=live({type:'text',song:{entryId:'s1'}}),text=live({type:'text'}),passage=live({type:'passage'});
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+test('A frozen OBS is noticed by the keepalive, dropped without its goodbye, and joined again once it answers',async t=>{
+ const obs=await fakeObs(),dir=await tempDir();
+ const link=createObsWs({dataDir:dir,keepaliveMs:60,requestMs:120,reconnectMs:100});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected);
+ await until(()=>obs.requests.filter(r=>r.type==='GetVersion').length>=2);
+ assert.equal(link.status().connected,true,'any answer to the keepalive, even a refusal, counts as alive');
+ obs.frozen=true;
+ await until(()=>!link.status().connected,1500);
+ assert.match(link.status().lastError,/OBS stopped answering/);
+ obs.frozen=false;
+ await until(()=>link.status().connected,6000);
+ assert.equal(link.status().lastError,'');
+});
+test('A switch that OBS never answers is checked at once, long before the next keepalive, and is made when OBS returns',async t=>{
+ const obs=await fakeObs(),dir=await tempDir();
+ const link=createObsWs({dataDir:dir,keepaliveMs:60_000,requestMs:120,reconnectMs:100});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected);
+ link.liveChanged(song);await until(()=>link.status().currentScene==='Songs');
+ obs.frozen=true;link.liveChanged(text);
+ await until(()=>!link.status().connected,1500);
+ obs.frozen=false;
+ await until(()=>obs.current==='Words',6000);
+ assert.deepEqual(obs.switches(),['Songs','Words']);
+});
+test('A slide changed while OBS was away is applied on return only if OBS is still on the scene Wordlight chose',async t=>{
+ const obs=await fakeObs({scenes:['Blank','Words','Songs','Scripture','Camera 1']}),dir=await tempDir();
+ const link=createObsWs({dataDir:dir,reconnectMs:100});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected&&link.status().currentScene==='Camera 1');
+ const outage=async change=>{obs.drop();await until(()=>!link.status().connected);change();await until(()=>link.status().connected&&link.status().currentScene,6000);};
+ link.liveChanged(song);await until(()=>obs.current==='Songs');
+ assert.equal(link.status().sceneMismatch,null);
+ // Wordlight chose Songs and nobody touched OBS: the missed change is made.
+ await outage(()=>link.liveChanged(text));
+ await until(()=>obs.current==='Words'&&link.status().currentScene==='Words');
+ // The operator cut to a camera during the outage: OBS stays there, and the studio is told about the difference.
+ await outage(()=>{link.liveChanged(passage);obs.current='Camera 1';});
+ await pause(100);
+ assert.equal(obs.current,'Camera 1');
+ assert.deepEqual(link.status().sceneMismatch,{current:'Camera 1',expected:'Scripture'});
+ // A cut by hand before the outage is respected too, even back onto the scene Wordlight had chosen earlier.
+ link.liveChanged(song);await until(()=>obs.current==='Songs');
+ obs.pick('Camera 1');await until(()=>link.status().currentScene==='Camera 1');
+ obs.pick('Songs');await until(()=>link.status().currentScene==='Songs');
+ await outage(()=>link.liveChanged(text));
+ await pause(100);
+ assert.equal(obs.current,'Songs');
+ assert.deepEqual(link.status().sceneMismatch,{current:'Songs',expected:'Words'});
+ // The scene buttons in the studio count as a choice made by hand.
+ await link.switchScene('Words');assert.equal(link.status().sceneMismatch,null);
+ await outage(()=>link.liveChanged(song));
+ await pause(100);
+ assert.equal(obs.current,'Words');
+ // A paused link never asks for a switch.
+ link.setAutoPaused(true);assert.equal(link.status().sceneMismatch,null);await link.idle();
+});
+test('The studio hears about a mismatch as it comes and goes, even when no switch is sent',async t=>{
+ const obs=await fakeObs(),dir=await tempDir(),seen=[];
+ const link=createObsWs({dataDir:dir,onStatusChange:s=>seen.push(s.sceneMismatch)});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});
+ await until(()=>link.status().connected);
+ link.liveChanged(song);await until(()=>link.status().currentScene==='Songs');await pause(30);
+ obs.pick('Words');await until(()=>seen.at(-1)!==null);
+ assert.deepEqual(seen.at(-1),{current:'Words',expected:'Songs'});
+ link.liveChanged(text);                                        // OBS is already on Words
+ assert.equal(seen.at(-1),null);
+});
+test('Pause auto-switch is still on after a restart, for up to 12 hours, and the operator is told',async t=>{
+ const obs=await fakeObs(),dir=await tempDir(),stateFile=path.join(dir,'obs-ws-state.json');
+ const links=[],start=async()=>{const notices=[],link=createObsWs({dataDir:dir,onNotice:text=>notices.push(text)});links.push(link);await link.start();await until(()=>link.status().connected);return {link,notices};};
+ t.after(async()=>{for(const link of links)link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ const first=createObsWs({dataDir:dir});links.push(first);
+ await first.configure({enabled:true,url:obs.url,rules});await until(()=>first.status().connected);
+ first.setAutoPaused(true);await first.idle();first.close();
+ const second=await start();
+ assert.equal(second.link.status().autoPaused,true);assert.equal(second.link.status().pauseRestored,true);
+ assert.equal(second.notices.length,1);assert.match(second.notices[0],/still paused/);
+ second.link.liveChanged(song);await pause(80);assert.deepEqual(obs.switches(),[],'OBS is left alone');
+ second.link.setAutoPaused(false);assert.equal(second.link.status().pauseRestored,false);
+ await second.link.idle();second.link.close();
+ const third=await start();assert.equal(third.link.status().autoPaused,false);assert.deepEqual(third.notices,[]);third.link.close();
+ // Last week's pause does not carry over.
+ await writeFile(stateFile,JSON.stringify({autoPaused:true,autoPausedAt:Date.now()-13*3600_000}));
+ assert.equal((await start()).link.status().autoPaused,false);
+});
+test('Damaged OBS settings are kept aside and reported; missing ones are a first start',async t=>{
+ const dir=await tempDir(),notices=[];
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const make=()=>createObsWs({dataDir:dir,onNotice:text=>notices.push(text)});
+ await make().start();assert.deepEqual(notices,[]);
+ await writeFile(path.join(dir,'obs-ws.json'),'{"enabled":true,"url":"ws://127.0');
+ const link=make();assert.equal((await link.start()).enabled,false);
+ const kept=(await readdir(dir)).filter(f=>/^obs-ws-damaged-.*\.json$/.test(f));
+ assert.equal(kept.length,1);assert.equal(await readFile(path.join(dir,kept[0]),'utf8'),'{"enabled":true,"url":"ws://127.0');
+ assert.equal(notices.length,1);assert.ok(notices[0].includes(kept[0]));
+});
+test('Damaged OBS settings are replaced by the ones from before the last change',async t=>{
+ const obs=await fakeObs(),dir=await tempDir(),notices=[],file=path.join(dir,'obs-ws.json');let link;
+ t.after(async()=>{link?.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ const first=createObsWs({dataDir:dir});
+ await first.configure({enabled:true,url:obs.url,rules});await first.configure({rules:{song:'Words'}});first.close();
+ assert.equal(JSON.parse(await readFile(path.join(dir,'obs-ws.prev.json'),'utf8')).rules.song,'Songs');
+ await writeFile(file,'{"enabled":true,"url":"ws://127.0');
+ link=createObsWs({dataDir:dir,onNotice:text=>notices.push(text)});
+ assert.equal((await link.start()).enabled,true);assert.equal(link.status().rules.song,'Songs');
+ assert.equal(notices.length,1);assert.match(notices[0],/before your last change/);
+ assert.equal(JSON.parse(await readFile(file,'utf8')).rules.song,'Songs','and they are the saved settings again');
+ await until(()=>link.status().connected);
+});
+test('If it cannot be read whether auto-switch was paused, it is paused: OBS is never taken off a camera',async t=>{
+ const obs=await fakeObs(),dir=await tempDir(),stateFile=path.join(dir,'obs-ws-state.json'),links=[];
+ t.after(async()=>{for(const link of links)link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ const first=createObsWs({dataDir:dir});links.push(first);await first.configure({enabled:true,url:obs.url,rules});first.close();
+ for(const damaged of ['{"autoPau','{}','null','{"autoPaused":true}']){
+  await writeFile(stateFile,damaged);
+  const notices=[],link=createObsWs({dataDir:dir,onNotice:text=>notices.push(text)});links.push(link);
+  await link.start();assert.equal(link.status().autoPaused,true,damaged);assert.equal(link.status().pauseRestored,true);
+  assert.equal(notices.length,1);assert.match(notices[0],/so it is paused/);
+  await until(()=>link.status().synced);link.liveChanged(song);await pause(40);assert.deepEqual(obs.switches(),[]);
+  await link.idle();assert.equal(JSON.parse(await readFile(stateFile,'utf8')).autoPaused,true,'the next start can read it');link.close();
+ }
+});
+test('A pause the disk refuses is reported once and saved as soon as it can be',async t=>{
+ const dir=await tempDir(),stateFile=path.join(dir,'obs-ws-state.json'),notices=[];
+ // A folder in the file's place refuses the save.
+ await mkdir(stateFile);await writeFile(path.join(stateFile,'in-the-way'),'');
+ const link=createObsWs({dataDir:dir,onNotice:text=>notices.push(text),saveRetryMs:50});
+ t.after(async()=>{link.close();await link.idle();await rm(dir,{recursive:true,force:true});});
+ link.setAutoPaused(true);
+ await until(()=>notices.length,9000);assert.match(notices[0],/could not be saved to disk/);assert.equal(link.status().lastError,notices[0]);assert.equal(link.status().autoPaused,true);
+ await rm(stateFile,{recursive:true});
+ await until(()=>link.status().lastError==='',9000);
+ assert.equal(JSON.parse(await readFile(stateFile,'utf8')).autoPaused,true);assert.equal(notices.length,1);
+});
+test('The status says when the scenes have been read, and a switch that works clears the error before it',async t=>{
+ const obs=await fakeObs({notReadyCount:1}),dir=await tempDir(),link=createObsWs({dataDir:dir});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules:{...rules,scripture:'Missing scene'}});
+ await until(()=>link.status().connected);assert.equal(link.status().synced,false,'connected, but OBS has not named its scenes yet');
+ await until(()=>link.status().synced);
+ const failed=async()=>{link.liveChanged(passage);await until(()=>/Missing scene/.test(link.status().lastError));};
+ await failed();link.liveChanged(song);await until(()=>link.status().currentScene==='Songs');assert.equal(link.status().lastError,'');
+ await failed();await link.switchScene('Words');assert.equal(link.status().lastError,'');
+ obs.drop();await until(()=>!link.status().connected);assert.equal(link.status().synced,false);
+});
+test('A scene added in OBS never makes a missed switch happen late',async t=>{
+ const obs=await fakeObs(),dir=await tempDir(),link=createObsWs({dataDir:dir,requestMs:80,keepaliveMs:60_000});
+ t.after(async()=>{link.close();await obs.close();await rm(dir,{recursive:true,force:true});});
+ await link.configure({enabled:true,url:obs.url,rules});await until(()=>link.status().synced);
+ link.liveChanged(song);await until(()=>link.status().currentScene==='Songs');await pause(30);
+ // OBS misses one request but answers the check after it, so the link stays up and the change stays owed.
+ obs.ignoreSwitches=1;link.liveChanged(text);await until(()=>/did not answer/.test(link.status().lastError));
+ assert.equal(link.status().connected,true);
+ const reads=()=>obs.requests.filter(r=>r.type==='GetSceneList').length,before=reads(),switches=obs.switches().length;
+ for(const send of obs.senders)send({op:5,d:{eventType:'SceneListChanged',eventIntent:4,eventData:{scenes:[]}}});
+ await until(()=>reads()>before);await pause(60);
+ assert.equal(obs.switches().length,switches,'no switch was sent because of the scene list');assert.equal(obs.current,'Songs');
 });

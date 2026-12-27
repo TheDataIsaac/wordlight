@@ -12,6 +12,7 @@ import {DEFAULT,snapshot} from './dist/core.mjs';
 import {cleanTimer,timerSigned,formatTimer} from './dist/timer.mjs';
 import {newSong,editSong} from './dist/songs.mjs';
 import {hashPassword} from './remote-server.mjs';
+import {createBridgeQueue,needsResend,companionLive} from './dist/bridge.mjs';
 
 const cwd=path.dirname(fileURLToPath(import.meta.url)),port=18990,phonePort=18995,debugPort=18991,site='http://127.0.0.1:'+port+'/',password='sample pass 1';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -22,7 +23,7 @@ let dir,server,chrome,socket,nextId=0;const waiting=new Map(),pageErrors=[];
 function cdp(method,params={}){const id=++nextId;socket.send(JSON.stringify({id,method,params}));return new Promise(resolve=>waiting.set(id,resolve));}
 async function run(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
 async function until(check,what){for(let i=0;i<300;i++){if(typeof check==='string'?await run(check):await check())return;await wait(30);}assert.fail('Timed out waiting for '+what);}
-const CODES={' ':32,ArrowRight:39,PageDown:34,Enter:13,b:66};
+const CODES={' ':32,ArrowRight:39,PageDown:34,Enter:13,b:66,F2:113};
 // Pressed, then repeated by the keyboard as a held key is.
 async function hold(name,{repeats=0,modifiers=0}={}){
  const key={key:name,code:name===' '?'Space':name,modifiers,windowsVirtualKeyCode:CODES[name]};
@@ -42,6 +43,11 @@ async function studio(change){
 }
 const toastText=()=>run("document.querySelector('#toast').textContent");
 
+async function startServer(){
+ server=spawn(process.execPath,['server.mjs','--no-open'],{cwd,env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_REMOTE_PORT:String(phonePort),WORDLIGHT_REMOTE_BIND:'127.0.0.1',WORDLIGHT_DATA_DIR:path.join(dir,'data'),WORDLIGHT_FREESHOW_INDEX:path.join(dir,'none.json')},stdio:'ignore'});
+ for(let i=0;i<100;i++){try{if((await fetch(site+'api/health')).ok)break;}catch{}await wait(100);}
+}
+
 before(async()=>{
  if(skip)return;
  dir=await mkdtemp(path.join(tmpdir(),'wordlight-reliability-browser-'));const data=path.join(dir,'data');
@@ -49,8 +55,7 @@ before(async()=>{
  await writeFile(path.join(data,'bibles','kjv','manifest.json'),JSON.stringify({id:'kjv',abbreviation:'KJV',name:'King James Version',credit:'Test',verses:20}));
  await writeFile(path.join(data,'bibles','kjv','JHN.json'),JSON.stringify([['In the beginning was the Word'],[],Array.from({length:20},(_,i)=>'Sample verse '+(i+1))]));
  await writeFile(path.join(data,'remote.json'),JSON.stringify({version:1,enabled:true,password:await hashPassword(password)}));
- server=spawn(process.execPath,['server.mjs','--no-open'],{cwd,env:{...process.env,WORDLIGHT_PORT:String(port),WORDLIGHT_REMOTE_PORT:String(phonePort),WORDLIGHT_REMOTE_BIND:'127.0.0.1',WORDLIGHT_DATA_DIR:data,WORDLIGHT_FREESHOW_INDEX:path.join(dir,'none.json')},stdio:'ignore'});
- for(let i=0;i<100;i++){try{if((await fetch(site+'api/health')).ok)break;}catch{}await wait(100);}
+ await startServer();
  chrome=spawn(browserPath,['--headless=new','--remote-debugging-port='+debugPort,'--user-data-dir='+path.join(dir,'browser'),'--no-first-run','--disable-gpu','--window-size=1600,1000','about:blank'],{stdio:'ignore'});
  let target;for(let i=0;i<100&&!target;i++){try{target=(await (await fetch('http://127.0.0.1:'+debugPort+'/json')).json()).find(t=>t.type==='page');}catch{}await wait(100);}
  socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise(r=>{socket.onopen=r;});
@@ -149,13 +154,17 @@ test('With no answer the studio says it is checking, then shows what is really o
  assert.ok(!(await run("said.join(' ')")).includes('kept its last slide'),'it did go up, so nothing may say it did not');
  assert.match(await run("document.querySelector('#liveStage').innerText"),/Words 2/);
 });
-test('A link that has gone quiet for 25 seconds is noticed, and the banner says what to check',{skip},async()=>{
- const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"window.streams=0;const Real=EventSource;window.EventSource=class extends Real{constructor(...a){super(...a);window.streams++;}};window.jump=0;const now=Date.now.bind(Date);Date.now=()=>now()+window.jump;"});
+test('A link that has gone quiet for 8 seconds is noticed, and the banner says what to check',{skip},async()=>{
+ const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"window.streams=0;window.jump=0;window.still=0;window.deaf=false;window.cut=false;const now=Date.now.bind(Date);Date.now=()=>(window.still||now())+window.jump;const Real=EventSource;window.EventSource=class extends Real{constructor(...a){super(...a);window.streams++;for(const type of ['open','message','ping'])super.addEventListener(type,ev=>{if(cut){ev.stopImmediatePropagation();return;}if(!deaf)window.heardAt=now();});}addEventListener(type,f){super.addEventListener(type,type==='ping'?ev=>{if(!deaf)f(ev);}:f);}};"});
  try{
   await studio();const open=await run('streams');
-  await run('window.jump=20000');await wait(5500);assert.equal(await run('streams'),open,'20 seconds without a word is not yet a lost link');
-  // The page cannot reach Wordlight at all from here on.
-  await run("window.fetch=async()=>{throw new TypeError('Failed to fetch');};window.jump=45000");
+  // No ping is heard from here on. The clock is held at 7.5 seconds after the last word, so the real wait covers two looks
+  // (one every 1.5 seconds) without passing 8 seconds.
+  await run('window.deaf=true;window.still=heardAt;window.jump=7500');await wait(3300);assert.equal(await run('streams'),open,'7.5 seconds without a word is not yet a lost link');
+  await run('window.jump=8500');await until('streams>'+open,'the stream to be opened again after 8.5 seconds');
+  // The page cannot reach Wordlight at all from here on. The new stream is cut as well: its first messages may still be on
+  // their way, and one heard after the jump would start the 8 seconds again and make the banner later than until() waits.
+  await run("window.cut=true;window.fetch=async()=>{throw new TypeError('Failed to fetch');};window.still=0;window.jump=45000");
   await until("document.querySelector('#offlineBanner')!==null",'the banner');
   assert.match(await run("document.querySelector('#offlineBanner').textContent"),/sends won’t reach them\. Check the connection, or restart Wordlight or the church laptop link\./);
  }finally{await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier});}
@@ -179,6 +188,289 @@ test('A studio on a laptop three minutes fast or slow starts a timer that is rig
   }finally{await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier});}
  }
  assert.deepEqual(pageErrors,[]);
+});
+
+// ---- Losing Wordlight, and hiding the screen on a bad link ----
+// The page's newest event stream is kept in window.es, its number in window.streams, and Date can be moved on. While
+// window.deaf is set the page hears no ping from Wordlight, and while window.dead is set no new stream can open.
+const WATCHED="window.streams=0;const Real=EventSource;window.EventSource=class extends Real{constructor(...a){super(window.dead?'/api/nowhere':a[0]);window.streams++;window.es=this;}addEventListener(type,f){super.addEventListener(type,type==='ping'?ev=>{if(!window.deaf||!ev.isTrusted)f(ev);}:f);}};window.jump=0;const now=Date.now.bind(Date);Date.now=()=>now()+window.jump;";
+async function watched(body){
+ const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:WATCHED});
+ try{await body();}finally{await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier});}
+}
+// A full screen output open beside the studio, so the tally has something to be LIVE about.
+const openOutput=()=>run("window.out=new (Object.getPrototypeOf(EventSource))('/api/events?view=output')");
+const air=()=>run('document.body.dataset.air'),tally=()=>run("document.querySelector('#liveTally').textContent");
+const say=data=>run('es.onmessage({data:'+JSON.stringify(JSON.stringify(data))+'})');
+test('The tally says LAST KNOWN while the link is down, not after a short blip or a failed library save',{skip},()=>watched(async()=>{
+ await studio();await openOutput();await until("document.body.dataset.air==='live'",'LIVE');
+ await run("window.airs=[];new MutationObserver(()=>airs.push(document.body.dataset.air)).observe(document.body,{attributes:true,attributeFilter:['data-air']})");
+ // The browser reconnects in half a second. Only the pings given here count.
+ await run("window.deaf=true;es.onerror();setTimeout(()=>es.dispatchEvent(new Event('ping')),500)");await wait(1000);
+ assert.ok(!(await run('airs')).includes('stale'),'a blip shows nothing');
+ // The library cannot be saved, while the screen is fine.
+ await run("{const f=fetch;window.fetch=async(u,o)=>{if(o?.body?.includes?.('\"library\"')){window.refused=1;throw new TypeError('Failed to fetch');}return f(u,o);};const box=document.querySelector('#sessionTitle');box.value='Renamed';box.dispatchEvent(new Event('input',{bubbles:true}));box.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await until('window.refused===1','the save to fail');await wait(300);assert.equal(await air(),'live');
+ // Nothing from the stream now: every mark lets go of red, a hidden or standby screen included.
+ await run('es.onerror()');await until("document.body.dataset.air==='stale'",'LAST KNOWN');
+ assert.equal(await tally(),'LAST KNOWN');assert.equal(await run("document.querySelector('.live-column').dataset.air"),'stale');
+ assert.equal(await run("[...document.querySelectorAll('.item-live,.live-pin,.live-tag')].some(m=>/LIVE|SCREEN/.test(m.textContent))"),false);
+ assert.equal(await run("document.querySelector('#screenToggle').disabled"),false,'the controls still work');
+ const red=await run("(()=>{const s=document.createElement('i');s.style.color='var(--live)';document.body.append(s);const c=getComputedStyle(s).color;s.remove();return c;})()");
+ assert.notEqual(await run("getComputedStyle(document.querySelector('#liveTally')).backgroundColor"),red);
+ await run("es.dispatchEvent(new Event('ping'))");assert.equal(await air(),'live');
+ await post({liveOp:{blank:true},base:(await live()).updated});await until("document.body.dataset.air==='off'",'HIDDEN');
+ await run('es.onerror()');await until("document.body.dataset.air==='stale'",'LAST KNOWN again');assert.equal(await tally(),'LAST KNOWN');
+}));
+test('Wordlight stops and starts again: the studio says so, and a Hide pressed meanwhile reaches the screen',{skip},async()=>{
+ await studio();
+ server.kill();await new Promise(r=>server.exitCode!==null||server.signalCode?r():server.once('exit',r));
+ await until("document.querySelector('#liveTally').textContent==='LAST KNOWN'",'LAST KNOWN');
+ await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await until("document.querySelector('#offlineBanner')!==null",'the banner');
+ await startServer();
+ await until(async()=>(await live()).blank,'the hide to arrive');
+ await until("document.querySelector('#liveTally').textContent==='HIDDEN'&&!document.querySelector('#offlineBanner')",'the studio to be back');
+ await until("document.querySelector('#toast').textContent==='The screen is hidden.'",'the good news');
+});
+// Changes to the screen that match are lost on the way until window.lose is off; everything else works.
+const lossy=()=>run("window.lose=true;{const f=fetch;window.fetch=async(u,o)=>{if(lose&&o?.body?.includes?.('\"blank\":true'))throw new TypeError('Failed to fetch');return f(u,o);};}");
+test('A Hide that got no answer never covers a slide sent since, or one the operator asked for afterwards',{skip},async()=>{
+ await studio();await lossy();await hold('b');
+ await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await post({liveOp:{index:6},base:(await live()).updated});
+ await until("/^The screen changed before the hide/.test(document.querySelector('#toast').textContent)",'the reason');
+ await run('lose=false');await wait(2000);assert.equal((await live()).blank,false,'the slide sent elsewhere stays');
+ await studio();await lossy();await hold('b');
+ await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await hold('ArrowRight');await run('lose=false');await until(async()=>(await live()).index===1,'the next slide');
+ await wait(2000);assert.equal((await live()).blank,false,'Next was pressed after it');
+});
+test('After ten seconds without an answer the studio says the Hide did not reach the screen, and stops trying',{skip},async()=>{
+ await studio();await lossy();await hold('b',{modifiers:8});
+ await wait(9000);assert.match(await toastText(),/^Hide not confirmed yet/);
+ await until("document.querySelector('#toast').textContent.startsWith('Hide did NOT reach the screen — check Wordlight connection.')",'the warning');
+ await run('lose=false');await wait(2000);assert.equal((await live()).blank,false);
+ await hold('b');await until(async()=>(await live()).blank,'a new press');
+ await until("!document.querySelector('#toast').classList.contains('visible')",'the old warning to go');
+});
+test('A Hide cuts off a send and a song search that are stuck',{skip},async()=>{
+ await studio();
+ await run("window.cut=[];{const f=fetch;window.fetch=(u,o)=>{const what=String(u).startsWith('/api/songs?')?'songs':o?.body?.includes?.('\"index\"')?'send':'';if(!what)return f(u,o);return new Promise((_,no)=>o.signal.addEventListener('abort',()=>{cut.push(what);no(o.signal.reason);}));};}");
+ await run("document.querySelector('[data-tab=songs]').click();document.activeElement?.blur()");await hold('ArrowRight');await wait(450);
+ await hold('b');await until("cut.includes('send')&&cut.includes('songs')",'both to stop');
+ await until(async()=>(await live()).blank,'the screen to hide');assert.equal((await live()).index,0);
+});
+test('A late answer to Camera only does not undo a newer one',{skip},()=>watched(async()=>{
+ await studio();await say({sessionId:'this-run'});const on=()=>run("document.querySelector('#cameraOnlyBtn').getAttribute('aria-pressed')");
+ await run("{const f=fetch;window.fetch=(u,o)=>u==='/api/camera-only'?(window.limit=!!o.signal,new Promise(r=>{window.reply=()=>r(new Response(JSON.stringify({ok:true,cameraOnly:true,cameraOnlyRev:901,changed:true})));})):f(u,o);}document.querySelector('#cameraOnlyBtn').click()");
+ assert.equal(await run('limit'),true,'it gives up after a while');
+ await say({cameraOnly:true,cameraOnlyRev:901});assert.equal(await on(),'true');
+ await say({cameraOnly:false,cameraOnlyRev:902});assert.equal(await on(),'false');
+ await run('reply()');await wait(100);assert.equal(await on(),'false');
+ await say({cameraOnly:true,cameraOnlyRev:900});assert.equal(await on(),'false');
+ // A new run of Wordlight counts from the start, and an older one sends no number at all.
+ await say({sessionId:'next-run',cameraOnly:true,cameraOnlyRev:0});assert.equal(await on(),'true');
+ await say({cameraOnly:false});assert.equal(await on(),'false');
+}));
+test('OBS on another scene than the slide expects is shown with one press to switch, and nothing switches by itself',{skip},()=>watched(async()=>{
+ await studio();await run("window.scenes=[];{const f=fetch;window.fetch=(u,o)=>u==='/api/obs/scene'?(scenes.push(JSON.parse(o.body).scene),Promise.resolve(new Response(JSON.stringify({currentScene:'Scripture <1>'})))):f(u,o);}");
+ const obs={enabled:true,connected:true,scenes:['Camera 1','Scripture <1>'],currentScene:'Camera 1',lastError:''};
+ await say({obs});assert.equal(await run("document.querySelector('.obs-mismatch')===null"),true);
+ await say({obs:{...obs,sceneMismatch:{current:'Camera 1',expected:'Scripture <1>'}}});
+ assert.equal(await run("document.querySelector('.obs-mismatch span').textContent"),'OBS is on “Camera 1” · slide expects “Scripture <1>”');
+ await wait(200);assert.deepEqual(await run('scenes'),[]);
+ await run("document.querySelector('.obs-mismatch button').click()");
+ await until("document.querySelector('.obs-mismatch')===null",'the line to go');assert.deepEqual(await run('scenes'),['Scripture <1>']);
+}));
+test('Studio and output take the first screen of a restarted Wordlight even when it is numbered lower',{skip},()=>watched(async()=>{
+ for(const page of ['studio','output']){
+  await studio();if(page==='output')await go(site+'?view=output',"document.querySelector('#outputStage')?.innerText.includes('Words 1')&&window.es?.readyState===1",'the output');
+  const shown="document.querySelector('"+(page==='studio'?'#liveStage':'#outputStage')+"').innerText",now=await live(),older={...now,index:4,updated:now.updated-60000};
+  await say({sessionId:'run-1',live:now});await say({sessionId:'run-1',live:older});await wait(50);
+  assert.match(await run(shown),/Words 1\b/,page+' keeps the newer screen of the same run');
+  await say({sessionId:'run-2',live:older});await until(shown+".includes('Words 5')",page+' to follow the restart');
+  await say({sessionId:'run-2',live:{...older,index:2,updated:older.updated-1}});await wait(50);
+  assert.match(await run(shown),/Words 5\b/,page+' orders the new run as usual');
+ }
+}));
+test('An output or stage page back on the network opens a quiet link again at once, and drops one silent for 8 seconds',{skip},()=>watched(async()=>{
+ await studio();
+ for(const [url,ready] of [['?view=output',"document.querySelector('#outputStage')?.innerText.includes('Words 1')"],['stage',"document.querySelector('#nowText')?.textContent.includes('Words 1')"]]){
+  await go(site+url,ready+'&&window.es?.readyState===1',url);await wait(200);
+  const open=await run('streams');
+  await run("dispatchEvent(new Event('online'))");await wait(200);assert.equal(await run('streams'),open,url+': a link heard from just now is left alone');
+  // An answer over another connection would not show that the stream is alive, so the stream itself is opened again.
+  await run("window.jump=5000;dispatchEvent(new Event('online'))");await until('streams>'+open,url+' to open the quiet stream again');
+  await until('es.readyState===1',url+' to be connected');await wait(200);
+  const before=await run('streams');await run('window.jump+=8500');await until('streams>'+before,url+' to notice the silence by itself');
+ }
+}));
+test('A clock put back is noticed as silence too, so a dead link cannot hide behind it',{skip},()=>watched(async()=>{
+ await studio();
+ for(const url of ['','?view=output','stage']){
+  if(url)await go(site+url,'window.es?.readyState===1',url);await wait(200);const open=await run('streams');
+  await run('window.jump=-600000');await until('streams>'+open,(url||'the studio')+' to open the stream again');
+  await until('es.readyState===1','the new stream');await wait(1700);assert.equal(await run('streams'),open+1,'once');
+ }
+}));
+test('After 7 seconds of silence a studio that comes back opens the stream again, and says LIVE only once it is open',{skip},()=>watched(async()=>{
+ await studio();await openOutput();await until("document.body.dataset.air==='live'",'LIVE');
+ const open=await run('streams');
+ await run("window.deaf=window.dead=true;window.jump=7000;dispatchEvent(new Event('online'))");
+ assert.equal(await air(),'stale');await until('streams>'+open,'a new stream');
+ // Wordlight still answers every question, and that must not bring LIVE back.
+ await run("window.answers=0;{const f=fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(u==='/api/state')answers++;return r;};}window.dispatchEvent(new StorageEvent('storage',{key:'wordlight-library'}))");
+ await until('answers>1','Wordlight to answer');await wait(300);
+ assert.equal(await air(),'stale');assert.equal(await tally(),'LAST KNOWN');
+ await run('window.dead=false');await until("document.body.dataset.air==='live'",'LIVE with the stream open');
+}));
+test('A page that missed a change finds out from the next ping',{skip},()=>watched(async()=>{
+ for(const page of ['studio','output']){
+  await studio();if(page==='output')await go(site+'?view=output',"document.querySelector('#outputStage')?.innerText.includes('Words 1')&&window.es?.readyState===1",'the output');
+  await run("window.missed=0;es.onmessage=()=>{missed++;}");
+  await post({liveOp:{index:3},base:(await live()).updated});await until('missed>0','the change to be lost');
+  await until("document.querySelector('"+(page==='studio'?'#liveStage':'#outputStage')+"').innerText.includes('Words 4')",page+' to catch up');
+ }
+}));
+test('Nothing from an earlier run of Wordlight comes back after a restart: not a late answer, a late message or another tab',{skip},()=>watched(async()=>{
+ for(const page of ['studio','output']){
+  await studio();if(page==='output')await go(site+'?view=output',"document.querySelector('#outputStage')?.innerText.includes('Words 1')&&window.es?.readyState===1",'the output');
+  const shown="document.querySelector('"+(page==='studio'?'#liveStage':'#outputStage')+"').innerText";
+  // The real companion plays the run that has ended (A). The page then hears of the next one (B), numbered lower.
+  const {sessionId:first,live:now}=await (await fetch(site+'api/state?only=live')).json(),late={...now,index:8,updated:now.updated+1000};
+  await run("window.gate=null;window.late=0;{const f=fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(String(u).startsWith('/api/state')&&o?.method!=='POST'){if(gate)await gate;late++;}return r;};}");
+  // A question asked in run A: its answer is held until B is up.
+  await run("window.gate=new Promise(r=>{window.open_=r;});es.dispatchEvent(new MessageEvent('ping',{data:'{\"u\":1}'}))");await wait(300);
+  await say({sessionId:'run-b',live:{...now,index:4,updated:now.updated-60000}});await until(shown+".includes('Words 5')",page+' to follow the restart');
+  await run('open_()');await until('late>0','the late answer');await wait(200);
+  assert.match(await run(shown),/Words 5\b/,page+': a late answer');
+  await say({sessionId:first,live:late});await wait(50);
+  assert.match(await run(shown),/Words 5\b/,page+': a late message');
+  // A tab still on run A, over both ways that tabs talk to each other.
+  await run("new BroadcastChannel('wordlight-screen-v1').postMessage("+JSON.stringify({type:'live',live:late,sessionId:first})+");window.dispatchEvent(new StorageEvent('storage',{key:'wordlight-live',newValue:"+JSON.stringify(JSON.stringify(late))+"}))");await wait(200);
+  assert.match(await run(shown),/Words 5\b/,page+': another tab');
+  await say({sessionId:'run-b',live:{...now,index:5,updated:now.updated-59000}});await until(shown+".includes('Words 6')",page+' to go on with the new run');
+ }
+}));
+test('A timer or lower third changed meanwhile does not stop a Hide that is being tried again',{skip},async()=>{
+ await studio();await lossy();await hold('b');
+ await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await post({liveOp:{timer:cleanTimer({visible:true,durationMs:120000})},base:(await live()).updated});
+ await until("document.querySelector('#liveStage .timer-overlay')?.textContent==='02:00'",'the timer in the studio');
+ await post({liveOp:{lowerThird:{...(await live()).lowerThird,visible:true}},base:(await live()).updated});
+ await wait(2000);assert.match(await toastText(),/^Hide not confirmed yet/);assert.equal((await live()).blank,false);
+ await run('lose=false');await until(async()=>(await live()).blank,'the hide to arrive');
+ const now=await live();assert.deepEqual([now.index,now.timer.visible],[0,true],'nothing else is touched');
+ await until("document.querySelector('#toast').textContent==='The screen is hidden.'",'the good news');
+});
+test('Clear words goes in front of everything that is stuck, and is tried again when it gets no answer',{skip},async()=>{
+ await studio();
+ await run("window.cut=[];{const f=fetch;window.fetch=(u,o)=>{const body=o?.body||'',what=String(u).startsWith('/api/songs?')?'songs':u==='/api/bridge/code'?'code':body.includes?.('\"index\"')&&!body.includes('\"library\"')?'send':body.includes?.('\"library\"')?'save':'';if(!what)return f(u,o);window.out=(window.out||'')+what;return new Promise((_,no)=>o.signal.addEventListener('abort',()=>{cut.push(what);no(o.signal.reason);}));};}");
+ await run("document.querySelector('[data-tab=songs]').click();const box=document.querySelector('#sessionTitle');box.value='Renamed again';box.dispatchEvent(new Event('input',{bubbles:true}));box.dispatchEvent(new Event('change',{bubbles:true}));document.activeElement?.blur()");
+ await hold('ArrowRight');await until("/songs/.test(out)&&/send/.test(out)&&/save/.test(out)",'everything to be stuck');await wait(450);
+ await run('window.sent.length=0');const pressed=Date.now();await hold('F2');
+ await until(async()=>(await live()).clearText===true,'the words to go');assert.ok(Date.now()-pressed<1500,'at once');
+ await until("['send','songs','save'].every(x=>cut.includes(x))",'all of them to stop');
+ const now=await live();assert.deepEqual([now.index,now.blank],[0,false]);assert.equal(await run('sent[0].deferSave'),true,'it does not wait for the disk');
+ // Now with no answer at all.
+ await studio();await run("window.lose=true;{const f=fetch;window.fetch=async(u,o)=>{if(lose&&o?.body?.includes?.('\"clearText\":true'))throw new TypeError('Failed to fetch');return f(u,o);};}");
+ await hold('F2');await until("/^Clear words not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await post({liveOp:{timer:cleanTimer({visible:true})},base:(await live()).updated});await wait(1700);assert.match(await toastText(),/^Clear words not confirmed yet/);
+ await run('lose=false');await until(async()=>(await live()).clearText===true,'the words to go');
+ await until("document.querySelector('#toast').textContent==='The words are cleared.'",'the good news');
+});
+test('B in a presentation window hides it before Wordlight has answered, and tries again',{skip},async()=>{
+ const blank="document.querySelector('#outputStage .stage-canvas.blank')!==null";
+ await studio();await go(site+'?view=output&window=1',"document.querySelector('#outputStage')?.innerText.includes('Words 1')",'the window');await wait(300);
+ await run("window.tries=[];window.lose=2;{const f=fetch;window.fetch=async(u,o)=>{if(o?.method==='POST'&&u==='/api/state'){tries.push(JSON.parse(o.body));if(tries.length<=lose)throw new TypeError('Failed to fetch');}return f(u,o);};}");
+ await hold('b',{modifiers:8});assert.equal(await run(blank),true,'at once');assert.equal((await live()).blank,false);
+ await until(async()=>(await live()).blankBlack,'the third try');assert.equal(await run('tries.length'),3);assert.equal(await run('tries.every(t=>t.deferSave===true)'),true);
+ await hold('b',{modifiers:8});await until(async()=>!(await live()).blank,'the slide again');await until('!('+blank+')','the slide in the window');
+ // It never gets through: the window follows Wordlight again, as every other screen does.
+ await run('tries.length=0;lose=99');await hold('b');assert.equal(await run(blank),true);await until('tries.length===4','every try');
+ await until('!('+blank+')','the window to follow Wordlight');assert.equal((await live()).blank,false);assert.equal(await run('tries.length'),4);
+});
+test('An output page tells Wordlight which screen it has drawn, again and again',{skip},async()=>{
+ const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"window.acks=[];window.streamUrls=[];const f=fetch;window.fetch=(u,o)=>{if(u==='/api/events/ack')acks.push(JSON.parse(o.body));return f(u,o);};const Real=EventSource;window.EventSource=class extends Real{constructor(...a){super(...a);streamUrls.push(String(a[0]));}};"});
+ try{
+  await studio();await go(site+'?view=output',"document.querySelector('#outputStage')?.innerText.includes('Words 1')",'the output');
+  await until('acks.length>0','the first word');const first=await run('acks[0]');assert.ok(first.cid);
+  assert.deepEqual(first,{cid:first.cid,updated:(await live()).updated,hidden:false});
+  assert.equal(await run("new URLSearchParams(streamUrls.at(-1).split('?')[1]).get('ack')"),'1','the stream says this page answers');
+  // Five quick slides are one or two words, not five.
+  await wait(600);const before=await run('acks.length');
+  for(let i=1;i<=5;i++)await post({liveOp:{index:i},base:(await live()).updated});
+  const now=(await live()).updated;await until('acks.at(-1).updated==='+now,'the newest slide');assert.ok(await run('acks.length')-before<=3);
+  await wait(600);const quiet=await run('acks.length');await wait(3700);assert.ok(await run('acks.length')>quiet,'also when nothing changes');
+  // Out of sight and back again: Wordlight is told at once, not at the next beat.
+  for(const state of ['hidden','visible']){
+   const told=await run("(()=>{const n=acks.length;Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'"+state+"'});document.dispatchEvent(new Event('visibilitychange'));return acks.slice(n);})()");
+   assert.deepEqual(told,[{cid:first.cid,updated:now,hidden:state==='hidden'}],state);
+  }
+  // A slide that could not be drawn is not reported as up; the next one that can be is.
+  await run("Object.defineProperty(document.querySelector('#outputStage'),'innerHTML',{configurable:true,set(){window.failed=true;throw new Error('no drawing');}})");
+  await post({liveOp:{index:6},base:now});await until('window.failed===true','the drawing to fail');
+  const failedAt=await run('acks.length');await until('acks.length>'+failedAt,'the next word');assert.equal(await run('acks.at(-1).updated'),now,'still the last slide that was drawn');
+  await run("delete document.querySelector('#outputStage').innerHTML");
+  await post({liveOp:{index:7},base:(await live()).updated});const drawn=(await live()).updated;
+  await until('acks.at(-1).updated==='+drawn,'the slide that was drawn');assert.match(await run("document.querySelector('#outputStage').innerText"),/Words 8\b/);
+ }finally{await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier});}
+});
+test('An output that opens never shows the slide this browser remembers, not even until Wordlight answers',{skip},async()=>{
+ await studio();await deck({blank:true});
+ // Newer than the hidden screen by its number, so only where it came from can tell that it is not to be shown.
+ const stale={...snapshot(DEFAULT),slides:[{id:'old',type:'text',title:'Old',text:'Stale cached slide'}],index:0,blank:false,updated:Date.now()+60000};
+ // Everything Wordlight says arrives 600 ms late, and each state of the stage from the first moment on is kept.
+ const script=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"if(location.search.includes('view=output')){const late=f=>ev=>setTimeout(()=>f(ev),600),realFetch=window.fetch,Real=EventSource;"
+  +"localStorage.setItem('wordlight-live',"+JSON.stringify(JSON.stringify(stale))+");window.answered=0;window.frames=[];"
+  +"window.fetch=async(u,o)=>{const r=await realFetch(u,o);if(String(u).startsWith('/api/state')&&o?.method!=='POST'){await new Promise(r=>setTimeout(r,600));window.answered++;}return r;};"
+  +"window.EventSource=class extends Real{set onmessage(f){super.onmessage=late(f);}addEventListener(type,f){super.addEventListener(type,late(f));}};"
+  +"new MutationObserver(()=>{const s=document.querySelector('#outputStage');if(s?.firstElementChild)frames.push({answered,text:s.textContent,shown:!!s.querySelector('.stage-canvas:not(.blank)')});}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});}"});
+ try{
+  await go(site+'?view=output&projector=1',"window.frames?.length>0",'the first drawing');
+  assert.equal(await run('answered'),0,'drawn before Wordlight answered');
+  // Nor does another tab's copy, or a key pressed in this window, bring anything up meanwhile.
+  await run("window.dispatchEvent(new StorageEvent('storage',{key:'wordlight-live',newValue:localStorage.getItem('wordlight-live')}));new BroadcastChannel('wordlight-screen-v1').postMessage({type:'live',live:JSON.parse(localStorage.getItem('wordlight-live'))})");
+  await hold('b');await hold('ArrowRight');assert.equal(await run('answered'),0,'all before the answer');
+  await until('answered>0','the answer');await wait(1000);
+  const frames=await run('frames');
+  assert.deepEqual(frames.filter(f=>f.shown||f.text.includes('Stale')),[],'nothing visible from the first moment to the hidden screen');
+  assert.equal((await live()).blank,true);
+  // The page does follow Wordlight, and the record above would have caught a slide.
+  await post({liveOp:{blank:false},base:(await live()).updated});
+  await until("frames.some(f=>f.shown&&f.text.includes('Words 1'))",'the slide Wordlight shows');assert.equal(await run("frames.some(f=>f.text.includes('Stale'))"),false);
+ }finally{await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier:script.identifier});await run("localStorage.removeItem('wordlight-live')").catch(()=>{});}
+ assert.deepEqual(pageErrors,[]);
+});
+
+// ---- The web studio's Sends to the companion ----
+test('Sends to the companion go one at a time, each made from the screen it last confirmed',async()=>{
+ const calls=[],bridge=createBridgeQueue((screen,base,signal)=>new Promise(answer=>{calls.push({screen,base,signal,answer});signal.addEventListener('abort',()=>answer({state:'offline'}));}));
+ const a=bridge.push('A');assert.equal(calls[0].base,0,'a studio that has read nothing says so');
+ const b=bridge.push('B'),c=bridge.push('C');assert.equal(calls.length,1);assert.deepEqual(await b,{state:'superseded'});
+ calls[0].answer({state:'connected',liveUpdated:50});assert.equal((await a).liveUpdated,50);await wait(0);
+ assert.deepEqual([calls[1].screen,calls[1].base],['C',50],'only the newest, from the answer before it');
+ // A Hide does not wait. The Show straight after it does, and is made from the hidden screen.
+ const hide=bridge.push('Hide',{urgent:true});assert.equal((await c).state,'offline');await wait(0);assert.equal(calls[2].screen,'Hide');
+ const show=bridge.push('Show');calls[2].answer({state:'connected',liveUpdated:60});await hide;await wait(0);assert.deepEqual([calls[3].screen,calls[3].base],['Show',60]);
+ // Refused, or only the hiding was taken: this studio has not seen that screen, so what waits must not replace it.
+ const next=bridge.push('Next');calls[3].answer({state:'stale',liveUpdated:90});await show;await wait(0);assert.equal(calls[4].base,60);
+ calls[4].answer({state:'connected',liveUpdated:95,hideOnly:true});await next;assert.equal(bridge.seen,60);
+ bridge.saw(95);assert.equal(bridge.seen,95);
+ const old=bridge.push('Old');bridge.reset();assert.equal((await old).state,'superseded');assert.deepEqual([bridge.seen,bridge.busy],[0,false],'paired with another companion');
+});
+test('After a reconnect a Send goes again by the screen it was made from, not by two clocks',async()=>{
+ // This computer's clock is an hour slow, then an hour fast.
+ for(const updated of [1000,9e12]){
+  assert.equal(needsResend({updated},5000,{seen:5000}),true,'nothing has changed there');
+  assert.equal(needsResend({updated},6000,{seen:5000}),true,'something has: the companion judges whether it was the slide');
+  assert.equal(needsResend({updated},4000,{seen:5000}),false,'it went back to an older screen');
+  assert.equal(needsResend({updated,blank:true},6000,{seen:5000}),false,'an old Hide never covers what was sent since');
+  assert.equal(needsResend({updated,blank:true},6000,{seen:5000,safety:true}),true,'one just pressed does');
+ }
+ assert.equal(needsResend(null,5,{seen:5,safety:true}),false);
+ let asked;await companionLive({code:'ABCD-EFGH-JKLM'},async url=>{asked=url;return {ok:true,json:async()=>({live:{}})};},{based:true});assert.match(asked,/\/api\/bridge\/live\?based=1$/);
 });
 
 // ---- The phone page ----

@@ -9,7 +9,7 @@ import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} fr
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,dropPlace,startTickers,liftedLowerThird,tickerShowing,tickerEndsAt,GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
 import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,savedFromTile,paintSavedStates,tickerRuns} from './saved-graphics.mjs';
 import {bollsPassage,bollsChapter} from './bolls.mjs';
-import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,COMPANION_URL} from './bridge.mjs';
+import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
 import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,asksCatalog,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
@@ -107,7 +107,32 @@ const deletions=createUndoStack();
 let itemUndo=null,itemMenuOpen=false,summaryCache=new WeakMap();
 // The live song, OBS, rundown and live-bar caches. Up here because the first draw runs before the rest of this file has loaded.
 let lastLiveObsHtml='',lastScenePanelHtml='',lastRundownHtml='',lastScreenToggleKey='',lastLiveBarHtml='',lastSyncedLive=0,companionPoll=null;
-let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0,cameraOnly=false;
+// The web studio's Sends to the paired companion, one at a time (see createBridgeQueue).
+const bridge=createBridgeQueue((screen,base,signal)=>sendToCompanion(pairing,screen,(url,options)=>fetch(url,{...options,signal:AbortSignal.any([options.signal,signal])}),base));let pendingAt=0;
+let lastLiveSongHtml='',lastLiveSongActive='',lastSongChipClickAt=0,cameraOnly=false,lastCameraOnlyRev=0;
+// The studio has lost Wordlight, so what it shows is only the last screen it heard of (LAST KNOWN). Kept apart from
+// localReachable, which a failed library save also turns off while the screen is perfectly well.
+let streamLost=false,streamLostTimer=null;
+// Each run of Wordlight has its own id. After a restart its screens may be numbered lower (a restored backup), so the
+// first one is taken whatever its number, and the camera-only count starts again. The runs before it are remembered: an
+// answer or message that one of them sent late says nothing about now, so false means that nothing in it may be used.
+let lastServerSessionId='',serverRestarted=false;const retiredSessions=new Set();
+function noteServerSession(id){
+ if(!id||id===lastServerSessionId)return true;
+ if(retiredSessions.has(id))return false;
+ if(lastServerSessionId){
+  retiredSessions.add(lastServerSessionId);if(retiredSessions.size>20)retiredSessions.delete(retiredSessions.values().next().value);
+  serverRestarted=true;lastSyncedLive=0;lastCameraOnlyRev=0;stateFetchGen++;
+ }
+ lastServerSessionId=id;return true;
+}
+// Moves on with each question about the screen and each newer screen, so an answer that was overtaken on its way is known.
+let stateFetchGen=0;
+// Hide, Blackout and Clear words are the safety presses. One that got no answer waits here (see hideUnanswered), and it may
+// cut off the live changes still on their way.
+let pendingHide=null,hideTimer=null,hideDeadline=null,screenIntent=0,hideToast=false,hideAt=0,inputAt=0;
+for(const name of ['keydown','pointerdown','click'])document.addEventListener(name,()=>{inputAt=performance.now();},true);
+const publishing=new Set();
 // Timers run on the companion's clock. On the church laptop, which drives Wordlight on another computer, clockOffset is
 // how far that clock is ahead of this one (0 on the computer Wordlight runs on).
 let clockOffset=0,clockWarned=false;
@@ -144,6 +169,7 @@ let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onme
  if(ev.data?.type==='who'){if(isOutput)channel.postMessage({type:'here'});return;}
  if(ev.data?.type==='here'){if(!isOutput&&!isLocal){windowSeenAt=Date.now();paintTally();}return;}
  receive(ev.data);};}catch{}
+const tellOtherTabs=()=>channel?.postMessage({type:'live',live,sessionId:isLocal?lastServerSessionId:''});
 // A message shows long enough to read (longer for longer text). {sticky:true} keeps it until closed, for problems the
 // operator must act on; {action:{label,run}} adds a button.
 function toast(text,opts={}){if(!text)return;const dialog=document.querySelector('dialog[open]');if(dialog){let feedback=dialog.querySelector('.dialog-feedback');if(!feedback){feedback=document.createElement('p');feedback.className='dialog-feedback';feedback.setAttribute('role','status');dialog.append(feedback);}feedback.textContent=text;}
@@ -178,20 +204,34 @@ function remember(){
 function showSaveProblem(problem){setSaveStatus(problem?'Could not save to disk · the screen still works':'Saved on this computer');if(problem)toast('Wordlight could not save to disk. The screen still works and it keeps trying.');}
 // The studio lost its connection to Wordlight on this computer (stopped, restarting, or crashed): after 3 seconds a red
 // banner says what that means for the screens and what to do; it goes as soon as Wordlight answers again.
-let offlineTimer=null;
-function setOffline(lost){
+// A live change that got no answer has already waited, so it asks for the banner sooner (delay).
+let offlineTimer=null,offlineDue=0;
+function setOffline(lost,delay=3000){
  if(isOutput)return;
  if(!lost){clearTimeout(offlineTimer);offlineTimer=null;$('#offlineBanner')?.remove();document.body.classList.remove('studio-offline');return;}
- if(offlineTimer||$('#offlineBanner'))return;
- offlineTimer=setTimeout(()=>{offlineTimer=null;if($('#offlineBanner'))return;const b=document.createElement('div');b.id='offlineBanner';b.setAttribute('role','alert');document.body.classList.add('studio-offline');b.textContent='Wordlight isn’t answering. The projector and OBS keep the last slide, but sends won’t reach them. Check the connection, or restart Wordlight or the church laptop link.';document.body.append(b);},3000);
+ const due=performance.now()+delay;
+ if($('#offlineBanner')||offlineTimer&&offlineDue<=due)return;
+ clearTimeout(offlineTimer);offlineDue=due;
+ offlineTimer=setTimeout(()=>{offlineTimer=null;if($('#offlineBanner'))return;const b=document.createElement('div');b.id='offlineBanner';b.setAttribute('role','alert');document.body.classList.add('studio-offline');b.textContent='Wordlight isn’t answering. The projector and OBS keep the last slide, but sends won’t reach them. Check the connection, or restart Wordlight or the church laptop link.';document.body.append(b);},delay);
 }
+// Every on-air mark says LAST KNOWN while the live link is down. A reconnect within 0.7 s is normal and shows nothing.
+function setStreamLost(lost){
+ if(isOutput)return;
+ clearTimeout(streamLostTimer);streamLostTimer=null;
+ if(streamLost===lost)return;
+ streamLost=lost;paintTally();
+}
+function streamLostSoon(){if(!isOutput&&!streamLost&&!streamLostTimer)streamLostTimer=setTimeout(()=>setStreamLost(true),700);}
 function setSaveStatus(text){saveStatusText=text;const el=$('#saveStatus');if(el)el.textContent=text;}
 // Output pages need only the screen on air, not the library.
 const stateUrl=()=>isOutput?'/api/state?only=live':'/api/state';
-async function apiWrite(data){const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(5000)});if(!r.ok)throw Object.assign(new Error('Could not save to the local app.'),{status:r.status,detail:await r.json().catch(()=>null)});return r.json();}
+async function apiWrite(data,signal){const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:signal?AbortSignal.any([AbortSignal.timeout(5000),signal]):AbortSignal.timeout(5000)});if(!r.ok)throw Object.assign(new Error('Could not save to the local app.'),{status:r.status,detail:await r.json().catch(()=>null)});return r.json();}
 function cacheLive(){try{localStorage.setItem('wordlight-live',JSON.stringify(live));}catch{}}
-// Another tab's copy is taken only when newer: each open page passes on the same screen, which is already shown here.
-function receive(data){if(data?.type==='live'&&validLive(data.live)&&Number(data.live.updated||0)>Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else renderLive();}}
+// Another tab's copy is taken only when newer: each open page passes on the same screen, which is already shown here. With
+// Wordlight on this computer its live stream is the one to follow; another tab counts only while that stream is down, and
+// only if it follows the same run of Wordlight (one left on the run before a restart must not bring its slide back).
+const streamOpen=()=>!!events&&events.readyState===EventSource.OPEN;
+function receive(data){if(isLocal&&(streamOpen()||!data?.sessionId||data.sessionId!==lastServerSessionId))return;if(data?.type==='live'&&validLive(data.live)&&Number(data.live.updated||0)>Number(live.updated||0)){live=data.live;cacheLive();if(isOutput)renderOutput();else renderLive();}}
 window.addEventListener('storage',ev=>{
  if(ev.key==='wordlight-live'&&ev.newValue){try{receive({type:'live',live:JSON.parse(ev.newValue)});}catch{}}
  // Another tab changed the shows: follow it once its save has reached the companion.
@@ -226,13 +266,73 @@ function startListeningHooks(){
 // After a send with no answer: shows what the companion really has on screen, or says that it cannot be reached.
 async function checkScreen(){
  if(!$('#offlineBanner'))toast('No answer from Wordlight yet. Checking what is on screen…',{sticky:true});
+ setOffline(true,300);
  if(await reconcileWithCompanion())toast('Wordlight answered. The live view shows what is on screen now.');else setOffline(true);
+}
+// A browser opens only a few connections to Wordlight at once, so a Hide must not queue behind slow ones. Song searches
+// are dropped at once (and run again afterwards), and so is a save of the shows, which is safe in this browser and goes
+// again by itself. A live change or a look at the screen is dropped once it has been out for 0.4 s: a healthy one is
+// finished by then, so Show brings back the right slide. Anything else (a verse, a picture, a setting) has 0.15 s.
+const cutStuck=(set,ms)=>{for(const p of set)setTimeout(()=>{if(set.has(p))p.ctrl.abort();},Math.max(0,ms-(performance.now()-p.at)));};
+function freeConnections(){
+ saveAbort?.abort();
+ cutStuck(publishing,400);cutStuck(stateReads,400);cutStuck(lookupRequests,150);cutStuck(bgFetches,150);
+ if(!songState.abort)return;
+ const request=songState.request;songState.abort.abort();songState.abort=null;
+ setTimeout(()=>{if(request===songState.request&&tab==='songs')searchSongLibrary(false);},1000);
+}
+// A Hide, Blackout or Clear words with no answer is tried again for 10 s, but only while the same screen is still up: never over a
+// slide someone has sent since, and never after the operator here presses Show, Send or Next.
+const HIDE_RETRY_MS=10000;
+function forgetHide(){
+ screenIntent++;hideAt=0;pendingHide?.ctrl.abort();pendingHide=null;
+ clearTimeout(hideTimer);clearTimeout(hideDeadline);hideTimer=hideDeadline=null;
+}
+function sayHide(text,opts={}){toast(text,{sticky:true,...opts});hideToast=!!(opts.sticky??true);}
+function clearHideToast(){if(!hideToast)return;hideToast=false;const box=$('#toast');if(/^(Hide|Clear words|The screen changed before)/.test(box?.textContent||''))box.classList.remove('visible','sticky');}
+// from is the screen it was pressed on.
+function hideUnanswered(next,from){
+ const clear=!next.blank,name=clear?'Clear words':'Hide';
+ pendingHide={clear,name,blankBlack:!!next.blankBlack,live:from,at:Date.now(),ctrl:new AbortController(),sending:false};
+ sayHide(name+' not confirmed yet — retrying…');setOffline(true,300);
+ hideDeadline=setTimeout(()=>{forgetHide();sayHide(name+' did NOT reach the screen — check Wordlight connection.');},HIDE_RETRY_MS);
+ retryHide();
+}
+async function retryHide(){
+ const want=pendingHide;if(!want)return;
+ await reconcileWithCompanion();
+ if(pendingHide===want)hideTimer=setTimeout(retryHide,1500);
+}
+// What the audience reads: a timer, graphic or lower third changed meanwhile leaves it the same screen.
+const sameScreen=(a,b)=>a===b||a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&!!a.clearText===!!b.clearText&&sameDeck(a,b);
+// Called each time Wordlight has said what is really on screen.
+async function settlePendingHide(){
+ const want=pendingHide;if(!want||want.sending)return;
+ if(live.blank&&(live.blankBlack||!want.blankBlack)){forgetHide();sayHide('The screen is hidden.',{sticky:false});return;}
+ if(want.clear&&live.clearText){forgetHide();sayHide('The words are cleared.',{sticky:false});return;}
+ if(!sameScreen(want.live,live)){forgetHide();sayHide('The screen changed before the '+(want.clear?'words were cleared':'hide reached it')+'. Check it and press again.');return;}
+ want.sending=true;const base=Number(live.updated||0);
+ try{await apiWrite({liveOp:{base,updated:Math.max(Date.now(),base+1),...(want.clear?{clearText:true}:{blank:true,blankBlack:want.blankBlack})},base,deferSave:true,clientNow:serverNow()},want.ctrl.signal);}
+ catch{return;}finally{want.sending=false;}
+ if(pendingHide===want)reconcileWithCompanion();
 }
 async function publish(next,base){
  next.timer=cleanTimer(next.timer||live.timer);next.lowerThird=cleanLowerThird(next.lowerThird||live.lowerThird);next.graphics=cleanGraphics(next.graphics||live.graphics);next.standby=cleanStandby(next.standby!==undefined?next.standby:live.standby);next.blankBlack=next.blank?!!(next.blankBlack!==undefined?next.blankBlack:false):false;next.clearText=next.blank?false:!!next.clearText;next.updated=Math.max(Date.now(),Number(live.updated||0)+1);
  // Small live changes (next slide, hide/show, timer, lower third, graphics, lit words) travel as a tiny delta op
  // instead of serializing and uploading the entire slide deck.
- const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null,madeFrom=Number(live.updated||0);
+ const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null,madeFrom=Number(live.updated||0),from=live,session=lastServerSessionId;
+ // The safety presses, on the slide that is up: they go in front of everything else.
+ const sameSlide=base!==undefined&&next.slides===live.slides&&next.index===live.index;
+ const hides=sameSlide&&next.blank&&(!live.blank||next.blankBlack&&!live.blankBlack),clears=sameSlide&&!next.blank&&!live.blank&&next.clearText&&!live.clearText,urgent=hides||clears;
+ // A timer, graphic or lower third leaves a Hide being retried alone. Anything else done to the screen replaces it.
+ if(isLocal&&(!liveOp||urgent||['index','blank','blankBlack','clearText'].some(part=>liveOp[part]!==undefined))){
+  // Asked for before the Hide and only now ready (a verse that was loading): the Hide came last, so it stands.
+  if(hideAt&&!urgent&&inputAt<=hideAt)return false;
+  // A Hide still being tried takes the words off as well, so Clear words does not replace it.
+  if(clears&&pendingHide&&!pendingHide.clear)return false;
+  forgetHide();
+ }
+ const intent=screenIntent;if(urgent){if(isLocal)hideAt=performance.now();freeConnections();}
  if(!liveOp){
   const size=JSON.stringify(next).length,mb=n=>(n/1e6).toFixed(1)+' MB';
   if(isLocal&&size>24e6){toast('This deck is too large to send ('+mb(size)+'; the companion accepts 24 MB). Split it into scenes. The screen is unchanged.');return false;}
@@ -244,12 +344,20 @@ async function publish(next,base){
   // A send that takes longer than usual (a busy computer) shows "sending…" by LIVE, so the operator waits for it
   // instead of pressing again.
   let answer;const slow=setTimeout(()=>document.body.classList.add('live-sending'),400);
-  try{answer=await apiWrite({...(liveOp?{liveOp}:{live:next}),...(base!==undefined?{base}:{}),clientNow:serverNow()});localReachable=true;}catch(err){
+  const request={ctrl:new AbortController(),at:performance.now()};if(!urgent)publishing.add(request);
+  try{answer=await apiWrite({...(liveOp?{liveOp}:{live:next}),...(base!==undefined?{base}:{}),...(urgent?{deferSave:true}:{}),clientNow:serverNow()},request.ctrl.signal);localReachable=true;}catch(err){
+   // Cut off by a Hide, which now decides what the screen shows.
+   if(request.ctrl.signal.aborted){if(!liveOp&&!pendingHide)toast('That send was stopped so the screen could hide first. Send it again.');return false;}
    // Wordlight answered and said no: say why, not that it is disconnected.
    if(err.status){toast('Not sent: '+(err.detail?.error||'Wordlight could not take this slide.')+' The screen is unchanged.',{sticky:true});return false;}
    // No answer: the slide may or may not have gone up, so the screen itself is asked before anything is said about it.
-   localReachable=false;checkScreen();return false;}
-  finally{clearTimeout(slow);document.body.classList.remove('live-sending');}
+   localReachable=false;setStreamLost(true);
+   if(urgent&&intent===screenIntent)hideUnanswered(next,from);else checkScreen();
+   return false;}
+  finally{clearTimeout(slow);publishing.delete(request);document.body.classList.remove('live-sending');}
+  clearHideToast();if(intent===screenIntent)hideAt=0;
+  // Wordlight restarted while this was on its way, so the answer is about a screen that is gone.
+  if(session&&session!==lastServerSessionId){if(urgent)hideUnanswered(next,from);else checkScreen();return false;}
   if(answer.superseded){toast('The screen just changed. Check it and press again.');reconcileWithCompanion();return false;}
   if(answer.updated)next.updated=answer.updated;
   if(answer.liveOp?Number(live.updated||0)===answer.liveOp.base:answer.base===madeFrom){
@@ -264,7 +372,7 @@ async function publish(next,base){
   if(answer.saveFailed)showSaveProblem(true);
  }
  // The live stream may already have delivered something newer, such as a phone tap made in the same moment.
- if(Number(next.updated)>=Number(live.updated||0)){live=next;if(isLocal)lastSyncedLive=Number(next.updated||0);cacheLive();channel?.postMessage({type:'live',live});}
+ if(Number(next.updated)>=Number(live.updated||0)){live=next;if(isLocal)lastSyncedLive=Number(next.updated||0);stateFetchGen++;cacheLive();tellOtherTabs();}
  if(!isOutput)songWentLive();
  if(isOutput)renderOutput();else {renderLive();syncDeckLivePin();}paintTimers();
  // The web studio's presentation window always has the new screen. OBS counts only when the paired companion
@@ -273,13 +381,23 @@ async function publish(next,base){
   if(!pairing)return {obs:'none'};
   // The Send is owed from the moment it starts, so a status poll meanwhile cannot replace it with the old screen,
   // and a late answer to an older Send cannot clear a newer one.
-  const sent=live;pendingLive=sent;latestSend=sent;const result=await sendToCompanion(pairing,sent);
-  // A newer Send has started meanwhile: its answer decides the status and the message, not this one.
-  if(isOlderSend(sent,latestSend))return {obs:'superseded'};
-  pendingLive=nextPending(pendingLive,sent,result.state,latestSend);showCompanion(result);
+  const sent=live;pendingLive=sent;pendingAt=performance.now();latestSend=sent;
+  const result=await bridge.push(sent,{urgent});
+  if(!settleBridgeSend(sent,result))return {obs:'superseded'};
   return {obs:result.state==='connected'?'sent':'failed'};
  }
  return {obs:isLocal?'sent':'none'};
+}
+// The companion's answer to a Send from the web studio. False when a newer Send has started meanwhile: that one's answer
+// decides the status and the message, not this one.
+function settleBridgeSend(sent,result){
+ if(result.state==='superseded'||isOlderSend(sent,latestSend))return false;
+ if(result.state==='connected'&&result.liveUpdated&&live===sent&&!result.hideOnly)live={...live,updated:result.liveUpdated};
+ pendingLive=nextPending(pendingLive,sent,result.state,latestSend);showCompanion(result);
+ if(result.hideOnly&&live===sent&&validLive(result.live))showCompanionLive(result.live);
+ // Refused because the companion has moved on: show what is really up, so the next press is made from it.
+ if(result.state==='stale')mirrorCompanionLive();
+ return true;
 }
 // A reference as messages show it, with an en dash in a range (John 3:7–8). Taken before a send is awaited: the operator
 // may open the next item while this one is still going up.
@@ -547,7 +665,7 @@ function paintLiveWords(){
  const box=$('#liveWords');if(!box)return;
  const slide=live.bibleVersion&&!live.blank?live.slides[live.index]:null;box.replaceChildren();box.className=slide?.text?'word-card live-words':'';foldRepeatedWords(slide);if(!slide?.text)return;
  const onScreen=live.style.highlights||[],words=document.createElement('div');
- box.innerHTML='<div class="word-card-head"><span class="live-tag">'+airWord()+'</span><strong>On screen · '+e(slide.reference||live.showTitle||'')+'</strong></div><p class="small-note">Clicking a word changes the screen straight away.</p>';
+ box.innerHTML='<div class="word-card-head"><span class="live-tag">'+airWord()+'</span><strong>'+(airState()==='stale'?'Last known':'On screen')+' · '+e(slide.reference||live.showTitle||'')+'</strong></div><p class="small-note">Clicking a word changes the screen straight away.</p>';
  words.className='word-picker';words.append(wordTokens(slide.text,onScreen,'liveWord'));box.append(words);
  // Every lit word is listed, including the item's words that are not in this verse, so each can be cleared even
  // while a text slide is selected (the item's words are hidden from that slide's list).
@@ -808,9 +926,9 @@ function paintDeckMode(){
  const standbyOn=!!(live.blank&&!live.blankBlack&&(standby.assetId||standby.obsScene));
  const dot=!count?'':!live.blank?'live':standbyOn?'standby':'hidden';
  const name=live.slides[live.index]?.song?.title||live.sceneName||live.showTitle||live.slides[live.index]?.title||'';
- const title='On screen'+(count&&name?' · '+name:''),place=!live.blank?(live.clearText?'Words cleared':airState()==='live'?'On screen':'Sent'):standbyOn?'Standby':live.blankBlack?'Black':'Hidden';
+ const stale=airState()==='stale',title=(stale?'Last known':'On screen')+(count&&name?' · '+name:''),place=stale?'Last known':!live.blank?(live.clearText?'Words cleared':airState()==='live'?'On screen':'Sent'):standbyOn?'Standby':live.blankBlack?'Black':'Hidden';
  // Live only has no other strip to tell apart, so it says the place in words and names the state only when it is off screen.
- const status=!count?'Nothing on screen yet':liveOnly?'Slide '+(live.index+1)+' of '+count+(live.blank||live.clearText?' · '+place:''):(live.index+1)+' / '+count+' · '+place;
+ const status=!count?'Nothing on screen yet':liveOnly?'Slide '+(live.index+1)+' of '+count+(live.blank||live.clearText||stale?' · '+place:''):(live.index+1)+' / '+count+' · '+place;
  const key=[mode,dot,count,isLive?title+'|'+status:''].join('|');
  if(key===lastDeckModeKey)return;
  const modeChanged=lastDeckModeKey.split('|')[0]!==mode;lastDeckModeKey=key;
@@ -846,7 +964,7 @@ async function jumpToLiveCard(t){
  await publishChange({...live,index:i,blank:false,blankBlack:false,clearText:false});
 }
 // What a hidden screen is showing instead of the slide.
-function hiddenWord(){const standby=cleanStandby(live.standby);return live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';}
+function hiddenWord(){if(airState()==='stale')return airWord();const standby=cleanStandby(live.standby);return live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';}
 // Marks the card on screen in place (ON SCREEN, SENT while no open output shows it, or STANDBY, BLACK or HIDDEN when the
 // screen is hidden) and, when the slide changes, brings it into view with the next slides beside it.
 function syncLiveDeckPin(el){
@@ -855,12 +973,12 @@ function syncLiveDeckPin(el){
  const current=card&&card.dataset.liveSlideId===id?card:null;
  for(const old of el.querySelectorAll('.slide-card.live-current'))if(old!==current){old.classList.remove('live-current','standby-muted');old.querySelector('.live-pin')?.remove();}
  if(!current)return;
- const label=live.blank?hiddenWord():live.clearText?'CLEARED':airState()==='live'?'ON SCREEN':'SENT';
+ const label=live.blank?hiddenWord():{live:'ON SCREEN',cleared:'CLEARED',stale:'LAST KNOWN'}[airState()]||'SENT';
  current.classList.toggle('live-current',true);current.classList.toggle('standby-muted',!!live.blank);
  let pin=current.querySelector('.live-pin');
  if(!pin){pin=document.createElement('span');pin.className='live-pin';current.querySelector('.slide-card-art')?.append(pin);}
  if(pin.textContent!==label)pin.textContent=label;
- pin.title=live.blank?'':live.clearText?'Words cleared · background kept':label==='SENT'?'Sent to the screen':'';
+ pin.title=airState()==='stale'?STALE_TITLE:live.blank?'':live.clearText?'Words cleared · background kept':label==='SENT'?'Sent to the screen':'';
  const shown=i+':'+id;if(shown===liveDeckShown)return;
  const first=!liveDeckShown;liveDeckShown=shown;
  const left=current.offsetLeft,right=left+current.offsetWidth*2;
@@ -892,7 +1010,7 @@ function syncDeckLivePin(){
  if(!pin){pin=document.createElement('span');pin.className='live-pin';card.querySelector('.slide-card-art')?.append(pin);}
  if(pin.textContent!==label)pin.textContent=label;
  pin.classList.toggle('hidden-pin',hidden);pin.classList.toggle('edited',edited&&!hidden);
- pin.title=hidden?'Show screen brings this slide back'+(edited?', with the words that were sent. It has changed since.':''):cleared?'Words cleared · background kept':edited?'Changed since it was sent. The screen still shows what was sent.':airState()==='live'?'On screen now':'Sent to the screen';
+ pin.title=airState()==='stale'?STALE_TITLE:hidden?'Show screen brings this slide back'+(edited?', with the words that were sent. It has changed since.':''):cleared?'Words cleared · background kept':edited?'Changed since it was sent. The screen still shows what was sent.':airState()==='live'?'On screen now':'Sent to the screen';
 }
 // After an edit, the current item's row shows its new type, count and (for an automatically named Presentation) its
 // first heading, without redrawing the list or the editor. A change to or from Mixed redraws the list, because the
@@ -918,12 +1036,12 @@ const drawnDecks=new WeakMap();
 // refuses it. Showing the slide again waits for that Next, so it brings back the right one.
 async function toggleBlank(){
  dismissToast();
- const blank=!live.blank;if(blank)movesWaiting=0;else await stopMoves();
+ const blank=!live.blank;if(blank)movesWaiting=0;else{forgetHide();await stopMoves();}
  publishChange({...live,blank,blankBlack:false,clearText:false});
 }
 async function toggleBlackout(){
  dismissToast();
- const show=live.blank&&live.blankBlack;if(show)await stopMoves();else movesWaiting=0;
+ const show=live.blank&&live.blankBlack;if(show){forgetHide();await stopMoves();}else movesWaiting=0;
  const hasStandby=!!(live.standby?.assetId||live.standby?.obsScene);
  if(show)publishChange({...live,blank:hasStandby,blankBlack:false,clearText:false});
  else publishChange({...live,blank:true,blankBlack:true,clearText:false});
@@ -942,14 +1060,21 @@ function paintCameraOnly(){
  btn.classList.toggle('active',cameraOnly);
  btn.setAttribute('aria-pressed',String(cameraOnly));
 }
+// Each switch of camera only has its own number, so an answer that arrives late never undoes a newer one.
+function takeCameraOnly(data){
+ if(typeof data?.cameraOnly!=='boolean')return;
+ if(data.cameraOnlyRev!==undefined){if(Number(data.cameraOnlyRev)<lastCameraOnlyRev)return;lastCameraOnlyRev=Number(data.cameraOnlyRev);}
+ cameraOnly=data.cameraOnly;paintCameraOnly();
+}
 async function toggleCameraOnly(){
  if(!isLocal)return;
- const want=!cameraOnly;
+ const want=!cameraOnly,session=lastServerSessionId;
  try{
-  const r=await fetch('/api/camera-only',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want})});
+  const r=await fetch('/api/camera-only',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want}),signal:AbortSignal.timeout(5000)}).catch(()=>{reconcileWithCompanion();throw new Error('No answer from Wordlight. Check the stream overlays before you press again.');});
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(d.error||'Could not switch camera only.');
-  cameraOnly=!!d.cameraOnly;paintCameraOnly();
+  // After a restart in between, the live stream says how the new run has it.
+  if(session===lastServerSessionId&&(!d.sessionId||!session||d.sessionId===session))takeCameraOnly(d);
   toast(d.restored?'Stream overlays restored.':d.changed?'Camera only: stream overlays cleared. Press again to restore.':want?'No stream overlays are on.':'Stream overlays are already active.');
  }catch(err){toast(err.message);}
 }
@@ -1021,23 +1146,31 @@ function syncStandbySection(){
 // The tally over the live copy, and the OBS lower third switch beside it. Red is only for what an audience can really
 // see (see airState). The lower third has its own red: an OBS lower third source is open and the band is on it now.
 let lastScreenKey='',lastAir='';
+const STALE_TITLE='Wordlight is not answering. This is the last screen it told this studio about.';
 function paintTally(){
  const column=$('.live-column'),tally=$('#liveTally'),lowerSwitch=$('#lowerSwitch');if(!column||!tally)return;
  const slide=live.slides[live.index],standby=cleanStandby(live.standby),blankNow=!!(live.blank||!slide),out=openOutputs(),air=airState();
  const standbyShowing=blankNow&&!live.blankBlack&&!!(standby.assetId||standby.obsScene);
- column.dataset.air=standbyShowing?'standby':air;
- document.body.dataset.air=air;document.body.dataset.outputs=noOutputOpen()?'none':out.known?'open':'unknown';
- document.body.dataset.graphicsOut=String(out.screenOutputs+out.obsGraphics>0);
- const text=standbyShowing?(standby.assetId?'STANDBY':'OBS STANDBY'):air==='off'?(live.blankBlack?'BLACK':'HIDDEN'):air==='sent'?(out.obsTotal?'SENT · Not showing':'SENT · No output open'):airWord();
+ // With the link down nothing is certain, not even a standby screen, so this comes before every other state.
+ const stale=air==='stale';
+ column.dataset.air=stale?'stale':standbyShowing?'standby':air;
+ document.body.dataset.air=air;document.body.dataset.outputs=stale?'unknown':noOutputOpen()?'none':out.known?'open':'unknown';
+ document.body.dataset.graphicsOut=String(!stale&&out.screenOutputs+out.obsGraphics>0);
+ const text=stale?airWord():standbyShowing?(standby.assetId?'STANDBY':'OBS STANDBY'):air==='off'?(live.blankBlack?'BLACK':'HIDDEN'):air==='sent'?(out.obsTotal?'SENT · Not showing':'SENT · No output open'):airWord();
  if(tally.textContent!==text)tally.textContent=text;
- tally.title={sent:out.obsTotal?'Sent, but the open OBS source is not showing this slide (e.g. lower third is off or graphics-only).':'Sent, but nobody can see it: nothing that shows this slide is open.',unknown:'Sent. Wordlight is still finding out which outputs are open.',cleared:'Words cleared · background kept'}[air]||'';
+ tally.title={stale:STALE_TITLE,sent:out.obsTotal?'Sent, but the open OBS source is not showing this slide (e.g. lower third is off or graphics-only).':'Sent, but nobody can see it: nothing that shows this slide is open.',unknown:'Sent. Wordlight is still finding out which outputs are open.',cleared:'Words cleared · background kept'}[air]||'';
  // The marks drawn elsewhere (items, slide cards, the words on screen) change with it, without redrawing their lists.
- if(air!==lastAir){lastAir=air;for(const mark of document.querySelectorAll('.item-live,.live-tag'))mark.textContent=airWord();syncDeckLivePin();paintDeckMode();}
+ if(air!==lastAir){
+  const wasStale=lastAir==='stale';lastAir=air;
+  for(const mark of document.querySelectorAll('.item-hidden'))mark.textContent=stale?airWord():live.blankBlack?'BLACK':'HIDDEN';
+  if(stale||wasStale)paintLiveWords();
+  for(const mark of document.querySelectorAll('.item-live,.live-tag'))mark.textContent=airWord();syncDeckLivePin();paintDeckMode();
+ }
  if(!lowerSwitch)return;
- const on=cleanLowerThird(live.lowerThird).visible,seen=out.known&&on&&!blankNow&&!live.clearText&&out.obsLower>0,name='Lower third: '+(on?'On':'Off');
+ const on=cleanLowerThird(live.lowerThird).visible,seen=!stale&&out.known&&on&&!blankNow&&!live.clearText&&out.obsLower>0,name='Lower third: '+(on?'On':'Off');
  if(lowerSwitch.textContent!==name)lowerSwitch.textContent=name;
  lowerSwitch.classList.toggle('on',on);lowerSwitch.dataset.obsLive=String(seen);lowerSwitch.setAttribute('aria-pressed',String(on));
- lowerSwitch.title=(on&&!seen?!out.obsLower?'On, and it will show once a lower third source is open in OBS. ':'On, but nothing shows while the screen is hidden or cleared. ':'')+'Shows or takes off the lower third in OBS. The projector is not changed.';
+ lowerSwitch.title=(stale?'Wordlight is not answering, so this may be out of date. ':on&&!seen?!out.obsLower?'On, and it will show once a lower third source is open in OBS. ':'On, but nothing shows while the screen is hidden or cleared. ':'')+'Shows or takes off the lower third in OBS. The projector is not changed.';
 }
 function renderLive(){
  // Hiding, showing or clearing the screen makes the last message out of date.
@@ -1203,15 +1336,37 @@ const nkjvReady=()=>companionReady()&&!!nkjvState?.ready;
 // marked offline, so lookups can fall back to the online copy of the same version.
 const companionReady=()=>isLocal||!!pairing;
 const assetUrl=id=>(location.protocol==='https:'?COMPANION_URL:'')+'/api/assets/'+id;
-async function localFetch(path,options={}){
- if(isLocal)return fetch(path,options);
- if(!pairing)throw new Error('Connect OBS to use the library on this computer.');
- try{return await fetch(COMPANION_URL+'/api/bridge'+path.slice(4),{...options,mode:'cors',credentials:'omit',headers:{...(options.headers||{}),Authorization:'Bearer '+pairing.code}});}
- catch{const error=new Error('The Wordlight companion on this computer is not reachable.');error.offline=true;throw error;}
+// Everything asked of Wordlight that is not the screen itself goes through here. It always ends after a while, and the
+// whole answer is read before it is handed on, so a safety press can stop it at any point (see freeConnections).
+const bgFetches=new Set(),stateReads=new Set(),STOPPED='That was stopped because the screen just changed. Try again.';
+async function bgFetch(url,options={},ms=30000){
+ const request={ctrl:new AbortController(),at:performance.now()};bgFetches.add(request);
+ try{
+  const r=await fetch(url,{...options,signal:AbortSignal.any([request.ctrl.signal,AbortSignal.timeout(ms),...(options.signal?[options.signal]:[])])});
+  const body=await r.arrayBuffer();
+  return new Response([204,205,304].includes(r.status)?null:body,{status:r.status,statusText:r.statusText,headers:r.headers});
+ }catch(err){
+  if(request.ctrl.signal.aborted&&!options.signal?.aborted)throw Object.assign(new Error(STOPPED),{stopped:true});
+  throw err;
+ }finally{bgFetches.delete(request);}
 }
+async function localFetch(path,options={},ms){
+ if(isLocal)return bgFetch(path,options,ms);
+ if(!pairing)throw new Error('Connect OBS to use the library on this computer.');
+ try{return await bgFetch(COMPANION_URL+'/api/bridge'+path.slice(4),{...options,mode:'cors',credentials:'omit',headers:{...(options.headers||{}),Authorization:'Bearer '+pairing.code}},ms);}
+ catch(err){if(err.stopped)throw err;const error=new Error('The Wordlight companion on this computer is not reachable.');error.offline=true;throw error;}
+}
+// Reads still on their way (verses, chapters), so a Hide can take the place of a stuck one (see freeConnections).
+const lookupRequests=new Set();
 async function nkjvRequest(pathname,options={}){
- const response=await localFetch(pathname,{cache:'no-store',signal:AbortSignal.timeout(30000),...options});
- const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'The NKJV lookup failed.');return data;
+ const request={ctrl:new AbortController(),at:performance.now()};if(!options.method)lookupRequests.add(request);
+ let response,data;
+ try{
+  response=await localFetch(pathname,{cache:'no-store',signal:AbortSignal.any([AbortSignal.timeout(30000),request.ctrl.signal]),...options});
+  data=await response.json().catch(()=>({}));
+ }catch(err){if(request.ctrl.signal.aborted)throw new Error(STOPPED);throw err;}
+ finally{lookupRequests.delete(request);}
+ if(!response.ok)throw new Error(data.error||'The NKJV lookup failed.');return data;
 }
 async function refreshNKJV(){if(!companionReady())return;try{nkjvState=await nkjvRequest('/api/bible/status');}catch{nkjvState=null;}paintNKJV();}
 // NKJV without your own file: your API.Bible key when it is connected, otherwise (or when the companion holding the
@@ -1305,7 +1460,7 @@ document.addEventListener('click',async ev=>{
 // Version and build of the local companion, shown in OBS & screens. A review copy (WORDLIGHT_PREVIEW=1) also says so
 // in the header and window title.
 async function showAppInfo(){
- try{appInfo=await (await fetch('/api/health',{cache:'no-store'})).json();}catch{return;}
+ try{appInfo=await (await bgFetch('/api/health',{cache:'no-store'},10000)).json();}catch{return;}
  const build=$('#appBuild');if(build)build.textContent='Wordlight '+appInfo.version+' · build '+appInfo.build+(appInfo.preview?' · preview copy':'');
  if(appInfo.preview){document.title=APP_NAME+' (preview)';const label=$('.logo span');if(label&&!/PREVIEW/.test(label.textContent))label.textContent+=' · PREVIEW';}
 }
@@ -1641,14 +1796,16 @@ function slideOutputOpen(out=openOutputs()){return out.screenOutputs>0||(out.obs
 function noOutputOpen(){const out=openOutputs();return out.known&&!slideOutputOpen(out);}
 // What the audience has of the slide that was sent. Every on-air mark in the studio reads this one answer, so they never
 // disagree: none (nothing sent), off (hidden), cleared (words off, background kept), live, sent (nothing open to show
-// it), or unknown (not told yet which outputs are open).
+// it), unknown (not told yet which outputs are open), or stale (the link to Wordlight is down, so even HIDDEN is only
+// what it last said).
 function airState(){
+ if(isLocal&&streamLost)return 'stale';
  if(!live.slides[live.index])return 'none';
  if(live.blank)return 'off';
  if(live.clearText)return 'cleared';
  const out=openOutputs();return !out.known?'unknown':slideOutputOpen(out)?'live':'sent';
 }
-function airWord(){return {cleared:'CLEARED',sent:'SENT',unknown:'SENT'}[airState()]||'LIVE';}
+function airWord(){return {stale:'LAST KNOWN',cleared:'CLEARED',sent:'SENT',unknown:'SENT'}[airState()]||'LIVE';}
 // The local studio's line under LIVE: is the projector window open, and which OBS pages are showing Wordlight.
 function outputsText(raw={}){
  const count=n=>Number.isInteger(n)&&n>0?n:0,projector=count(raw.projector),full=Math.max(0,count(raw.output)-projector-count(raw.window)),lower=count(raw.lower),graphics=count(raw.graphics);
@@ -1746,7 +1903,7 @@ async function checkImported(used,images){
 async function restoreImages(images){
  for(const image of images){
   let r;
-  try{r=await localFetch('/api/assets?name='+encodeURIComponent(String(image.name||'background').slice(0,80)),{method:'POST',headers:{'Content-Type':image.type},body:image.bytes});}
+  try{r=await localFetch('/api/assets?name='+encodeURIComponent(String(image.name||'background').slice(0,80)),{method:'POST',headers:{'Content-Type':image.type},body:image.bytes},120000);}
   catch{throw new Error('The companion is not reachable, so the background images cannot be stored. Nothing was imported.');}
   const data=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error('An image in this file was refused: '+(data.error||'error '+r.status)+' Nothing was imported.');
@@ -2000,6 +2157,7 @@ async function stepLiveVerse(dir,from,tr,slide=from.slides[from.index]){
 let moving=null,movesWaiting=0,movingVerses=false;
 function moveLive(delta,reveal=false,verses=false){
  if(!live.slides.length)return;
+ forgetHide();
  if(moving){
   // A slide step and a verse step count different things, so one waits for the other instead of adding to it.
   if(verses!==movingVerses)moving.catch(()=>{}).then(()=>moveLive(delta,reveal,verses));
@@ -2517,7 +2675,7 @@ function paintClockNote(){const el=$('#timerClockNote');if(el){el.hidden=Math.ab
 async function checkClock(){
  if(!isLocal)return;
  const asked=Date.now();
- try{noteClock((await (await fetch('/api/state?only=live',{cache:'no-store',signal:AbortSignal.timeout(4000)})).json()).serverNow,asked);paintTimers();}catch{}
+ try{const s=await (await bgFetch('/api/state?only=live',{cache:'no-store'},4000)).json();if(retiredSessions.has(s.sessionId))return;noteClock(s.serverNow,asked);paintTimers();}catch{}
 }
 async function handleTimerAction(action){
  if(action==='timer'){showTimer();return;}if(action==='timer-close'){$('#timerDialog').close();return;}
@@ -2595,21 +2753,25 @@ function confirmSave(savedAt,shows,marks){
  serverSavedAt=Number(savedAt);sentSaves.clear();acked={savedAt:serverSavedAt,shows,marks};
  try{localStorage.setItem(ACKED_KEY,JSON.stringify(acked));}catch{}
 }
+let saveAbort=null;
 async function flushLocalSave(){
  if(!isLocal||!unsaved()||saveInFlight)return;
  const revision=saveRevision,savedAt=library.savedAt,shows=showStamps(library),marks=libraryMarks(library,true),writeId=crypto.randomUUID();
+ const ctrl=saveAbort=new AbortController();
  saveInFlight=true;let retryLater=true;sentSaves.set(writeId,{savedAt,shows,marks});
- try{await apiWrite({library,baseSavedAt:serverSavedAt,writeId});confirmSave(savedAt,shows,marks);savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');}
+ try{await apiWrite({library,baseSavedAt:serverSavedAt,writeId},ctrl.signal);confirmSave(savedAt,shows,marks);savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');}
  catch(err){
   // The companion holds a save from this tab and only the answer was lost. Carry on; a newer edit is sent next.
   const arrived=err.status===409?sentSaves.get(err.detail?.writeId):null;
   if(arrived){confirmSave(arrived.savedAt,arrived.shows,arrived.marks);if(arrived.savedAt===savedAt)savedRevision=Math.max(savedRevision,revision);localReachable=true;setSaveStatus(unsaved()?'Saving…':'Saved on this computer');return;}
   // Another studio saved first. This one takes the newer shows instead of wiping them, and puts its own edits into them.
   if(err.status===409){saveInFlight=false;await adoptServerLibrary();return;}
+  // Stopped so that a Hide could go first. Nothing is wrong, and it goes again shortly.
+  if(ctrl.signal.aborted){setSaveStatus('Saving…');return;}
   localReachable=false;retryLater=err.status!==413;setSaveStatus('Not saved to this computer yet · kept in this browser');}
  // A failed save is tried again every 5 s while changes are still unsaved, even if the live stream stays connected,
  // but not when the companion refused the library as too large (sending it again would only be refused again).
- finally{saveInFlight=false;if(unsaved()&&(localReachable||retryLater)){clearTimeout(saveTimer);saveTimer=setTimeout(flushLocalSave,localReachable?450:5000);}}
+ finally{if(saveAbort===ctrl)saveAbort=null;saveInFlight=false;if(unsaved()&&(localReachable||retryLater)){clearTimeout(saveTimer);saveTimer=setTimeout(flushLocalSave,ctrl.signal.aborted?1500:localReachable?450:5000);}}
 }
 // What a show holds, without when it was saved.
 const showContent=show=>JSON.stringify([show.draft,show.scenes,show.activeSceneId]);
@@ -2631,7 +2793,8 @@ const COPY_NAME=' (copy from this tab)';
 async function adoptServerLibrary(){
  try{
   // A save from this tab that lands while the answer is on its way makes that answer old, so it is asked for again.
-  let s,before;do{before=serverSavedAt;s=await (await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(4000)})).json();}while(serverSavedAt!==before);
+  let s,before;do{before=serverSavedAt;s=await (await bgFetch('/api/state',{cache:'no-store'},4000)).json();}while(serverSavedAt!==before);
+  if(retiredSessions.has(s.sessionId))throw Object.assign(new Error('Answered by the run of Wordlight before this one.'),{stopped:true});
   const copyName=title=>title.endsWith(COPY_NAME)?title:title.slice(0,80)+COPY_NAME;
   const mine=library,next=cleanLibrary(s.library,s.draft),agreed=showStamps(next),marks=libraryMarks(next),edited=losingShows(mine,next),changed=[],merges=[];
   const here=activeShow(mine),openItem=here.activeSceneId,openMark=marksOf(here)?.items[openItem];let merged=false,sameItemOpen=false;
@@ -2673,7 +2836,10 @@ async function adoptServerLibrary(){
   render({panel:activeShow(library)!==here||!sameItemOpen});
   if(overflow.length)toast('Another Wordlight tab saved newer changes and the library is full, so '+(overflow.length===1?'one of your changed shows was':overflow.length+' of your changed shows were')+' saved as a file in Downloads (“Wordlight changes kept from this tab”). Use Import shows to bring '+(overflow.length===1?'it':'them')+' back. Keep one tab open.');
   else if(copies.length)toast('The other Wordlight studio changed the same item. Its version is here, and yours is kept as “'+copies[0].draft.title+'”.');
- }catch(err){console.error(err);setSaveStatus('Reconnecting to local app…');}
+ }catch(err){
+  setSaveStatus('Reconnecting to local app…');
+  if(err.stopped)setTimeout(reconcileWithCompanion,1500);else console.error(err);
+ }
 }
 // The other studio saved. Follow it now, so the next edit here starts from its work. An item name being typed is left
 // alone until it is finished. Saves that arrive while one is being followed are followed together, once, afterwards.
@@ -2687,9 +2853,13 @@ async function followOtherStudio(saved){
 // afterOutage: the companion restarted or the link came back, so a newer browser copy is the one to keep and save.
 async function reconcileWithCompanion(afterOutage=false){
  // A slide that arrives while this answer is on its way may be newer than the answer, which then must not replace it.
- const liveBefore=live,asked=Date.now();
+ const liveBefore=live,asked=Date.now(),gen=++stateFetchGen,request={ctrl:new AbortController(),at:performance.now()};stateReads.add(request);
  try{
-  const r=await fetch(stateUrl(),{cache:'no-store',signal:AbortSignal.timeout(4000)});if(!r.ok)throw new Error();const s=await r.json();noteClock(s.serverNow,asked);
+  let s;try{const r=await fetch(stateUrl(),{cache:'no-store',signal:AbortSignal.any([AbortSignal.timeout(4000),request.ctrl.signal])});if(!r.ok)throw new Error();s=await r.json();}finally{stateReads.delete(request);}
+  // The clock too is that of a run that has ended.
+  if(!noteServerSession(s.sessionId))return false;
+  noteClock(s.serverNow,asked);
+  const current=gen===stateFetchGen&&live===liveBefore;
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(serverLibrary.savedAt||0),arrived=sentSaves.get(s.writeId);
    // A save from this tab arrived and only its answer was lost.
@@ -2701,28 +2871,71 @@ async function reconcileWithCompanion(afterOutage=false){
    // The companion is level or went back, for example after a restart from an older save. This tab's copy is the one to keep.
    else{if(server<serverSavedAt)serverSavedAt=server;if(afterOutage&&server<Number(library.savedAt))saveRevision++;if(unsaved())await flushLocalSave();else setSaveStatus('Saved on this computer');}
   }
-  if(typeof s.cameraOnly==='boolean'&&!isOutput){cameraOnly=s.cameraOnly;paintCameraOnly();}
-  if(validLive(s.live)&&(live===liveBefore||Number(s.live.updated||0)>Number(live.updated||0))){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}}
+  if(!isOutput)takeCameraOnly(s);
+  // The library above may have taken a while, so whether the answer is still about now is judged again.
+  if(retiredSessions.has(s.sessionId))return false;
+  if(validLive(s.live)&&(serverRestarted||current&&live===liveBefore||Number(s.live.updated||0)>Number(live.updated||0)))takeLive(s.live);
+  // This answer says nothing about the live stream: LIVE comes back only while that is open.
+  if(streamOpen())setStreamLost(false);
+  setOffline(false);settlePendingHide();
   return true;
  }catch{setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');return false;}
 }
-let lastEventAt=0,eventWatchdog=null,streamHooksBound=false;
-// Wordlight sends something every 15 seconds, so 25 seconds of silence means the link is down (the church laptop's tunnel
-// can die without the browser noticing).
+// A screen from Wordlight, shown here and kept for the next start of this page.
+function takeLive(next){
+ live=next;stateFetchGen++;serverRestarted=false;lastSyncedLive=Number(next.updated||0);cacheLive();
+ if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}
+}
+// How long the live stream has been silent, by this computer's clock and by one that a clock change cannot move. A clock
+// put back says nothing about the time since, so it counts as silence.
+let lastEventAt=0,lastEventMono=0,eventWatchdog=null,streamHooksBound=false;
+const SILENT_MS=8000,QUIET_MS=3500;
+const heardStream=()=>{lastEventAt=Date.now();lastEventMono=performance.now();};
+const silentFor=()=>{const wall=Date.now()-lastEventAt;return wall<-2000?Infinity:Math.max(wall,performance.now()-lastEventMono);};
+// One attempt to connect at a time, and at most one more waiting.
+let connecting=false,connectTimer=null,watchedAt=0;
+function connectSoon(ms){clearTimeout(connectTimer);connectTimer=setTimeout(connectLocal,ms);}
+function dropStream(){events?.close();events=null;localReachable=false;setStreamLost(true);setOffline(true);connectLocal();}
+// Each ping says which screen is up ({u: its number, b: hidden, k: black, c: words cleared}). If that is not the one shown
+// here, a change was missed: Wordlight is asked, and LIVE waits for the answer.
+let pingAsking=false;
+async function heardPing(text){
+ let at=null;try{at=JSON.parse(text);}catch{}
+ if(at&&!noteServerSession(at.sessionId))return;
+ setOffline(false);
+ const says=(value,here)=>value===undefined||!!value===!!here;
+ const same=!at||at.u===undefined||!serverRestarted&&Number(at.u)===Number(live.updated||0)&&says(at.b,live.blank)&&says(at.k,live.blankBlack)&&says(at.c,live.clearText);
+ if(same){setStreamLost(false);return;}
+ if(pingAsking)return;
+ pingAsking=true;const known=await reconcileWithCompanion();pingAsking=false;
+ if(!known&&!publishing.size)setStreamLost(true);
+}
+// Wordlight sends something every 3 seconds, so 8 seconds of silence means the link is down (the church laptop's tunnel
+// can die without the browser noticing). The stream is then opened again. An answer to a question would not do: it comes
+// over another connection, and would leave a dead stream marked LIVE. After a sleep, one missed ping is enough.
 function reviveLocalStream(){
+ const now=Date.now(),slept=Math.abs(now-watchedAt)>10000;watchedAt=now;
  if(!isLocal||!events||events.readyState===EventSource.CLOSED||!lastEventAt)return;
  if(!isOutput&&document.visibilityState==='hidden')return;
- if(Date.now()-lastEventAt>25000){events.close();events=null;localReachable=false;setOffline(true);connectLocal();}
+ if(silentFor()>(slept?QUIET_MS:SILENT_MS))dropStream();
+}
+// Back in view, or the network is back: a link that has missed a ping is opened again now, not at the next look.
+function wakeStream(){
+ if(!isLocal||document.visibilityState==='hidden')return;
+ if(!events||events.readyState===EventSource.CLOSED){connectLocal();return;}
+ if(!streamOpen()||silentFor()>QUIET_MS)dropStream();
 }
 async function connectLocal(){
- if(!['localhost','127.0.0.1'].includes(location.hostname))return;
- const asked=Date.now();
+ if(connecting||!['localhost','127.0.0.1'].includes(location.hostname))return;
+ connecting=true;clearTimeout(connectTimer);
+ const asked=Date.now(),liveBefore=live,gen=++stateFetchGen;
  try{
   const r=await fetch(stateUrl(),{signal:AbortSignal.timeout(2500)});if(!r.ok)throw new Error('not ready');const s=await r.json();if(s.app!=='wordlight')return;
+  if(!noteServerSession(s.sessionId))throw new Error('answered by an earlier run');
   connectTry=0;isLocal=true;localReachable=true;noteClock(s.serverNow,asked);
   if(companionPoll){clearInterval(companionPoll);companionPoll=null;}
   if(!isOutput){paintSavedGraphics();showAppInfo();refreshUpdates();startListeningHooks();setupServiceLog({toast});loadNotices();startGettingStarted();}
-  if(typeof s.cameraOnly==='boolean'&&!isOutput)cameraOnly=s.cameraOnly;
+  if(!isOutput)takeCameraOnly(s);
   if(!isOutput&&(s.library||s.draft)){
    const serverLibrary=cleanLibrary(s.library,s.draft),server=Number(s.library?.savedAt||0),hasCopy=!libraryError&&Number(library.savedAt)>0,knownBase=!!acked;
    // Edits this tab made that the companion never confirmed, and whether it moved on without them.
@@ -2733,27 +2946,28 @@ async function connectLocal(){
    else if(edited)await adoptServerLibrary();
    else{library=serverLibrary;draft=activeShow(library).draft;confirmSave(server,showStamps(library),libraryMarks(library));try{saveLibrary(localStorage,library);}catch{}setSaveStatus('Saved on this computer');}
   }
-  if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);cacheLive();}
+  // Whatever its number, unless a newer screen came while this was on its way.
+  if(validLive(s.live)&&(serverRestarted||live===liveBefore&&gen===stateFetchGen||Number(s.live.updated||0)>=Number(live.updated||0))){live=s.live;stateFetchGen++;serverRestarted=false;lastSyncedLive=Number(s.live.updated||0);cacheLive();}
   // A slide that cannot be drawn must not stop the page from following the screens after it.
   try{render();}catch(err){console.error(err);}
   if(!isOutput&&!installedBibles)refreshInstalledBibles();
   if(events)events.close();
   const stream=new EventSource('/api/events?'+(isOutput?'view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&':'')+'delta=1');
-  events=stream;lastEventAt=Date.now();
-  stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);});
-  stream.onmessage=ev=>{if(events!==stream)return;lastEventAt=Date.now();setOffline(false);try{const data=JSON.parse(ev.data);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(typeof data.cameraOnly==='boolean'&&!isOutput){cameraOnly=data.cameraOnly;paintCameraOnly();}if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.librarySaved&&!isOutput)followOtherStudio(data.librarySaved);if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){live=applied;lastSyncedLive=Number(applied.updated||0);cacheLive();if(isOutput)renderOutput();else{renderLive();syncDeckLivePin();paintLiveWords();}return;}}if(Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)){const u=Number(data.live.updated||0);if(u===lastSyncedLive&&u===Number(live.updated||0))return;if(u>=Number(live.updated||0)){live=data.live;lastSyncedLive=u;cacheLive();if(isOutput)renderOutput();else {renderLive();syncDeckLivePin();paintLiveWords();}}}}catch{}};
-  stream.onerror=()=>{if(events!==stream)return;localReachable=false;setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
+  events=stream;heardStream();
+  stream.addEventListener('ping',ev=>{if(events!==stream)return;heardStream();heardPing(ev.data);});
+  stream.onmessage=ev=>{if(events!==stream)return;heardStream();try{const data=JSON.parse(ev.data);if(!noteServerSession(data.sessionId))return;setOffline(false);setStreamLost(false);if(data.settings){if(isOutput)applySettings(data.settings);else receiveSettings(data.settings);}if(data.build)followBuild(data.build);if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();if(typeof data.saveProblem==='boolean'&&!isOutput)showSaveProblem(data.saveProblem);if(!isOutput)takeCameraOnly(data);if(data.obs&&!isOutput){updateObsStatus(data.obs);paintLiveObsBar();}if(data.viewers&&!isOutput){companion={state:'connected',viewers:data.viewers};showCompanion();}if(data.libraryRestored&&!isOutput)followRestoredLibrary();if(data.librarySaved&&!isOutput)followOtherStudio(data.librarySaved);if(data.settings&&!isOutput)syncPinnedOnce();if(data.liveOp){if(!serverRestarted&&Number(data.liveOp.base)===Number(live.updated||0)){const applied=applyLiveOp(live,data.liveOp);if(applied&&validLive(applied)){takeLive(applied);return;}}if(serverRestarted||Number(data.liveOp.updated||0)>Number(live.updated||0))reconcileWithCompanion();return;}if(validLive(data.live)){const u=Number(data.live.updated||0);if(!serverRestarted&&u===lastSyncedLive&&u===Number(live.updated||0))return;if(serverRestarted||u>=Number(live.updated||0))takeLive(data.live);}}catch{}};
+  stream.onerror=()=>{if(events!==stream)return;localReachable=false;streamLostSoon();setOffline(true);setSaveStatus(unsaved()?'Not saved to this computer yet · kept in this browser':'Reconnecting to local app…');if(stream.readyState===EventSource.CLOSED){events=null;connectSoon(1000);}};
   // The first open follows the startup load; later opens are reconnects, which reconcile and retry saves.
-  let opened=false;stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();localReachable=true;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
-  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,5000);
-  if(!streamHooksBound){streamHooksBound=true;document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
+  let opened=false;stream.onopen=()=>{if(events!==stream)return;heardStream();localReachable=true;clearTimeout(streamLostTimer);streamLostTimer=null;if(opened){reconcileWithCompanion(true);if(!isOutput)loadNotices();}opened=true;};
+  if(!eventWatchdog){watchedAt=Date.now();eventWatchdog=setInterval(reviveLocalStream,1500);}
+  if(!streamHooksBound){streamHooksBound=true;document.addEventListener('visibilitychange',wakeStream);window.addEventListener('online',wakeStream);window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});}
  }catch{
-  // The companion may still be starting: retry with backoff (1 s, 2 s, 4 s … up to 30 s), and stop once connected.
+  // The companion may still be starting: retry with backoff (1 s, 2 s, then every 4 s), and stop once connected.
   // A connected page keeps its stream, which the browser reconnects by itself, unless the browser gave the stream up
   // (CLOSED: the companion answered with an error while restarting). Then the page retries here. Output pages keep
   // showing their last screen meanwhile.
-  if(isLocal&&events&&events.readyState!==EventSource.CLOSED)return;connectTry++;setTimeout(connectLocal,Math.min(30000,1000*2**Math.min(5,connectTry-1)));
- }
+  if(isLocal&&events&&events.readyState!==EventSource.CLOSED)return;connectTry++;connectSoon(Math.min(4000,1000*2**Math.min(5,connectTry-1)));
+ }finally{connecting=false;}
 }
 connectLocal();
 // A backup was restored (from Settings here or in another tab): the companion's shows replace this tab's, and the
@@ -2761,7 +2975,7 @@ connectLocal();
 async function followRestoredLibrary(){
  clearTimeout(saveTimer);
  try{
-  const r=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw new Error('not ready');const s=await r.json();
+  const r=await bgFetch('/api/state',{cache:'no-store'},5000);if(!r.ok)throw new Error('not ready');const s=await r.json();if(retiredSessions.has(s.sessionId))throw new Error('an earlier run');
   library=cleanLibrary(s.library,s.draft);draft=activeShow(library).draft;serverSavedAt=Number(library.savedAt)||0;
   confirmSave(serverSavedAt,showStamps(library),libraryMarks(library));savedRevision=saveRevision;summaryCache=new WeakMap();songState.peekEntryId='';
   try{saveLibrary(localStorage,library);}catch{}
@@ -2895,7 +3109,7 @@ function renderSceneBar(){
   const {kind,count}=summaryOf(show,s),selected=s.id===show.activeSceneId;
   const kindCls=kind.toLowerCase();
   const quick=many?'<span class="item-quick">'+(idx>0?'<button type="button" class="item-qbtn" data-action="item-row-up" data-item="'+e(s.id)+'" title="Move up" aria-label="Move '+e(s.name)+' up">↑</button>':'')+(idx<show.scenes.length-1?'<button type="button" class="item-qbtn" data-action="item-row-down" data-item="'+e(s.id)+'" title="Move down" aria-label="Move '+e(s.name)+' down">↓</button>':'')+'<button type="button" class="item-qbtn danger" data-action="item-row-remove" data-item="'+e(s.id)+'" title="Remove item" aria-label="Remove '+e(s.name)+'">×</button></span>':'';
-  return '<li class="item-li'+(selected?' selected':'')+'"><button type="button" class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+' title="Click to preview · Double-click to send to screen"><span class="item-kind kind-'+kindCls+'">'+kindLabel(kind)+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===hiddenId?'<span class="item-hidden" title="This item is cued behind a hidden screen">'+(live.blankBlack?'BLACK':'HIDDEN')+'</span>':s.id===liveId?(liveStillIn(show,s)?'<span class="item-live"'+(live.clearText?' title="Words cleared · background kept"':'')+'>'+airWord()+'</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button>'+quick+'</li>';
+  return '<li class="item-li'+(selected?' selected':'')+'"><button type="button" class="item-row'+(selected?' selected':'')+'" data-action="item-open" data-item="'+e(s.id)+'"'+(selected?' aria-current="true"':'')+' title="Click to preview · Double-click to send to screen"><span class="item-kind kind-'+kindCls+'">'+kindLabel(kind)+'</span><span class="item-name">'+e(s.name)+'</span><span class="item-count">'+count+'</span>'+(s.id===hiddenId?'<span class="item-hidden" title="This item is cued behind a hidden screen">'+(airState()==='stale'?airWord():live.blankBlack?'BLACK':'HIDDEN')+'</span>':s.id===liveId?(liveStillIn(show,s)?'<span class="item-live"'+(live.clearText?' title="Words cleared · background kept"':'')+'>'+airWord()+'</span>':'<span class="item-was-live" title="The screen still shows what was sent from this item before it changed">was live</span>'):'')+'</button>'+quick+'</li>';
  }).join('');
  const plan=current.kind==='Mixed'?planSplit(draft,liveSlideIdFor(show)):null;
  const split=!plan?'':plan.error?'<p class="small-note">'+e(plan.error)+'</p>':'<p class="small-note">Split into '+plan.pieces.length+' items: '+e(plan.pieces.map(p=>(p.kind==='Song'?p.name:p.kind)+' ('+p.count+')').join(', '))+'.</p>'+button('Split into items','item-split');
@@ -3115,37 +3329,41 @@ function showCompanion(result){
 }
 function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0,catalogPending:false,catalogBusy:false,catalogError:''});}
 function forgetCompanionData(){installedBibles=null;nkjvState=null;designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
+// The companion's screen as it is, so the next Send is made from it.
+function showCompanionLive(remote){live=remote;bridge.saw(remote.updated);cacheLive();tellOtherTabs();renderLive();paintTimers();}
 async function mirrorCompanionLive(){
- const before=live,remote=await companionLive(pairing);
+ const before=live,remote=await companionLive(pairing,fetch,{based:true});
  // A Send made meanwhile wins over the copy.
- if(live!==before||pendingLive||!validLive(remote))return;
- live=remote;cacheLive();channel?.postMessage({type:'live',live});renderLive();paintTimers();
+ if(live!==before||pendingLive||bridge.busy||!validLive(remote))return;
+ showCompanionLive(remote);
 }
 async function refreshCompanion(){
  if(isOutput)return;
  if(isLocal){
-  try{const r=await fetch('/api/bridge/code',{cache:'no-store',signal:AbortSignal.timeout(3000)});const data=await r.json();companion={state:'connected',viewers:data.viewers};const bridgePanel=$('#bridgePanel');if(bridgePanel)bridgePanel.hidden=!(data.origins||[]).length;const code=$('#pairingCode');if(code)code.textContent=data.code;}catch{companion={state:'offline'};}
+  try{const r=await bgFetch('/api/bridge/code',{cache:'no-store'},3000);const data=await r.json();companion={state:'connected',viewers:data.viewers};const bridgePanel=$('#bridgePanel');if(bridgePanel)bridgePanel.hidden=!(data.origins||[]).length;const code=$('#pairingCode');if(code)code.textContent=data.code;}catch(err){if(err.stopped)return;companion={state:'offline'};}
   showCompanion();return;
  }
  channel?.postMessage({type:'who'});
  if(!pairing){showCompanion({state:'unpaired'});return;}
- const was=companion.state,result=await companionStatus(pairing);
+ const result=await companionStatus(pairing);
  if(result.state!=='connected'){showCompanion(result);return;}
- // Back online: resend only a Send the user made while the companion was away, and only if it is still newer.
- if(was!=='connected'&&pendingLive&&needsResend(pendingLive,result.liveUpdated)){const sent=pendingLive,answer=await sendToCompanion(pairing,sent);if(isOlderSend(sent,latestSend))return;pendingLive=nextPending(pendingLive,sent,answer.state,latestSend);showCompanion(answer);return;}
- // A pending Send the companion has caught up with, or passed, is settled.
- if(pendingLive&&!needsResend(pendingLive,result.liveUpdated))pendingLive=null;
- showCompanion(result);
+ // A Send is on its way: its own answer says how that went.
+ if(bridge.busy){showCompanion(result);return;}
+ // Back online: resend only a Send the user made while the companion was away, and only if it still belongs on its screen.
+ if(pendingLive&&needsResend(pendingLive,result.liveUpdated,{seen:bridge.seen,safety:!!(pendingLive.blank||pendingLive.clearText)&&performance.now()-pendingAt<HIDE_RETRY_MS})){
+  const sent=pendingLive;settleBridgeSend(sent,await bridge.push(sent));return;
+ }
+ pendingLive=null;showCompanion(result);
  // With nothing pending, the companion's screen is the real one. When its revision differs from the one shown here
  // (pairing, a reload, or a Send from the local studio, the phone or another web studio), fetch it once. This rides
  // on the regular status check, so the copy here can lag the screen by up to one check.
- if(!pendingLive&&Number(result.liveUpdated)!==Number(live.updated))await mirrorCompanionLive();
+ if(Number(result.liveUpdated)!==Number(live.updated))await mirrorCompanionLive();else bridge.saw(result.liveUpdated);
 }
 async function handleCompanionAction(action){
  try{
-  if(action==='companion-pair'){pairing=savePairing(localStorage,$('#pairingInput')?.value);pendingLive=null;forgetCompanionData();companion={state:'checking'};showCompanion();await refreshCompanion();if(companion.state==='connected')toast('Connected to the companion.');}
-  else if(action==='companion-forget'){forgetPairing(localStorage);pairing=null;pendingLive=null;forgetCompanionData();showCompanion({state:'unpaired'});showHelp();}
-  else if(action==='companion-rotate'){const r=await fetch('/api/bridge/code',{method:'POST'});if(!r.ok)throw new Error((await r.json()).error);await refreshCompanion();toast('New code made. The web studio needs the new code.');}
+  if(action==='companion-pair'){pairing=savePairing(localStorage,$('#pairingInput')?.value);pendingLive=null;bridge.reset();forgetCompanionData();companion={state:'checking'};showCompanion();await refreshCompanion();if(companion.state==='connected')toast('Connected to the companion.');}
+  else if(action==='companion-forget'){forgetPairing(localStorage);pairing=null;pendingLive=null;bridge.reset();forgetCompanionData();showCompanion({state:'unpaired'});showHelp();}
+  else if(action==='companion-rotate'){const r=await bgFetch('/api/bridge/code',{method:'POST'},8000);if(!r.ok)throw new Error((await r.json()).error);await refreshCompanion();toast('New code made. The web studio needs the new code.');}
  }catch(err){toast(err.message);}
 }
 // In local mode, viewer counts arrive live over SSE (/api/events); only the hosted web studio polls every 5 s.
@@ -3277,7 +3495,7 @@ function renderSongs(){
  $('#songCategory').addEventListener('change',ev=>{songState.category=ev.target.value;songState.highlight=0;searchSongLibrary(false);});
  $('#songSource').addEventListener('change',ev=>{songState.source=ev.target.value;songState.category='';songState.highlight=0;searchSongLibrary(false);});
  bindSongEntries();paintSongResults();paintSongSplit();paintSongDetail();paintSongReviewCount();loadSongReviewCount();
- if(!songState.categories)songApi('/api/songs/categories').then(d=>{songState.categories=d.categories;songState.library=d.library;const list=$('#songCategory');if(list)list.innerHTML=songCategoryOptions();}).catch(err=>{songState.error=err.message;paintSongResults();});
+ if(!songState.categories)songApi('/api/songs/categories').then(d=>{songState.categories=d.categories;songState.library=d.library;const list=$('#songCategory');if(list)list.innerHTML=songCategoryOptions();}).catch(err=>{if(err.stopped)return;songState.error=err.message;paintSongResults();});
  if(!songState.items.length&&!songState.error)searchSongLibrary(false);
 }
 function songCategoryOptions(){return '<option value="">All categories</option>'+(songState.categories||[]).map(c=>'<option value="'+e(c.name)+'" '+(c.name===songState.category?'selected':'')+'>'+e(c.name)+' ('+c.count+')</option>').join('');}
@@ -3302,6 +3520,7 @@ async function searchSongLibrary(append){
   songState.items=append?[...own,...d.items,...fromCatalog]:d.items;songState.total=d.total+(append?fromCatalog.length:0);songState.shownFor=shownFor;songState.library=d.library;songState.error='';
   if(!append)songState.highlight=0;
  }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.items=[];songState.catalogPending=false;songState.catalogError='';}}
+ if(songState.abort===ctrl)songState.abort=null;
  if(request===songState.request)songState.catalogBusy=false;
  if(request===songState.request&&songState.catalogPending)songState.catalogTimer=setTimeout(searchCatalogSongs,CATALOG_WAIT_MS);
  paintSongSources();paintSongResults();paintSongSplit();
@@ -3320,7 +3539,8 @@ async function searchCatalogSongs(){
   const d=await songApi('/api/songs?q='+encodeURIComponent(songState.query)+'&source=all&category='+encodeURIComponent(songState.category)+'&offset=0&limit=1',ctrl.signal);
   if(dropped())return false;
   found=d.items.filter(s=>s.source==='catalog');songState.catalogError=d.catalogError||'';
- }catch(err){if(dropped())return false;songState.catalogError=err.name==='TimeoutError'?'The song catalog did not answer in time.':err.message;}
+ }catch(err){if(dropped()||err?.name==='AbortError')return false;songState.catalogError=err.name==='TimeoutError'?'The song catalog did not answer in time.':err.message;}
+ if(songState.abort===ctrl)songState.abort=null;
  songState.catalogPending=false;songState.catalogBusy=false;
  if(found.length){songState.items=[...songState.items,...found];songState.total+=found.length;paintSongResults();}else paintCatalogNote();
  return true;
@@ -3717,7 +3937,7 @@ async function handleSongAction(action,t,ev){
   if(action==='song-import-open'){openImportGuide();return;}
   if(action==='song-library-export'){downloadJSON(await songApi('/api/songs/library/export'),'Wordlight-song-library');return;}
   if(action==='song-library-import'){chooseFile($('#songLibraryFile'));return;}
-  if(action==='song-library-remove'){const id=songState.selected?.source.app==='wordlight'?songState.selected.id:'';if(!id)return;const r=await fetch('/api/songs/library/'+encodeURIComponent(id),{method:'DELETE'});if(!r.ok)throw new Error((await r.json()).error);songState.selected=null;await searchSongLibrary(false);paintSongDetail();toast('Removed from your library. Shows that use it keep their copy.');return;}
+  if(action==='song-library-remove'){const id=songState.selected?.source.app==='wordlight'?songState.selected.id:'';if(!id)return;const r=await bgFetch('/api/songs/library/'+encodeURIComponent(id),{method:'DELETE'},10000);if(!r.ok)throw new Error((await r.json()).error);songState.selected=null;await searchSongLibrary(false);paintSongDetail();toast('Removed from your library. Shows that use it keep their copy.');return;}
   if(action==='song-import'){openImportGuide();return;}
   if(action==='song-import-choose'){$('#importDialog')?.close();chooseFile($('#songFile'));return;}
   if(action==='song-import-close'){$('#importDialog')?.close();return;}
@@ -3777,7 +3997,7 @@ function openSettings(){if(!isLocal)return;if(!$('#settingsDialog').open){resetS
  if(songState.native===undefined)searchSongLibrary(false).then(()=>{if($('#settingsDialog').open&&songState.freeshow!=null)renderSettings();}).catch(()=>{});}
 async function changeSettings(change){
  try{
-  const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change),signal:AbortSignal.timeout(5000)}),data=await r.json();
+  const r=await bgFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change)},5000),data=await r.json();
   if(!r.ok)throw new Error(data.error);
   receiveSettings(data);
   return true;
@@ -3984,7 +4204,7 @@ $('#songFile')?.addEventListener('change',async ev=>{
   try{
    // Sent as the files themselves, one after the other, so the browser never holds a copy of the databases in memory.
    if(ewSongs.size+ewWords.size>100e6){toast('These EasyWorship databases are too large to import ('+Math.round((ewSongs.size+ewWords.size)/1e6)+' MB together; the limit is 100 MB).');return;}
-   const r=await localFetch('/api/songs/library/import-easyworship?songsBytes='+ewSongs.size,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:new Blob([ewSongs,ewWords])});
+   const r=await localFetch('/api/songs/library/import-easyworship?songsBytes='+ewSongs.size,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:new Blob([ewSongs,ewWords])},300000);
    const result=await r.json().catch(()=>({}));
    if(!r.ok)throw new Error(result.error||'The EasyWorship songs could not be added.');
    toast('Added '+result.added+' EasyWorship song'+(result.added===1?'':'s')+' to the library.'+(result.skipped?' '+result.skipped+' already there were skipped.':'')+(result.failed?' '+result.failed+' left out: '+(result.errors||[]).slice(0,3).join('; ')+(result.failed>3?'…':'.'):''));
@@ -3997,7 +4217,7 @@ $('#songFile')?.addEventListener('change',async ev=>{
  if(!songs.length){toast('None of these files could be read, for example '+problems[0]+'.');return;}
  toast('Adding '+songs.length+' songs to the song library…');
  try{
-  const r=await localFetch('/api/songs/library/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format:'wordlight-song-library',version:1,songs:songs.map(({id,...song})=>song)})});
+  const r=await localFetch('/api/songs/library/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format:'wordlight-song-library',version:1,songs:songs.map(({id,...song})=>song)})},120000);
   const result=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(result.error||'The songs could not be added.');
   const unread=problems.length+(result.failed||0);
@@ -4134,7 +4354,7 @@ async function importLibraryFile(file){
  try{
   if(file.size>50e6)throw new Error('That file is too large.');
   toast('Adding the songs from '+file.name+'…');
-  const r=await fetch('/api/songs/library/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()}),data=await r.json();if(!r.ok)throw new Error(data.error);
+  const r=await bgFetch('/api/songs/library/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()},120000),data=await r.json();if(!r.ok)throw new Error(data.error);
   forgetCompanionSongs();await searchSongLibrary(false);toast(data.added+' song'+(data.added===1?'':'s')+' added to your library'+(data.skipped?', '+data.skipped+' already there':'')+(data.failed?'. '+data.failed+' not imported: '+data.errors.join('; '):'.'));
  }catch(err){toast(err.message||'That library file could not be imported.');}
 }
@@ -4289,7 +4509,7 @@ async function storeImage(file,{logo=false}={}){
   const scale=Math.min(1,logo?512/bitmap.width:Math.min(1920/bitmap.width,1080/bitmap.height));
   canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
   const blob=await new Promise(r=>canvas.toBlob(r,logo?'image/png':'image/jpeg',.9));
-  const r=await localFetch('/api/assets?name='+encodeURIComponent(file.name.replace(/\.[^.]+$/,'')),{method:'POST',headers:{'Content-Type':blob.type},body:blob});
+  const r=await localFetch('/api/assets?name='+encodeURIComponent(file.name.replace(/\.[^.]+$/,'')),{method:'POST',headers:{'Content-Type':blob.type},body:blob},120000);
   const data=await r.json();if(!r.ok)throw new Error(data.error);
   return data.asset;
  }finally{bitmap?.close();if(canvas){canvas.width=0;canvas.height=0;}}
@@ -4352,7 +4572,7 @@ async function handleGraphicsAction(action,t){
   if(action==='graphics-clean'){
    const g=graphicsForm(),used=new Set([g.logo.assetId,g.background.assetId,cleanGraphics(live.graphics).logo.assetId,cleanGraphics(live.graphics).background.assetId,live.style?.backgroundAssetId,live.standby?.assetId,...(settings().standbyPresets||[]).map(p=>p.assetId),...live.slides.map(s=>s.format?.image),...backgroundAssetIds(library)].filter(Boolean));
    if(graphicsAssetError)throw new Error('The image list could not be loaded, so nothing was removed.');
-   let removed=0;for(const a of graphicsAssets)if(!used.has(a.id)){const r=await fetch('/api/assets/'+a.id,{method:'DELETE'});if(r.ok)removed++;}
+   let removed=0;for(const a of graphicsAssets)if(!used.has(a.id)){const r=await bgFetch('/api/assets/'+a.id,{method:'DELETE'},10000);if(r.ok)removed++;}
    await loadGraphicsAssets();renderGraphicsPanel();toast(removed+' unused image'+(removed===1?'':'s')+' removed from the image library.');return;
   }
   if(action==='graphics-apply'){if(await publishChange({...live,graphics:graphicsForm()})){renderGraphicsPanel();toast('Graphics settings applied.');}return;}
@@ -4405,7 +4625,9 @@ function showScenePanel(open){
  obsScenePanel.hidden=!open;paintLiveObsBar();placeScenePanel();
 }
 addEventListener('resize',placeScenePanel);
-document.addEventListener('click',ev=>{
+document.addEventListener('click',async ev=>{
+ const expected=ev.target.closest?.('[data-obs-switch]')?.dataset.obsSwitch;
+ if(expected){if(await switchObsScene(expected))paintLiveObsBar();else toast('OBS did not switch to “'+expected+'”. Switch it in OBS.');return;}
  if(ev.target.closest?.('[data-obs-all]')){showScenePanel(obsScenePanel.hidden);return;}
  const scene=ev.target.closest?.('#obsScenePanel [data-obs-scene]')?.dataset.obsScene;
  if(scene&&!quickScenes(getObsStatus()?.scenes||[]).includes(scene)){recentScenes.add(scene);paintLiveObsBar();}
@@ -4429,7 +4651,10 @@ function paintLiveObsBar(){
  if(!connected)obsScenePanel.hidden=true;
  const open=!obsScenePanel.hidden;
  const quick=connected?[...quickScenes(s.scenes),...recentScenes.list(s.scenes)]:[];
- const html=connected?'<div class="obs-bar-head"><span class="obs-now" title="'+e(s.currentScene)+'">OBS: <strong>'+e(s.currentScene||'no scene')+'</strong></span>'+autoBtn+'<button class="button obs-all" type="button" data-obs-all aria-expanded="'+open+'" aria-controls="obsScenePanel">'+(open?'Close scenes':'All scenes')+'</button></div>'+
+ // OBS was put on another scene by hand and Wordlight left it there: say so, with one press to go to the slide's scene.
+ const other=s?.sceneMismatch,mismatch=other?.expected&&other.expected!==s.currentScene?
+  '<div class="obs-mismatch"><span title="OBS is on “'+e(other.current)+'” · slide expects “'+e(other.expected)+'”">OBS is on “<strong>'+e(other.current)+'</strong>” · slide expects “<strong>'+e(other.expected)+'</strong>”</span><button class="button" type="button" data-obs-switch="'+e(other.expected)+'" title="Switch OBS to '+e(other.expected)+'">Switch</button></div>':'';
+ const html=connected?'<div class="obs-bar-head"><span class="obs-now" title="'+e(s.currentScene)+'">OBS: <strong>'+e(s.currentScene||'no scene')+'</strong></span>'+autoBtn+'<button class="button obs-all" type="button" data-obs-all aria-expanded="'+open+'" aria-controls="obsScenePanel">'+(open?'Close scenes':'All scenes')+'</button></div>'+mismatch+
    '<div class="obs-quick">'+quick.map(name=>sceneButton({name},s.currentScene)).join('')+'</div>'
   :enabled?'<div class="obs-bar-head"><span class="small-note">OBS sync</span>'+autoBtn+'<span class="obs-waiting-tag'+(authErr?' error':'')+'"'+waitTitle+'>'+waitLabel+'</span><button class="link-button obs-open-settings" type="button" data-action="settings-obs">Settings</button></div>':'';
  bar.hidden=!enabled;
@@ -4453,7 +4678,7 @@ async function dispatchQuickText({id,label,heading,body,target}){
  if(dest==='stage'){
   if(!isLocal)return toast('Stage messages need the local companion.');
   try{
-   const r=await fetch('/api/stage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:combined.slice(0,200)})});
+   const r=await bgFetch('/api/stage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:combined.slice(0,200)})},8000);
    if(!r.ok)throw new Error('Could not send the stage message.');
    toast('Sent to stage display.');return true;
   }catch(err){toast(err.message);return false;}
@@ -4495,7 +4720,7 @@ async function sendQuickText(preset){
 // The problem report from Quick jump, without opening Settings.
 async function copyProblemReport(){
  try{
-  const r=await fetch('/api/diagnostics',{cache:'no-store',signal:AbortSignal.timeout(15000)}),data=await r.json().catch(()=>({}));
+  const r=await bgFetch('/api/diagnostics',{cache:'no-store'},15000),data=await r.json().catch(()=>({}));
   if(!r.ok||!data.report)throw new Error(data.error||'The report could not be made.');
   await navigator.clipboard.writeText(data.report);toast('Problem report copied. Paste it into a message.');
  }catch(err){toast((err?.message&&!/clipboard|permission|focus/i.test(err.message)?err.message+' ':'')+'Open Settings, then View report under Before the service, to copy it by hand.');}

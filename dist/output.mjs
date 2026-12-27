@@ -1,6 +1,6 @@
 // Lightweight audience output page for OBS Browser sources, projector kiosk and presentation windows.
 // Loads only slide, lower-third, graphics and timer rendering — no studio editor, song importer, or web fonts.
-import {DEFAULT,snapshot,validLive,applyLiveOp} from './core.mjs';
+import {DEFAULT,snapshot,validLive,applyLiveOp,sameDeck} from './core.mjs';
 import {settings,applySettings} from './songs.mjs';
 import {fitStage} from './fit.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,timerAppearanceStyle,clockDifference} from './timer.mjs';
@@ -34,12 +34,54 @@ function toast(text){
  toastTimer=setTimeout(()=>box.classList.remove('visible'),Math.max(4000,1500+60*text.length));
 }
 
-function loadCachedLive(){
- try{const v=JSON.parse(localStorage.getItem('wordlight-live'));if(validLive(v))return v;}catch{}
- return {...snapshot(DEFAULT),slides:[],index:0,blank:true};
+// With Wordlight on this computer the page starts black and waits to be told what is on screen: the copy this browser
+// remembers may be a slide that was hidden or replaced since. Only a page with no companion (the web studio) starts from it.
+const localHost=['localhost','127.0.0.1'].includes(location.hostname);
+function firstLive(){
+ if(!localHost)try{const v=JSON.parse(localStorage.getItem('wordlight-live'));if(validLive(v))return v;}catch{}
+ return {...snapshot(DEFAULT),slides:[],index:0,blank:true,blankBlack:true,clearText:false,updated:0};
 }
-let live=loadCachedLive();
-let isLocal=false,events=null,connectTry=0,lastEventAt=0,eventWatchdog=null,streamHooksBound=false,lastSyncedLive=0;
+let live=firstLive();
+let isLocal=false,events=null,connectTry=0,lastEventAt=0,lastEventMono=0,eventWatchdog=null,streamHooksBound=false,lastSyncedLive=0;
+// Each run of Wordlight has its own id. After a restart its screens may be numbered lower (a restored backup), so the
+// first one is taken whatever its number. The runs before it are remembered: an answer or message that one of them sent
+// late says nothing about now, so false means that nothing in it may be used.
+let lastServerSessionId='',serverRestarted=false,connecting=false,connectTimer=null;const retiredSessions=new Set();
+function noteServerSession(id){
+ if(!id||id===lastServerSessionId)return true;
+ if(retiredSessions.has(id))return false;
+ if(lastServerSessionId){
+  retiredSessions.add(lastServerSessionId);if(retiredSessions.size>20)retiredSessions.delete(retiredSessions.values().next().value);
+  serverRestarted=true;lastSyncedLive=0;stateFetchGen++;
+ }
+ lastServerSessionId=id;return true;
+}
+// Moves on with each question about the screen and each newer screen. An answer that was not overtaken on its way is
+// taken whatever its number; one that was, only if its screen is newer.
+let stateFetchGen=0;
+const notOlder=next=>serverRestarted||Number(next.updated||0)>=Number(live.updated||0);
+function takeLive(next){
+ // Wordlight has said what is on screen, so a hide from this window that never reached it ends here.
+ if(hidden?.gaveUp)hidden=null;
+ live=next;stateFetchGen++;serverRestarted=false;lastSyncedLive=Number(next.updated||0);renderOutput();
+}
+// Every screen here stays drawn by this page alone, so Wordlight is told which one is really up: after each change (at
+// most twice a second) and every 3.5 seconds. That is how the studio knows a page that has frozen. drawnUpdated moves on
+// only once a screen has been drawn without an error. A page out of sight says so (hidden), because the browser may then
+// let its timers run only once a minute.
+let clientId='',ackAt=-Infinity,ackTimer=null,ackBeat=null,drawnUpdated=0;
+const streamOpen=()=>isLocal&&!!events&&events.readyState===EventSource.OPEN;
+function sendAck(){
+ clearTimeout(ackTimer);ackTimer=null;
+ if(!clientId||!streamOpen())return;
+ ackAt=performance.now();
+ fetch('/api/events/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cid:clientId,updated:drawnUpdated,hidden:document.visibilityState==='hidden'}),signal:AbortSignal.timeout(2000)}).catch(()=>{});
+}
+function ackSoon(){
+ if(ackTimer||!clientId||!streamOpen())return;
+ const left=500-(performance.now()-ackAt);
+ if(left>0)ackTimer=setTimeout(sendAck,left);else sendAck();
+}
 let buildSeen='',reloadTimer=null,reloadTries=0;
 let observer=null;const observed=new WeakSet(),drawnStages=new WeakMap();
 const channel='BroadcastChannel' in window?new BroadcastChannel('wordlight-screen-v1'):null;
@@ -79,11 +121,13 @@ function ensureObserved(frame){
 function mountStage(frame,html,key=html,afterMount=null){
  if(drawnStages.get(frame)===key&&frame.firstElementChild)return;
  const cover=fadeCover(frame);
- drawnStages.set(frame,key);
+ drawnStages.delete(frame);
  frame.innerHTML=html;
  if(afterMount)afterMount(frame);
  scaleFrame(frame);
  fitStage(frame);
+ // Noted only now, so a slide whose drawing failed part way is drawn again and not taken as up.
+ drawnStages.set(frame,key);
  startFade(frame,cover);
  ensureObserved(frame);
 }
@@ -112,9 +156,9 @@ function drawGraphics(frame){
  const markup=graphicsMarkup(graphicsFor(live.graphics,'obs'));
  const canvas=frame.querySelector('.graphics-canvas');
  if(canvas&&markup===lastGraphicsHtml)return;
- lastGraphicsHtml=markup;
+ lastGraphicsHtml='';
  const next=document.createElement('div');next.innerHTML=markup;
- if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);return;}
+ if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);lastGraphicsHtml=markup;return;}
  const onStage=kind=>canvas.querySelector('[data-graphics-kind="'+kind+'"]:not(.graphics-leaving)');
  for(const [i,kind] of GRAPHICS_KINDS.entries()){
   const was=onStage(kind),el=next.querySelector('[data-graphics-kind="'+kind+'"]'),html=el?.outerHTML||'';
@@ -126,10 +170,11 @@ function drawGraphics(frame){
   // Kept in front of what belongs behind it, whichever was switched on first.
   canvas.insertBefore(el,GRAPHICS_KINDS.slice(i+1).map(onStage).find(Boolean)||null);
  }
+ lastGraphicsHtml=markup;
 }
 
 // On the projector the graphics lie over the slide, inside its canvas so they keep its size.
-function drawScreenGraphics(frame){
+function drawScreenGraphics(frame,live){
  const canvas=frame.firstElementChild,html=screenGraphics(live);let layer=canvas.querySelector('.screen-graphics');
  if(!html){layer?.remove();return;}
  if(!layer){layer=document.createElement('div');layer.className='screen-graphics';canvas.append(layer);}
@@ -145,7 +190,7 @@ function applyTimerAppearance(element,timer,scale=1){
 const timerOnView=timer=>isObsOutput?timer.onObs:timer.onScreen;
 let timerTickHandle=null,cachedTimerSrc=null,cachedTimerApp=null,cachedTimerAppKey='',cachedGfxSrc=null,cachedGfxTimerSize=64;
 // Timers run on the companion's clock, so a window on a laptop whose own clock is out still shows the same time.
-let clockOffset=0,clockSynced=!['localhost','127.0.0.1'].includes(location.hostname);
+let clockOffset=0,clockSynced=!localHost;
 const serverNow=()=>Date.now()+clockOffset;
 function timerLookCache(rawTimer,timer){
  if(rawTimer!==cachedTimerSrc||!cachedTimerApp){
@@ -203,17 +248,27 @@ function paintTimers(){
  scheduleTimerTick(timer);
 }
 
+// A hide pressed in this window goes up here at once, before Wordlight has answered: {from: the screen it was pressed on,
+// black, gaveUp}. It covers only that screen, so whatever is sent next shows as usual.
+let hidden=null;
+const sameScreen=(a,b)=>a===b||a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&!!a.clearText===!!b.clearText&&sameDeck(a,b);
+function shownLive(){
+ if(hidden&&!sameScreen(hidden.from,live))hidden=null;
+ return hidden?{...live,blank:true,blankBlack:hidden.black,clearText:false}:live;
+}
 function renderOutput(){
  const frame=$('#outputStage');if(!frame)return;
+ const live=shownLive();
  const words=live.style?.highlights||live.style?.highlightWords||[];
  const cleared=!!(!live.blank&&live.clearText);
  if(isGraphics){drawGraphics(frame);startTickers(frame,serverNow());}
  // The lower third moves up while a ticker runs along the bottom of the stream.
  else if(isLower)drawLowerThird(frame,live.slides[live.index],live.style,live.blank,words,liftedLowerThird(live.lowerThird,live.graphics,serverNow()),cleared);
  else drawStage(frame,live.slides[live.index],live.style,live.blank||!live.slides[live.index],words,live.standby,!!live.blankBlack,cleared);
- if(!isObsOutput)drawScreenGraphics(frame);
+ if(!isObsOutput)drawScreenGraphics(frame,live);
  paintTimers();
  whenTickerEnds();
+ drawnUpdated=Number(live.updated||0);ackSoon();
 }
 // A ticker that runs out by itself lets the lower third come back down, so the page is drawn again just after it ends.
 let tickerEndTimer=0;
@@ -223,37 +278,70 @@ function whenTickerEnds(){
  if(isLower&&cleanGraphics(live.graphics).ticker.visible&&left>0&&left<864e5)tickerEndTimer=setTimeout(renderOutput,left+250);
 }
 
+// True once Wordlight has said what is on screen.
 async function fetchLiveNow(){
- const asked=Date.now();
+ const asked=Date.now(),gen=++stateFetchGen;
  try{
   const r=await fetch('/api/state?only=live',{cache:'no-store',signal:AbortSignal.timeout(4000)});
-  if(!r.ok)return;
-  const s=await r.json();clockOffset=clockDifference(s.serverNow,asked);
-  if(validLive(s.live)&&Number(s.live.updated||0)>=Number(live.updated||0)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
- }catch{}
+  if(!r.ok)return false;
+  const s=await r.json();if(!noteServerSession(s.sessionId))return false;
+  clockOffset=clockDifference(s.serverNow,asked);
+  if(validLive(s.live)&&(gen===stateFetchGen||notOlder(s.live)))takeLive(s.live);
+  return true;
+ }catch{return false;}
 }
 
 function receiveLive(next){
  if(validLive(next)&&Number(next.updated||0)>Number(live.updated||0)){live=next;renderOutput();}
 }
-const sseActive=()=>isLocal&&events&&events.readyState===EventSource.OPEN;
-if(channel)channel.onmessage=ev=>{if(!sseActive()&&ev.data?.type==='live')receiveLive(ev.data.live);};
-window.addEventListener('storage',ev=>{if(!sseActive()&&ev.key==='wordlight-live'&&ev.newValue){try{receiveLive(JSON.parse(ev.newValue));}catch{}}});
+// With Wordlight on this computer its live stream is the one to follow. A studio tab counts only while that stream is
+// down, and only if it follows the same run of Wordlight; the browser's stored copy does not say which run it is from.
+if(channel)channel.onmessage=ev=>{
+ if(ev.data?.type!=='live'||streamOpen()||localHost&&(!ev.data.sessionId||ev.data.sessionId!==lastServerSessionId))return;
+ receiveLive(ev.data.live);
+};
+window.addEventListener('storage',ev=>{if(!localHost&&ev.key==='wordlight-live'&&ev.newValue){try{receiveLive(JSON.parse(ev.newValue));}catch{}}});
 
+// Hides this window at once, then tells Wordlight, and tries three more times in the next second and a half if there is
+// no answer. If none comes the window stays hidden until Wordlight is heard again, and then follows it as every screen does.
+async function hideNow(op){
+ const mine=hidden={from:live,black:!!op.blankBlack,gaveUp:false};renderOutput();
+ for(let tries=0;hidden===mine;tries++){
+  const base=Number(live.updated||0),run=lastServerSessionId;
+  try{
+   const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({liveOp:{...op,base,updated:Math.max(Date.now(),base+1)},base,deferSave:true}),signal:AbortSignal.timeout(1500)});
+   if(r.ok){
+    const ans=await r.json();
+    // The answer of a run that has ended says nothing about the one that followed it.
+    if(run===lastServerSessionId){
+     if(ans.liveOp&&Number(ans.liveOp.base)===Number(live.updated||0)){const next=applyLiveOp(live,ans.liveOp);if(next&&validLive(next)){takeLive(next);return;}}
+     if(live.blank||await fetchLiveNow())break;
+    }
+   }else if(r.status<500)break;
+  }catch{}
+  if(tries>=3)break;
+  await new Promise(r=>setTimeout(r,500));
+ }
+ if(hidden===mine)mine.gaveUp=true;
+}
 async function sendOp(op){
+ // Before Wordlight has said what is on screen there is nothing here to change.
+ if(localHost&&!isLocal)return;
  const base=Number(live.updated||0);
  const updated=Math.max(Date.now(),base+1);
  const nextOp={...op,base,updated};
  const applied=applyLiveOp(live,nextOp);
  if(!applied||!validLive(applied))return;
  if(isLocal){
+  const run=lastServerSessionId;
   try{
    const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({liveOp:nextOp,base}),signal:AbortSignal.timeout(5000)});
    if(!r.ok)return;
    const ans=await r.json().catch(()=>({}));
+   if(run!==lastServerSessionId){fetchLiveNow();return;}
    // Refused, or made on top of a change this window had not seen yet: the companion has the whole screen.
    if(ans.superseded||(ans.base!==undefined&&ans.base!==base)){fetchLiveNow();return;}
-   if(Number(ans.updated||updated)>=Number(live.updated||0)){live={...applied,updated:ans.updated||updated};lastSyncedLive=Number(live.updated||0);renderOutput();}
+   if(Number(ans.updated||updated)>=Number(live.updated||0)){live={...applied,updated:ans.updated||updated};stateFetchGen++;lastSyncedLive=Number(live.updated||0);renderOutput();}
   }catch{}
  }else{
   live=applied;try{localStorage.setItem('wordlight-live',JSON.stringify(live));}catch{}
@@ -279,8 +367,11 @@ document.addEventListener('keydown',ev=>{
   sendOp({index:Math.max(0,Math.min(live.slides.length-1,live.index-1))});
  }else if(ev.key.toLowerCase()==='b'){
   ev.preventDefault();
-  if(ev.shiftKey)sendOp(live.blank&&live.blankBlack?{blank:!!(live.standby?.assetId||live.standby?.obsScene),blankBlack:false}:{blank:true,blankBlack:true});
-  else sendOp({blank:!live.blank,blankBlack:false});
+  const shown=shownLive(),show=ev.shiftKey?shown.blank&&shown.blankBlack:shown.blank;
+  if(!show){const op={blank:true,blankBlack:ev.shiftKey};if(isLocal)hideNow(op);else sendOp(op);return;}
+  // A hide still on its way here is called off, and what Wordlight has is shown again.
+  if(hidden){hidden=null;renderOutput();}
+  sendOp({blank:ev.shiftKey&&!!(live.standby?.assetId||live.standby?.obsScene),blankBlack:false});
  }
 });
 
@@ -299,66 +390,99 @@ async function reloadOutputWhenReady(targetBuild=''){
  catch{reloadTries++;reloadTimer=setTimeout(()=>reloadOutputWhenReady(targetBuild),Math.min(30000,3000*2**Math.min(3,reloadTries-1)));}
 }
 
+// One attempt to connect at a time, and at most one more waiting. The last screen stays up meanwhile.
+function connectSoon(ms){clearTimeout(connectTimer);connectTimer=setTimeout(connectLocal,ms);}
+function dropStream(){events?.close();events=null;connectLocal();}
+// How long the stream has been silent, by this computer's clock and by one that a clock change cannot move. A clock put
+// back says nothing about the time since, so it counts as silence.
+const heardStream=()=>{lastEventAt=Date.now();lastEventMono=performance.now();};
+const silentFor=()=>{const wall=Date.now()-lastEventAt;return wall<-2000?Infinity:Math.max(wall,performance.now()-lastEventMono);};
+// Each ping says which screen is up ({u: its number, b: hidden, k: black, c: words cleared}). If that is not the one here,
+// a change was missed, so Wordlight is asked.
+function heardPing(text){
+ let at=null;try{at=JSON.parse(text);}catch{}
+ if(!at||!noteServerSession(at.sessionId)||at.u===undefined)return;
+ const says=(value,here)=>value===undefined||!!value===!!here;
+ const same=!serverRestarted&&Number(at.u)===Number(live.updated||0)&&says(at.b,live.blank)&&says(at.k,live.blankBlack)&&says(at.c,live.clearText);
+ if(!same)fetchLiveNow();
+ else if(hidden?.gaveUp){hidden=null;renderOutput();}
+}
+// Wordlight sends something every 3 seconds, so 8 seconds of silence means the stream is dead.
 function reviveLocalStream(){
  if(!isLocal||!events||events.readyState===EventSource.CLOSED||!lastEventAt)return;
- if(Date.now()-lastEventAt>60000){events.close();events=null;connectLocal();}
+ if(silentFor()>8000)dropStream();
 }
+// Back in view, or the network is back: a stream that has missed a ping is opened again now, not at the next look. An
+// answer over another connection would not show that the stream itself is alive.
+function wakeStream(){
+ if(document.visibilityState==='hidden')return;
+ if(!events||events.readyState===EventSource.CLOSED){connectLocal();return;}
+ if(events.readyState!==EventSource.OPEN||silentFor()>3500)dropStream();
+}
+// Wordlight is told at once when the page goes out of sight or comes back, so it knows how long a silence to allow.
+document.addEventListener('visibilitychange',()=>{wakeStream();sendAck();});
+window.addEventListener('online',wakeStream);
 async function connectLocal(){
- if(!['localhost','127.0.0.1'].includes(location.hostname))return;
- const asked=Date.now();
+ if(connecting||!localHost)return;
+ connecting=true;clearTimeout(connectTimer);
+ const asked=Date.now(),gen=++stateFetchGen;
  try{
   const r=await fetch('/api/state?only=live',{signal:AbortSignal.timeout(2500)});
   if(!r.ok)throw new Error('not ready');
   const s=await r.json();if(s.app!=='wordlight')return;
+  if(!noteServerSession(s.sessionId))throw new Error('answered by an earlier run');
   connectTry=0;isLocal=true;clockOffset=clockDifference(s.serverNow,asked);clockSynced=true;
-  if(validLive(s.live)){live=s.live;lastSyncedLive=Number(s.live.updated||0);renderOutput();}
+  if(validLive(s.live)&&(gen===stateFetchGen||notOlder(s.live)))takeLive(s.live);
   else paintTimers();
   if(events)events.close();
-  const stream=new EventSource('/api/events?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&delta=1');
-  events=stream;lastEventAt=Date.now();
-  stream.addEventListener('ping',()=>{if(events!==stream)return;lastEventAt=Date.now();});
+  const stream=new EventSource('/api/events?view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&delta=1&ack=1');
+  events=stream;clientId='';heardStream();
+  stream.addEventListener('ping',ev=>{if(events!==stream)return;heardStream();heardPing(ev.data);});
   stream.onmessage=ev=>{
-   if(events!==stream)return;lastEventAt=Date.now();
+   if(events!==stream)return;heardStream();
    try{
-    const data=JSON.parse(ev.data);
+    const data=JSON.parse(ev.data);if(!noteServerSession(data.sessionId))return;
+    if(data.cid){clientId=data.cid;sendAck();}
     if(data.settings)applySettings(data.settings);
     if(data.build)followBuild(data.build);
     if(data.reload==='projector'&&isProjector)reloadOutputWhenReady();
     if(data.liveOp){
-     if(Number(data.liveOp.base)===Number(live.updated||0)){
+     if(!serverRestarted&&Number(data.liveOp.base)===Number(live.updated||0)){
       const applied=applyLiveOp(live,data.liveOp);
       if(applied&&validLive(applied)){
-       live=applied;lastSyncedLive=Number(applied.updated||0);
+       const upToDate=drawnUpdated===Number(live.updated||0);
+       live=applied;stateFetchGen++;lastSyncedLive=Number(applied.updated||0);
        // The graphics output ignores pure slide-index/blank/highlight/lower-third steps when graphics and timer did not change.
-       if(isGraphics&&data.liveOp.graphics===undefined&&data.liveOp.timer===undefined)return;
+       if(isGraphics&&upToDate&&data.liveOp.graphics===undefined&&data.liveOp.timer===undefined){drawnUpdated=lastSyncedLive;ackSoon();return;}
        renderOutput();return;
       }
      }
-     if(Number(data.liveOp.updated||0)>Number(live.updated||0))fetchLiveNow();
+     if(serverRestarted||Number(data.liveOp.updated||0)>Number(live.updated||0))fetchLiveNow();
      return;
     }
     if(validLive(data.live)){
      const u=Number(data.live.updated||0);
-     if(u===lastSyncedLive&&u===Number(live.updated||0))return;
-     if(u>=Number(live.updated||0)){live=data.live;lastSyncedLive=u;renderOutput();}
+     if(!serverRestarted&&u===lastSyncedLive&&u===Number(live.updated||0))return;
+     if(notOlder(data.live))takeLive(data.live);
     }
    }catch{}
   };
-  stream.onerror=()=>{if(events!==stream)return;if(stream.readyState===EventSource.CLOSED){events=null;setTimeout(connectLocal,1000);}};
+  stream.onerror=()=>{if(events!==stream)return;if(stream.readyState===EventSource.CLOSED){events=null;connectSoon(1000);}};
   let opened=false;
-  stream.onopen=()=>{if(events!==stream)return;lastEventAt=Date.now();if(opened)fetchLiveNow();opened=true;};
-  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,10000);
+  stream.onopen=()=>{if(events!==stream)return;heardStream();if(opened)fetchLiveNow();opened=true;};
+  if(!eventWatchdog)eventWatchdog=setInterval(reviveLocalStream,1500);
+  if(!ackBeat)ackBeat=setInterval(sendAck,3500);
   if(!streamHooksBound){
    streamHooksBound=true;
-   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')reviveLocalStream();});
-   window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;if(events){events.close();events=null;}});
+   window.addEventListener('pagehide',()=>{clearTimeout(timerTickHandle);timerTickHandle=null;clearInterval(eventWatchdog);eventWatchdog=null;clearInterval(ackBeat);ackBeat=null;clearTimeout(ackTimer);ackTimer=null;if(events){events.close();events=null;}});
    window.addEventListener('pageshow',ev=>{if(ev.persisted&&isLocal&&!events)connectLocal();});
   }
  }catch{
   if(!clockSynced){clockSynced=true;paintTimers();}
   if(isLocal&&events&&events.readyState!==EventSource.CLOSED)return;
-  connectTry++;setTimeout(connectLocal,Math.min(30000,1000*2**Math.min(5,connectTry-1)));
- }
+  // An OBS source opened before Wordlight picks it up within 3 seconds of it starting.
+  connectTry++;connectSoon(Math.min(3000,1000*2**Math.min(5,connectTry-1)));
+ }finally{connecting=false;}
 }
 
 renderOutput();

@@ -6,7 +6,12 @@ import {largestFitting} from './fit.mjs';
 
 const $=id=>document.getElementById(id);
 const onRemote=location.pathname.startsWith('/remote/');
-let stage=null,clockOffset=0,events=null,heard=Date.now(),retryTimer=null,lastFlashAt=0,flashClearTimer=null;
+let stage=null,clockOffset=0,events=null,heardAt=Date.now(),heardMono=performance.now(),retryTimer=null,lastFlashAt=0,flashClearTimer=null,lastServerSessionId='';
+
+// How long the laptop has been silent, by this device's clock and by one that a clock change cannot move. A clock put back
+// says nothing about the time since, so it counts as silence.
+const heard=()=>{heardAt=Date.now();heardMono=performance.now();};
+const silentFor=()=>{const wall=Date.now()-heardAt;return wall<-2000?Infinity:Math.max(wall,performance.now()-heardMono);};
 
 // The words on screen now are sized as large as fits their box (between 24 and 140 px).
 function fitNow(){
@@ -112,13 +117,17 @@ function paintClock(){
 function connect(){
  events?.close();clearTimeout(retryTimer);retryTimer=null;
  const stream=new EventSource(onRemote?'/remote/api/stage':'/stage/events');
- events=stream;heard=Date.now();
- stream.onopen=()=>{if(events!==stream)return;heard=Date.now();$('connection').hidden=true;};
- stream.addEventListener('ping',()=>{if(events!==stream)return;heard=Date.now();$('connection').hidden=true;});
+ events=stream;heard();
+ stream.onopen=()=>{if(events!==stream)return;heard();$('connection').hidden=true;};
+ stream.addEventListener('ping',()=>{if(events!==stream)return;heard();$('connection').hidden=true;});
  stream.onmessage=ev=>{
   if(events!==stream)return;
-  heard=Date.now();
-  try{const next=JSON.parse(ev.data);clockOffset=next.serverNow-Date.now();stage=next;}catch{return;}
+  heard();
+  try{
+   const next=JSON.parse(ev.data);clockOffset=next.serverNow-Date.now();stage=next;
+   // A restarted Wordlight starts from nothing, so a flash from the run before must not hold back a new one.
+   if(next.sessionId&&next.sessionId!==lastServerSessionId){if(lastServerSessionId)lastFlashAt=0;lastServerSessionId=next.sessionId;}
+  }catch{return;}
   $('connection').hidden=true;$('signin').hidden=true;paint();
  };
  stream.onerror=async()=>{
@@ -137,14 +146,22 @@ function connect(){
  };
 }
 
-// Reopen a stream that went silent (Wi-Fi blip or sleeping tablet) instead of sitting frozen on an old slide.
+// Reopen a stream that went silent (Wi-Fi blip or sleeping tablet) instead of sitting frozen on an old slide. The laptop
+// sends something every 3 seconds, so 8 seconds of silence means the stream is dead.
 function revive(){
  if(document.hidden||!$('signin').hidden)return;
- if(!events||Date.now()-heard>60000){$('connection').hidden=false;connect();}
+ if(!events||silentFor()>8000){$('connection').hidden=false;connect();}
+}
+// Back in view, or the network is back: a stream that has missed its last word is opened again at once. The first
+// message brings the whole stage.
+function wake(){
+ if(document.hidden||!$('signin').hidden)return;
+ if(!events||events.readyState!==EventSource.OPEN||silentFor()>3500)connect();
 }
 
-setInterval(revive,10000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){revive();paintClock();paintTimer();}});
+setInterval(revive,1500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();paintClock();paintTimer();}});
+addEventListener('online',wake);
 addEventListener('pagehide',()=>{clearTimeout(retryTimer);retryTimer=null;clearTimeout(timerTick);clearTimeout(clockTick);if(events){events.close();events=null;}});
 addEventListener('pageshow',ev=>{if(ev.persisted&&!events&&$('signin').hidden)connect();paintClock();paintTimer();});
 addEventListener('resize',fitAll);

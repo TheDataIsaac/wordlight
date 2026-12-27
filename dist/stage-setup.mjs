@@ -1,17 +1,34 @@
 // Stage display in the local studio: the message for the stage screens, the addresses to open, and how many stage
 // screens are connected. Talks only to the loopback companion (/api/stage, /api/remote/status).
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let dialog,stage=null,remote=null,settings=null,note='',refreshTimer,checked=false;
+let dialog,stage=null,remote=null,settings=null,note='',refreshTimer,checked=false,changes=0;
+// The stage message has its own number, which starts again with each run of Wordlight. An answer from before the one shown
+// here (a slow look while a new message went up, or a run that has ended) is not taken. ended holds the runs before this.
+export function newerStage(shown,next,ended=new Set()){
+ if(!shown||!next?.sessionId||!shown.sessionId)return true;
+ if(ended.has(next.sessionId))return false;
+ return next.sessionId!==shown.sessionId||Number(next.stageRev||0)>=Number(shown.stageRev||0);
+}
+const endedRuns=new Set();let lastStage=null;
+function takeStage(next){
+ if(!newerStage(lastStage,next,endedRuns))return false;
+ if(lastStage?.sessionId&&next.sessionId&&next.sessionId!==lastStage.sessionId){endedRuns.add(lastStage.sessionId);if(endedRuns.size>20)endedRuns.delete(endedRuns.values().next().value);}
+ stage=lastStage=next;return true;
+}
 
 async function call(path,body){
- const r=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const r=await fetch(path,body===undefined?{cache:'no-store',signal:AbortSignal.timeout(4500)}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
  const data=await r.json().catch(()=>({}));
  if(!r.ok)throw new Error(data.error||'The companion did not accept that.');
  return data;
 }
+// A look that began before a change made here says nothing newer than that change.
 async function refresh(){
- try{[stage,remote,settings]=await Promise.all([call('/api/stage'),call('/api/remote/status').catch(()=>null),call('/api/settings').catch(()=>null)]);note='';}
- catch(err){stage=null;note=err.message;}
+ const before=changes;
+ try{
+  const [nextStage,nextRemote,nextSettings]=await Promise.all([call('/api/stage'),call('/api/remote/status').catch(()=>null),call('/api/settings').catch(()=>null)]);
+  takeStage(nextStage);remote=nextRemote;if(before===changes){settings=nextSettings;note='';}
+ }catch(err){if(before===changes){stage=null;note=err.message;}}
  checked=true;render();
 }
 
@@ -53,20 +70,20 @@ function render(){
 }
 
 async function setMessage(message){
- try{stage=await call('/api/stage',{message});note='';}catch(err){note=err.message;}
+ try{takeStage(await call('/api/stage',{message}));changes++;note='';}catch(err){note=err.message;}
  const field=dialog.querySelector('#stageMessageText');if(field&&!message)field.value='';
  render();
 }
 async function setHidden(hidden){
- try{stage=await call('/api/stage',{hidden});note='';}catch(err){note=err.message;}
+ try{takeStage(await call('/api/stage',{hidden}));changes++;note='';}catch(err){note=err.message;}
  render();
 }
 async function flashStage(){
- try{stage=await call('/api/stage',{flash:true});note='Stage screen flashed.';}catch(err){note=err.message;}
+ try{takeStage(await call('/api/stage',{flash:true}));changes++;note='Stage screen flashed.';}catch(err){note=err.message;}
  render();
 }
 async function setNextLines(stageNextLines){
- try{settings=await call('/api/settings',{stageNextLines});note='';}catch(err){note=err.message;}
+ try{settings=await call('/api/settings',{stageNextLines});changes++;note='';}catch(err){note=err.message;}
  render();
 }
 

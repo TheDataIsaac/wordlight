@@ -232,8 +232,10 @@ export function liveOpParts(op){
 }
 // A Hide or Blackout is never refused, however old the screen it was pressed on. This makes it a change to the screen as
 // it is now: only the hiding, with any other part nobody has touched since. A blackout stays black. Null means the
-// change does not hide, so it can be refused.
+// change does not hide, so it can be refused. Clear words is taken late in the same way, on a screen that is showing. It
+// never lifts a Hide or a Blackout.
 export function lateHide(live,op,base){
+ if(op&&op.clearText===true&&op.blank!==true&&op.blank!==false&&op.blankBlack!==true&&op.index===undefined&&op.slides===undefined)return live.blank?null:{clearText:true,updated:op.updated};
  if(op.index!==undefined||op.blank===false||(op.blank!==true&&op.blankBlack!==true))return null;
  const hide={blank:true,blankBlack:op.blankBlack===true||!!(live.blank&&live.blankBlack),clearText:false};
  for(const part of ['timer','lowerThird','graphics','standby'])if(op[part]!==undefined&&freshSince(live,base,[part]))hide[part]=op[part];

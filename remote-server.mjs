@@ -8,18 +8,22 @@
 //
 // Contract with server.mjs:
 // - getState() returns the companion's current state ({library, live, ...}); it is only read here.
-// - commitLive(change) runs change(state) in the companion's session queue, where no other change to the state can
-//   happen in between. change returns the new live screen, or nothing to leave the screen alone. commitLive then
-//   saves it and broadcasts it, which calls liveChanged(). If saving fails it puts the previous state back and
-//   throws. Commands therefore read the screen and decide the next one inside change, and answer with
-//   getState().live afterwards.
+// - commitLive(change,{deferSave:true}) runs change(state) in the companion's session queue, where no other change to the
+//   state can happen in between. change returns the new live screen, or nothing to leave the screen alone. commitLive
+//   then broadcasts it, which calls liveChanged(), and answers {live,saved}: saved is a promise for the disk write, which
+//   goes on after the answer. A commitLive that saves before it answers returns anything else. If it throws, nothing
+//   changed. Commands therefore read the screen and decide the next one inside change, and answer with getState().live
+//   afterwards.
+// - getRevs() (optional) returns {stageRev,cameraOnlyRev}, which go up whenever the stage message or Camera only changes.
+//   Without it this file counts the changes it sees.
 // - stageControl (optional) is the studio's stage message: get() returns it ({text, hidden, at} or null) and
 //   set({message, hidden}) changes it the way the studio's /api/stage does and tells the studio's own stage screens.
 //   This file then updates its stage screens and phones. Without it, the phone cannot change the stage message.
+// - onNotice(text) (optional) tells the operator, in the studio, about something found while nobody was looking.
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {readFile,writeFile,rename,mkdir,unlink,stat} from 'node:fs/promises';
+import {readFile,writeFile,rename,copyFile,mkdir,unlink,stat} from 'node:fs/promises';
 import {brotliCompressSync,gzipSync,constants as zc} from 'node:zlib';
 import {scrypt,randomBytes,timingSafeEqual,createHash} from 'node:crypto';
 import {snapshot,deckFor,validLive,THEMES,cleanStandby,freshSince} from './dist/core.mjs';
@@ -216,20 +220,36 @@ function showList(library){
  return {activeShowId:library?.activeShowId||'',shows};
 }
 
-// Windows refuses a rename for a moment while another program (an antivirus scan, an indexer) holds the file, so it
-// is tried again a few times over about 1.5 s, as the companion's other saves are.
-async function renameRetry(from,to){
+// Windows refuses a read or rename for a moment while another program (an antivirus scan, an indexer) holds the file, so
+// it is tried again a few times over about 1.5 s, as the companion's other files are.
+async function retryBusy(work){
  for(let attempt=0;;attempt++){
-  try{return await rename(from,to);}
+  try{return await work();}
   catch(err){if(attempt>=4||!['EPERM','EBUSY','EACCES'].includes(err.code))throw err;await new Promise(r=>setTimeout(r,150*(attempt+1)));}
  }
 }
+// Written all the way to the disk before it is renamed into place, or a power cut could leave the new name on an empty
+// file. A drive that cannot flush still gets a normal write.
+async function writeFlushed(file,text){
+ try{await writeFile(file,text,{encoding:'utf8',flush:true});}
+ catch(err){if(!['EINVAL','ENOSYS','ENOTSUP'].includes(err.code))throw err;await writeFile(file,text,'utf8');}
+}
+// Replaces a file in one step: it holds the old text or the new, never half of one. A failed write leaves nothing behind.
+async function writeAtomic(file,text){
+ const tmp=file+'.'+process.pid+'.'+Date.now()+'.'+randomBytes(4).toString('hex')+'.tmp';
+ try{await writeFlushed(tmp,text);await retryBusy(()=>rename(tmp,file));}catch(err){await unlink(tmp).catch(()=>{});throw err;}
+}
 // Settings the phone page offers. The rest, such as Check first, stay with the laptop.
+// Changes made on the laptop alone, with nothing to look up online. They are never turned away because lookups are waiting.
+const URGENT=new Set(['next','previous','verse','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark','stage','timer','timer-set','graphics','graphics-saved','back']);
+// Answered as soon as every output has the change, without waiting for the disk.
+const SAFETY=new Set(['blank','blackout','clear-text']);
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,getViewers=null,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,onStageConnect=null,heartbeatMs=25000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
- const configFile=path.join(dataDir,'remote.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
+export function createRemote({getState,getViewers=null,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,getRevs=null,onStageConnect=null,onNotice=()=>{},heartbeatMs=3000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+ const configFile=path.join(dataDir,'remote.json'),configPrevFile=path.join(dataDir,'remote.prev.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
- let server=null,error='',configProblem='',generation=0;
+ // configGood: remote.json is known to hold usable settings, so it is worth keeping when it is replaced.
+ let server=null,error='',configProblem='',configGood=false,generation=0;
  const sessions=new Map(),streams=new Set(),stageStreams=new Set(),limiter=createLoginLimiter(),commands=createCommandLog();
  // Screens that phone content replaced, newest last, so Back returns to the sermon slide after a called verse.
  const screensBefore=[];
@@ -247,26 +267,59 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  // seen to differ, on a read as well as on a push, so a phone can tell an older answer from a newer one. A new sessionId
  // tells phones that Wordlight restarted and the revisions count from the start again.
  const sessionId=randomBytes(8).toString('hex');
- let outputsRev=1,outputsSeen=JSON.stringify(outputsSummary()),outputsRevSent=0;
+ let outputsRev=1,outputsSeen=JSON.stringify(outputsSummary());
  function outputsNow(){
   const outputs=outputsSummary(),text=JSON.stringify(outputs);
   if(text!==outputsSeen){outputsSeen=text;outputsRev++;}
   return {outputs,outputsRev,sessionId};
  }
- function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),...outputsNow(),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':'',stageMessage:stageMessageSummary(),cameraOnly:!!cameraOnly?.get?.()};}
+ // The stage message and Camera only also change without the slide changing, so each has its own revision too.
+ let stageRev=0,stageSeen,cameraOnlyRev=0,cameraSeen;
+ function sideNow(){
+  const stageMessage=stageMessageSummary(),text=JSON.stringify(stageMessage),camera=!!cameraOnly?.get?.();
+  if(text!==stageSeen){stageSeen=text;stageRev++;}
+  if(camera!==cameraSeen){cameraSeen=camera;cameraOnlyRev++;}
+  const revs=getRevs?.();
+  return {stageMessage,stageRev:revs?.stageRev??stageRev,cameraOnly:camera,cameraOnlyRev:revs?.cameraOnlyRev??cameraOnlyRev};
+ }
+ function summary(live){const before=screensBefore.at(-1);return {...liveSummary(live),...outputsNow(),...sideNow(),backTo:before?clip(before.slides[before.index]?.title||before.showTitle,60)||'the last screen':''};}
  let checking=0,queue=Promise.resolve(),queued=0;
 
- // A missing file means "never set up". An unreadable file or a malformed password leaves the remote off with no
- // password until a new one is set in the studio (fail closed).
- async function loadConfig(){
-  let text;try{text=await readFile(configFile,'utf8');}catch(err){if(err.code!=='ENOENT')configProblem='The phone remote settings could not be read. Set a new password to use the remote.';return;}
+ function notify(text){console.error(text);try{Promise.resolve(onNotice(text)).catch(()=>{});}catch{}}
+ // The settings in a file, or null when it is damaged: not JSON, not settings, or a malformed password. A file that cannot
+ // be read at all throws.
+ async function readConfig(file){
+  const text=await retryBusy(()=>readFile(file,'utf8'));
   let saved=null;try{saved=JSON.parse(text);}catch{}
-  if(!saved||typeof saved!=='object'){configProblem='The phone remote settings file is damaged. Set a new password to use the remote.';return;}
-  if(saved.password!=null&&!validStoredPassword(saved.password)){configProblem='The saved phone remote password is damaged. Set a new password to use the remote.';return;}
-  config={version:1,enabled:saved.enabled===true&&!!saved.password,password:saved.password||null};
+  if(!saved||typeof saved!=='object'||Array.isArray(saved)||saved.password!=null&&!validStoredPassword(saved.password))return null;
+  return {version:1,enabled:saved.enabled===true&&!!saved.password,password:saved.password||null};
+ }
+ // A missing file means "never set up". Damaged settings are moved aside and the copy in remote.prev.json is used. With no
+ // good copy, or a file that cannot be read, the remote stays off with no password until a new one is set (fail closed).
+ async function loadConfig(){
+  let found;
+  try{found=await readConfig(configFile);}
+  catch(err){
+   if(err.code==='ENOENT')return;
+   configProblem='The phone remote settings could not be read. Set a new password to use the remote.';
+   notify('The phone remote settings could not be read when Wordlight started, so the phone remote is off. Restart Wordlight, or set a new password in Phone remote.');return;
+  }
+  if(found)configGood=true;
+  else{
+   const name='remote-damaged-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';
+   const kept=await retryBusy(()=>rename(configFile,path.join(dataDir,name))).then(()=>' The damaged file was kept as '+name+'.',()=>'');
+   found=await readConfig(configPrevFile).catch(()=>null);
+   if(!found){
+    configProblem='The phone remote settings file is damaged. Set a new password to use the remote.';
+    notify('The phone remote settings were damaged when Wordlight started, so the phone remote is off. Set a new password in Phone remote to use it again.'+kept);return;
+   }
+   configGood=await writeAtomic(configFile,JSON.stringify(found)).then(()=>true,()=>false);
+   notify('The phone remote settings were damaged when Wordlight started, so the saved copy is in use. The phone remote is '+(found.enabled?'on':'off')+'. Check Phone remote.'+kept);
+  }
+  config=found;
   // Phones stay signed in across a restart. Only a hash of each token is kept, so the file cannot be used to sign in.
   // Older files hold only the expiry time; newer ones also the device and address shown in the studio.
-  try{const now=Date.now();for(const [key,saved] of Object.entries(JSON.parse(await readFile(sessionFile,'utf8')))){const s=typeof saved==='object'&&saved?saved:{expires:saved};if(/^[a-f0-9]{64}$/.test(key)&&Number(s.expires)>now&&config.password)sessions.set(key,{expires:Number(s.expires),savedExpires:Number(s.expires),device:clip(s.device,40),address:clip(s.address,60),signedInAt:Number(s.signedInAt)||0,cookieAt:Number(s.cookieAt)||Number(s.signedInAt)||0,lastSeen:Number(s.lastSeen)||0});}}catch{}
+  try{const now=Date.now();for(const [key,saved] of Object.entries(JSON.parse(await retryBusy(()=>readFile(sessionFile,'utf8'))))){const s=typeof saved==='object'&&saved?saved:{expires:saved};if(/^[a-f0-9]{64}$/.test(key)&&Number(s.expires)>now&&config.password)sessions.set(key,{expires:Number(s.expires),savedExpires:Number(s.expires),device:clip(s.device,40),address:clip(s.address,60),signedInAt:Number(s.signedInAt)||0,cookieAt:Number(s.cookieAt)||Number(s.signedInAt)||0,lastSeen:Number(s.lastSeen)||0});}}catch{}
  }
  // Saves run one at a time and each writes a temporary file that then replaces the old one, so two phones signing in
  // or out at once can never leave a half-written or mixed file. Each save writes the sessions as they are on its turn.
@@ -274,33 +327,48 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  function saveSessions(){
   sessionSaves=sessionSaves.then(async()=>{
    const text=JSON.stringify(Object.fromEntries([...sessions].map(([key,s])=>[key,{expires:s.expires,device:s.device,address:s.address,signedInAt:s.signedInAt,cookieAt:s.cookieAt,lastSeen:s.lastSeen}])));
-   const tmp=sessionFile+'.'+process.pid+'.'+Date.now()+'.'+randomBytes(4).toString('hex')+'.tmp';
-   try{await writeFile(tmp,text,'utf8');await renameRetry(tmp,sessionFile);}catch(err){await unlink(tmp).catch(()=>{});throw err;}
+   await writeAtomic(sessionFile,text);
   }).catch(()=>{});
   return sessionSaves;
  }
  const loaded=loadConfig();
  async function saveConfig(next){
   await mkdir(dataDir,{recursive:true});
-  const tmp=configFile+'.'+process.pid+'.'+Date.now()+'.tmp';
-  try{await writeFile(tmp,JSON.stringify(next),'utf8');await rename(tmp,configFile);}catch(err){await unlink(tmp).catch(()=>{});throw err;}
-  config=next;configProblem='';
+  // The good file about to be replaced is kept as remote.prev.json until the new one is known to be on the disk.
+  if(configGood)await retryBusy(()=>copyFile(configFile,configPrevFile)).catch(()=>{});
+  await writeAtomic(configFile,JSON.stringify(next));
+  config=next;configGood=true;configProblem='';
  }
+ // Once a save is in place, the copy becomes the same as it. Otherwise a damaged remote.json could bring back an old password,
+ // or turn the remote on again after it was turned off. A copy that cannot be brought up to date is removed.
+ async function updateConfigCopy(){await writeAtomic(configPrevFile,JSON.stringify(config)).catch(()=>unlink(configPrevFile).catch(()=>{}));}
  // Ends every phone session and live stream. Used by password change, sign-out-all and turning the remote off.
  function revokeAll(){generation++;sessions.clear();saveSessions();limiter.clear();for(const s of [...streams,...stageStreams])s.res.end();streams.clear();stageStreams.clear();}
  // An open live stream stays only while its session exists, has not expired and was made after the last revoke.
  function streamValid(stream){const s=sessions.get(stream.key);return !!s&&s.expires>=Date.now()&&stream.generation===generation;}
- function endStream(stream){streams.delete(stream);stream.res.end();}
+ // Every word to an open stream goes through here. One that is over, or belongs to a phone that was signed out, is dropped
+ // instead. So is one that stopped reading, or every screen would pile up here; it reconnects to the latest screen.
+ function writeTo(set,stream,message){
+  const {res}=stream,over=res.writableEnded||res.destroyed,stuck=res.writableLength>STREAM_UNREAD_BYTES;
+  if(!over&&!stuck&&streamValid(stream)){res.write(message);return true;}
+  set.delete(stream);clearInterval(stream.heartbeat);
+  if(!over){if(stuck)res.destroy();else res.end();}
+  return false;
+ }
  // Each use of a session starts its thirty days again.
  function renew(session,now=Date.now()){
   session.lastSeen=now;session.expires=now+SESSION_MS;
   if(session.expires-session.savedExpires>=RENEW_SAVE_MS){session.savedExpires=session.expires;saveSessions();}
  }
  // The heartbeat of an open stream. A connected phone or stage screen counts as in use, so it is never signed out in
- // the middle of a service; one that was signed out answers false.
- function keepAlive(stream){
-  if(!streamValid(stream))return false;
-  renew(sessions.get(stream.key));stream.res.write('event: ping\ndata: 1\n\n');return true;
+ // the middle of a service. Each ping names the screen on now (updated, hidden, black, words cleared) and the outputs
+ // revision, so a phone can tell that what it shows is current, not only that the line is open. A phone behind on the
+ // outputs is sent them first, or the ping would only tell it that it is out of date.
+ function keepAlive(set,stream){
+  const live=getState()?.live;
+  if(set===streams&&stream.outputsRev!==outputsNow().outputsRev)sendLive(live,[stream]);
+  const ping={u:Number(live?.updated||0),b:!!live?.blank,k:!!(live?.blank&&live?.blankBlack),c:!!(!live?.blank&&live?.clearText),o:outputsRev};
+  if(writeTo(set,stream,'event: ping\ndata: '+JSON.stringify(ping)+'\n\n'))renew(sessions.get(stream.key));
  }
  // A phone that reconnects on flaky Wi-Fi replaces its own old stream, which may be dead but not yet noticed, so
  // reconnects never use up the places other phones need. Its browser is told to wait 30 s before trying the old
@@ -359,27 +427,37 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
 
  // ---- Commands ----
  function conflict(message,live){return {status:409,body:{error:message,live:summary(live)}};}
+ const done=(extra={})=>({status:200,body:{ok:true,live:summary(getState().live),...extra}});
+ async function markCommand(body,stillSignedIn){
+  if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
+  if(!markMoment)return {status:501,body:{error:'This Wordlight cannot mark moments from a phone.'}};
+  try{return done({marker:await markMoment(typeof body.label==='string'?body.label.slice(0,160):'')});}
+  catch{return {status:500,body:{error:'Could not mark this moment.'}};}
+ }
+ async function cameraOnlyCommand(body,stillSignedIn){
+  if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
+  if(!cameraOnly?.toggle)return {status:501,body:{error:'Camera only is not available.'}};
+  try{const r=await cameraOnly.toggle(typeof body.on==='boolean'?body.on:null);return done({cameraOnly:r.cameraOnly,restored:r.restored,changed:r.changed});}
+  catch{return {status:500,body:{error:'Could not toggle camera only.'}};}
+ }
+ // One command's turn in the line. It ends when the screen has changed, not when the disk has it: finish() gives the
+ // answer, and may wait for a slow save, but the line has moved on by then, so a Hide is never held up by one.
  async function execute(body,ready,stillSignedIn){
-  if(body.action==='stage')return changeStageMessage(body,stillSignedIn);
-  if(body.action==='mark'){
-   if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
-   if(!markMoment)return {status:501,body:{error:'This Wordlight cannot mark moments from a phone.'}};
-   try{const entry=await markMoment(typeof body.label==='string'?body.label.slice(0,160):'');return {status:200,body:{ok:true,live:summary(getState().live),marker:entry}};}
-   catch{return {status:500,body:{error:'Could not mark this moment.'}};}
-  }
-  if(body.action==='camera-only'){
-   if(!stillSignedIn())return {status:401,body:{error:'Sign in first.'}};
-   if(!cameraOnly?.toggle)return {status:501,body:{error:'Camera only is not available.'}};
-   const wanted=typeof body.on==='boolean'?body.on:null;
-   try{const r=await cameraOnly.toggle(wanted);return {status:200,body:{ok:true,live:summary(getState().live),cameraOnly:r.cameraOnly,restored:r.restored,changed:r.changed}};}
-   catch{return {status:500,body:{error:'Could not toggle camera only.'}};}
-  }
-  let answer;const before=[...screensBefore];
+  if(body.action==='stage'){const answer=changeStageMessage(body,stillSignedIn);return {finish:()=>answer};}
+  // These two are the companion's own work: a mark is written to the service log before it answers, and Camera only answers
+  // once the outputs have it. They start here, in their turn, and the companion's own queue keeps the changes to the screen
+  // in order from there, so the line never waits for them.
+  if(body.action==='mark'||body.action==='camera-only'){const answer=body.action==='mark'?markCommand(body,stillSignedIn):cameraOnlyCommand(body,stillSignedIn);return {finish:()=>answer,saved:answer};}
+  let answer,committed;const before=[...screensBefore];
   // Checked inside the line for the screen, so signing out wins over a command that was still waiting its turn.
-  try{await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;});}
-  catch{screensBefore.splice(0,Infinity,...before);return {status:500,body:{error:'The companion could not save the screen. Nothing changed.'}};}
-  if(!answer.next)return answer;
-  return {status:200,body:{ok:true,live:summary(getState().live)}};
+  try{committed=await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;},{deferSave:true});}
+  catch{screensBefore.splice(0,Infinity,...before);return {finish:()=>({status:500,body:{error:'The companion could not save the screen. Nothing changed.'}})};}
+  if(!answer.next)return {finish:()=>answer};
+  // The screen has changed whatever the disk does, so a failed save is not a failed command: the companion keeps trying
+  // it and tells the studio.
+  const saved=typeof committed?.saved?.then==='function'?committed.saved.then(()=>{},()=>{}):null;
+  if(!saved||SAFETY.has(body.action)){const now=done();return {finish:()=>now,saved};}
+  return {finish:()=>saved.then(()=>done()),saved};
  }
  // The message on the stage screen: {message} sets it ("" clears it), {hidden} alone hides or shows it again,
  // and {flash:true} flashes the stage screen to catch attention. It never touches the live slides.
@@ -389,14 +467,14 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(body.flash===true){
    try{stageControl.set({flash:true});}catch{return {status:500,body:{error:'Could not flash the stage screen.'}};}
    stageChanged();
-   return {status:200,body:{ok:true,live:summary(getState().live)}};
+   return done();
   }
   const hiding=body.message===undefined;
   if(hiding?typeof body.hidden!=='boolean':typeof body.message!=='string')return {status:400,body:{error:'Type a message, or choose hide or show.'}};
   try{stageControl.set(hiding?{hidden:body.hidden}:{message:body.message.slice(0,200)});}
   catch{return {status:500,body:{error:'The stage message could not be changed.'}};}
   stageChanged();
-  return {status:200,body:{ok:true,live:summary(getState().live)}};
+  return done();
  }
  // The second version chosen in Settings goes with a verse from the phone, as it does in the studio. If it is slow or
  // fails, the verse goes alone: the wait is at most 2 s, and never more than the time the phone's lookup has left.
@@ -462,6 +540,9 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   const edited=body.modified!==undefined&&modified!==undefined&&Number(body.modified)!==Number(modified);
   return !edited||!parts.some(s=>s.section===part.section&&s.text!==part.text);
  }
+ // Hiding a screen that is blacked out leaves it black. A late Hide must not swap the Blackout for the standby picture or
+ // OBS scene; only Show screen, turning Blackout off, or new content ends it.
+ const hidden=live=>({blank:true,blankBlack:!!(live.blank&&live.blankBlack)});
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
  function decide(body,state,ready){
   const live=state.live,now=Date.now();let next,remember=false;
@@ -521,7 +602,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
    next={...onAir(screen,live),blank:false};
   }else if(body.action==='blank'){
    if(typeof body.blank!=='boolean')return {status:400,body:{error:'Choose hide or show.'}};
-   next={...live,blank:body.blank,blankBlack:false,clearText:false};
+   next={...live,...(body.blank?hidden(live):{blank:false,blankBlack:false}),clearText:false};
   }else if(body.action==='clear-text'){
    if(typeof body.clear!=='boolean')return {status:400,body:{error:'Choose clear words on or off.'}};
    if(live.blank||!live.slides.length)return conflict('The screen is hidden. Show the screen first.',live);
@@ -539,7 +620,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
     if(!preset)return {status:404,body:{error:'That standby screen is no longer saved.'}};
     standby=cleanStandby({id:preset.id,label:preset.name,assetId:preset.assetId,obsScene:preset.obsScene});
    }
-   next={...live,standby,...(body.hideNow===true?{blank:true,blankBlack:false}:{})};
+   next={...live,standby,...(body.hideNow===true?hidden(live):{})};
   }else if(body.action==='timer'){
    if(!['start','pause','reset','show','hide'].includes(body.timer))return {status:400,body:{error:'Unknown timer action.'}};
    next={...live,timer:changeTimer(cleanTimer(live.timer),body.timer,now)};
@@ -583,30 +664,36 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(remember){screensBefore.push(live);if(screensBefore.length>MAX_BACK)screensBefore.shift();}
   return {next};
  }
- // The first result of a repeated command, with the outputs that are open now: they may have closed since.
- const withOutputsNow=result=>result.body?.live?{...result,body:{...result.body,live:{...result.body.live,...outputsNow()}}}:result;
- // Commands run one at a time, at most MAX_QUEUE waiting. A repeated id returns the first result.
+ // A result as it is sent, with the outputs, stage message, Camera only and clock of now: a repeated command gets the
+ // first result, and these may have changed since.
+ const withNow=result=>result.body?.live?{...result,body:{...result.body,live:{...result.body.live,...outputsNow(),...sideNow(),serverNow:Date.now()}}}:result;
+ // Saves still going on after their turn, so quitting can wait for them.
+ const saves=new Set();
+ function trackSave(turn){if(turn.saved){const save=turn.saved;saves.add(save);save.finally(()=>saves.delete(save));}return turn;}
+ // Commands take their turn one at a time, at most MAX_QUEUE waiting. A repeated id returns the first result.
  function command(session,body){
   if(typeof body?.id!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(body.id))return Promise.resolve({status:400,body:{error:'Missing command id.'}});
-  const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen.then(withOutputsNow);
-  const urgent=['next','previous','verse','goto','blank','blackout','clear-text','camera-only','lower-third','standby','word','clearWords','mark'].includes(body.action);
-  if(queued>=MAX_QUEUE&&!urgent)return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
+  const key=session.key+':'+body.id,seen=commands.get(key);if(seen)return seen.then(withNow);
+  if(queued>=MAX_QUEUE&&!URGENT.has(body.action))return Promise.resolve({status:429,body:{error:'Too many commands at once. Wait a moment.'}});
   queued++;
   // A lookup finishes before the command joins the line, so a slow online Bible never holds up Next or Hide.
   const started=Date.now(),signedIn=generation,stillSignedIn=()=>generation===signedIn&&sessions.has(session.key);
+  const failed={status:500,body:{error:'The command failed. Nothing changed.'}};
   const run=prepare(body,started).then(ready=>{
    // The phone has given up by now, so a late verse must not appear on screen out of nowhere.
-   if(Date.now()-started>LOOKUP_LIMIT_MS)return {status:504,body:{error:'That took too long, so nothing changed.'}};
+   if(Date.now()-started>LOOKUP_LIMIT_MS)return {finish:()=>({status:504,body:{error:'That took too long, so nothing changed.'}})};
    // A phone signed out while its verse was loading has no say any more.
-   queue=queue.then(()=>execute(body,ready,stillSignedIn)).catch(()=>({status:500,body:{error:'The command failed. Nothing changed.'}}));
-   return queue;
-  }).catch(err=>({status:err.status||400,body:{error:err.message||'That did not work.'}})).then(result=>{
-   queued--;
+   const turn=queue.then(()=>execute(body,ready,stillSignedIn)).then(trackSave).catch(()=>({finish:()=>failed}));
+   queue=turn;return turn;
+  }).catch(err=>({finish:()=>({status:err.status||400,body:{error:err.message||'That did not work.'}})})).then(turn=>{
+   // Out of the line now, though its save may still be going on.
+   queued--;return turn.finish();
+  }).catch(()=>failed).then(result=>{
    // A failed save or lookup may be retried with the same id.
    if(result.status>=500)commands.delete(key);
    return result;
   });
-  commands.set(key,run);return run;
+  commands.set(key,run);return run.then(withNow);
  }
 
  // ---- Remote server (LAN) ----
@@ -655,19 +742,9 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   showsVersion++;
   if(!streams.size)return;
   const message='event: shows\ndata: '+JSON.stringify({showsVersion})+'\n\n';
-  for(const s of streams){
-   if(s.res.writableLength>STREAM_UNREAD_BYTES){streams.delete(s);s.res.destroy();continue;}
-   if(streamValid(s))s.res.write(message);else endStream(s);
-  }
+  for(const s of streams)writeTo(streams,s,message);
  }
- function settingsChanged(){
-  if(!streams.size)return;
-  const message='event: settings\ndata: 1\n\n';
-  for(const s of streams){
-   if(s.res.writableLength>STREAM_UNREAD_BYTES){streams.delete(s);s.res.destroy();continue;}
-   if(streamValid(s))s.res.write(message);else endStream(s);
-  }
- }
+ function settingsChanged(){for(const s of streams)writeTo(streams,s,'event: settings\ndata: 1\n\n');}
  async function handle(req,res){
   const own=bind==='127.0.0.1'?[]:ownLanAddresses(),local=String(req.socket.localAddress||'').replace(/^::ffff:/,'');
   if(!hostAllowed(req.headers.host,port,own)||!(local==='127.0.0.1'||own.includes(local))){send(res,403,{error:'Use the address shown in Wordlight.'});return;}
@@ -772,7 +849,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
    res.write('retry: 3000\n\ndata: '+JSON.stringify(stage())+'\n\n');
    const stream={res,key:session.key,generation};stageStreams.add(stream);
    onStageConnect?.();
-   const heartbeat=stream.heartbeat=setInterval(()=>{if(!keepAlive(stream)){stageStreams.delete(stream);res.end();}},heartbeatMs);
+   const heartbeat=stream.heartbeat=setInterval(()=>keepAlive(stageStreams,stream),heartbeatMs);
    req.on('close',()=>{clearInterval(heartbeat);stageStreams.delete(stream);});return;
   }
   if(p==='/remote/api/events'){
@@ -781,11 +858,12 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
    res.writeHead(200,{'Content-Type':'text/event-stream',...baseHeaders,'Cache-Control':'no-cache','Connection':'keep-alive'});
    // TCP keepalive notices a phone that vanished from the network (Wi-Fi dropped, screen locked) sooner.
    req.socket.setKeepAlive?.(true,15000);
-   res.write('retry: 3000\n\ndata: '+JSON.stringify(summary(state.live))+'\n\n');
-   const stream={res,key:session.key,generation};streams.add(stream);
+   const snap=summary(state.live);
+   res.write('retry: 3000\n\ndata: '+JSON.stringify(snap)+'\n\n');
+   const stream={res,key:session.key,generation,outputsRev:snap.outputsRev};streams.add(stream);
    // The keepalive also ends the stream once its session has expired or been revoked.
    // It is sent as a named event so the page can tell a quiet stream from a dead one.
-   const heartbeat=stream.heartbeat=setInterval(()=>{if(!keepAlive(stream))endStream(stream);},heartbeatMs);
+   const heartbeat=stream.heartbeat=setInterval(()=>keepAlive(streams,stream),heartbeatMs);
    req.on('close',()=>{clearInterval(heartbeat);streams.delete(stream);});return;
   }
   send(res,404,{error:'Not found'});
@@ -795,7 +873,11 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(server||!config.enabled||!config.password)return Promise.resolve();
   error='';
   return new Promise(resolve=>{
-   const s=http.createServer((req,res)=>{handle(req,res).catch(()=>{if(!res.headersSent)send(res,500,{error:'The remote hit an error. Try again.'});else res.end();});});
+   const s=http.createServer((req,res)=>{
+    // A phone that goes away in the middle of an answer is an everyday event, not an error.
+    req.on('error',()=>{});res.on('error',()=>{});
+    handle(req,res).catch(()=>{if(!res.headersSent)send(res,500,{error:'The remote hit an error. Try again.'});else res.end();});});
+   s.on('clientError',(err,socket)=>{if(socket.writable&&err.code!=='ECONNRESET')socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');else socket.destroy();});
    s.on('error',err=>{error=err.code==='EADDRINUSE'?'Port '+port+' is already in use, so the phone remote could not start.':'The phone remote could not start: '+err.message;if(server===s)server=null;resolve();});
    s.listen(port,bind,()=>{server=s;console.log('Phone remote is on, port '+port+'.');resolve();});
   });
@@ -830,13 +912,14 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
    if(url.pathname==='/api/remote/password'){
     const problem=passwordProblem(body?.password);if(problem){send(res,400,{error:problem});return;}
     await saveConfig({...config,password:await hashPassword(body.password)});
-    revokeAll();send(res,200,status());return;
+    revokeAll();await updateConfigCopy();send(res,200,status());return;
    }
    if(url.pathname==='/api/remote/enabled'){
     if(typeof body?.enabled!=='boolean'){send(res,400,{error:'Choose on or off.'});return;}
     if(body.enabled&&!config.password){send(res,409,{error:'Set a password first.'});return;}
     await saveConfig({...config,enabled:body.enabled});
     if(body.enabled)await start();else await stop();
+    await updateConfigCopy();
     send(res,200,status());return;
    }
    if(url.pathname==='/api/remote/signout'){
@@ -851,10 +934,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  function stageScreensChanged(){
   if(!stageStreams.size)return;
   const message='data: '+JSON.stringify(stage())+'\n\n';
-  for(const s of stageStreams){
-   if(s.res.writableLength>STREAM_UNREAD_BYTES||!streamValid(s)){stageStreams.delete(s);s.res.destroy();continue;}
-   s.res.write(message);
-  }
+  for(const s of stageStreams)writeTo(stageStreams,s,message);
  }
  // A new stage message also reaches the phones, so the message box on each phone shows what the stage shows.
  function stageChanged(){
@@ -862,29 +942,29 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(stageControl)phonesChanged(getState()?.live);
  }
  // An output page opened or closed. Phones hear of it only when the counts they show are different, so a studio tab
- // opening sends nothing. The revision is compared, not the counts: a reply may already have carried a change to one phone.
+ // opening sends nothing. The revision is compared for each phone: one that connected or got a new screen since the change
+ // already has the counts, so only the phones still behind are sent them.
  function outputsChanged(){
-  outputsNow();if(outputsRev===outputsRevSent)return;
-  outputsRevSent=outputsRev;phonesChanged(getState()?.live);
+  outputsNow();
+  const behind=[...streams].filter(s=>s.outputsRev!==outputsRev);
+  if(behind.length)sendLive(getState()?.live,behind);
  }
  function liveChanged(live){
   stageScreensChanged();
   phonesChanged(live);
  }
  function phonesChanged(live){
-  if(!streams.size)return;
-  const message='data: '+JSON.stringify(summary(live))+'\n\n';
-  for(const s of streams){
-   // A phone that stopped reading would make every screen pile up here. Closing it lets it reconnect to the latest screen.
-   if(s.res.writableLength>STREAM_UNREAD_BYTES){streams.delete(s);s.res.destroy();continue;}
-   if(streamValid(s))s.res.write(message);else endStream(s);
-  }
+  if(streams.size)sendLive(live,streams);
+ }
+ function sendLive(live,targets){
+  const snap=summary(live),message='data: '+JSON.stringify(snap)+'\n\n';
+  for(const s of targets)if(writeTo(streams,s,message))s.outputsRev=snap.outputsRev;
  }
  return {
   async start(){await loaded;await start();},
   handleAdmin,liveChanged,stageChanged,stageScreensChanged,showsChanged,settingsChanged,outputsChanged,close,
   stageScreens:()=>stageStreams.size,
-  // Settles when every command already queued has finished (used when Wordlight quits).
-  idle:()=>Promise.all([queue.catch(()=>{}),sessionSaves])
+  // Settles when every command already queued has finished and its screen is saved (used when Wordlight quits).
+  idle:async()=>{await queue.catch(()=>{});await Promise.all([...saves,sessionSaves]);}
  };
 }

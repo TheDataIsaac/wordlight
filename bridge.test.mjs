@@ -144,6 +144,115 @@ test('A Hide or Blackout made in the local studio is not undone by a web studio 
  assert.equal((await request('POST','/api/bridge/live',{headers:auth,body:{live:{...live(await updated()+1000,'Web verse 7'),blank:true}}})).status,409);
  assert.equal((await request('GET','/api/state')).body.live.blankBlack,true);
 });
+test('Clear words made in the local studio is not undone by a web studio that has not seen it',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},now=async()=>(await request('GET','/api/state')).body.live;
+ await request('GET','/api/bridge/live',{headers:auth});
+ const send=async(text,extra={})=>request('POST','/api/bridge/live',{headers:auth,body:{live:{...live((await now()).updated+1000,text),...extra}}});
+ assert.equal((await send('Words up')).status,200);
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:(await now()).updated,liveOp:{clearText:true}}})).status,200);
+ const stale=await send('Words back');
+ assert.equal(stale.status,409);assert.match(stale.body.error,/words were cleared/);assert.equal((await now()).clearText,true);
+ // A Send that keeps the words cleared, or hides the screen, undoes nothing.
+ assert.equal((await send('Words up',{clearText:true})).status,200);
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:(await now()).updated,liveOp:{clearText:false}}})).status,200);
+ assert.equal((await request('POST','/api/state',{headers:{Origin:base},body:{base:(await now()).updated,liveOp:{clearText:true}}})).status,200);
+ assert.equal((await send('Words back')).status,409);
+ // Once the web studio has seen the cleared screen, its next slide is the operator's choice.
+ assert.equal((await request('GET','/api/bridge/live',{headers:auth})).body.live.clearText,true);
+ assert.equal((await send('Words back')).status,200);assert.equal((await now()).clearText,false);
+});
+test('A web studio whose clock is ten minutes fast does not shut out the others',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code};
+ await request('GET','/api/bridge/live',{headers:auth});
+ // Earlier tests numbered screens a little ahead of the clock; wait until the clock has passed them.
+ for(let i=0;i<150&&(await request('GET','/api/state')).body.live.updated>=Date.now();i++)await new Promise(r=>setTimeout(r,100));
+ const fast=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(Date.now()+600_000,'Fast clock')}});
+ assert.equal(fast.status,200);assert.ok(fast.body.liveUpdated<=Date.now(),'numbered by this computer');
+ await new Promise(r=>setTimeout(r,5));
+ const right=await request('POST','/api/bridge/live',{headers:auth,body:{live:live(Date.now(),'Right clock')}});
+ assert.equal(right.status,200);assert.ok(right.body.liveUpdated>fast.body.liveUpdated);
+ assert.ok(JSON.stringify((await request('GET','/api/state')).body.live).includes('Right clock'));
+});
+test('With a base, each web studio is judged by the screen it saw itself, not by what another one has read',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},read=async()=>(await request('GET','/api/bridge/live',{headers:auth})).body.live.updated;
+ const send=(from,text,at=Date.now()+600_000)=>request('POST','/api/bridge/live',{headers:auth,body:{base:from,live:live(at,text)}});
+ const seenByA=await read();
+ const black=await request('POST','/api/state',{headers:{Origin:base},body:{base:seenByA,liveOp:{blank:true,blankBlack:true}}});
+ assert.equal(black.status,200);
+ // Studio B looks at the black screen. That must not let studio A, which has not, take the Blackout off.
+ const seenByB=await read();
+ const stale=await send(seenByA,'From A');
+ assert.equal(stale.status,409);assert.equal(stale.body.liveUpdated,seenByB);
+ assert.equal((await request('GET','/api/state')).body.live.blankBlack,true);
+ // B did see it, so its Show goes up, even from a slow clock; A's next Send from the old screen is still refused.
+ assert.equal((await send(seenByB,'From B',1000)).status,200);
+ assert.equal((await send(seenByB,'From A')).status,409);
+ // A lower third switched here meanwhile is no reason to refuse the next slide, and it stays as it was set.
+ const seen=await read(),visible=false;
+ assert.equal((await request('POST','/api/lower-third',{headers:{Origin:base},body:{visible}})).status,200);
+ assert.equal((await send(seen,'Next from B')).status,200);
+ const now=(await request('GET','/api/state')).body.live;
+ assert.ok(JSON.stringify(now).includes('Next from B'));assert.equal(now.lowerThird.visible,visible);
+ for(const bad of ['soon',null,-1])assert.equal((await send(bad,'Bad base')).status,409,String(bad));
+});
+test('A web studio that has not read the screen here yet (base 0) is asked to sync first; its Hide still works',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},now=async()=>(await request('GET','/api/state')).body.live;
+ const send=(from,extra={})=>request('POST','/api/bridge/live',{headers:auth,body:{base:from,live:{...live(Date.now(),'Cached deck'),...extra}}});
+ await request('POST','/api/state',{headers:{Origin:base},body:{live:live(Date.now(),'Local deck'),base:(await now()).updated}});
+ const refused=await send(0);
+ assert.equal(refused.status,409);assert.match(refused.body.error,/Syncing with the local app/);assert.ok(JSON.stringify(refused.body.live).includes('Local deck'));
+ assert.equal((await now()).blank,false);
+ const hide=await send(0,{blank:true});
+ assert.equal(hide.status,200);assert.equal(hide.body.hideOnly,true);assert.ok(['pending','retrying'].includes(hide.body.saveState));
+ const after=await now();assert.equal(after.blank,true);assert.ok(JSON.stringify(after).includes('Local deck'),'the slides here stay');
+});
+test('A Hide, Blackout or Clear words from an old web studio screen acts on the slides here and never swaps them',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},now=async()=>(await request('GET','/api/state')).body.live;
+ const local=async(text,extra={})=>{const r=await request('POST','/api/state',{headers:{Origin:base},body:{live:{...live(Date.now(),text),...extra},base:(await now()).updated}});assert.equal(r.status,200);return r.body.updated;};
+ const send=(extra,from,at=Date.now())=>request('POST','/api/bridge/live',{headers:auth,body:{...(from===undefined?{}:{base:from}),live:{...live(at,'Stale web deck'),...extra}}});
+ for(const withBase of [true,false])for(const [extra,expected] of [[{blank:true},[true,false,false]],[{blank:true,blankBlack:true},[true,true,false]],[{clearText:true},[false,false,true]]]){
+  const old=await local('Before'),updated=await local('Local sermon');
+  const answer=await send(extra,withBase?old:undefined,withBase?Date.now():updated-1),screen=await now(),name=JSON.stringify([withBase,extra]);
+  assert.equal(answer.status,200,name);assert.ok(answer.body.liveUpdated>updated,name);assert.equal(answer.body.live.updated,answer.body.liveUpdated);
+  assert.deepEqual([screen.blank,!!screen.blankBlack,!!screen.clearText],expected,name);
+  assert.ok(JSON.stringify(screen).includes('Local sermon')&&!JSON.stringify(screen).includes('Stale web deck'),name);
+ }
+ // It never weakens what is already hidden: an old Hide does not turn a Blackout into a Hide, and an old Clear words
+ // does not bring a hidden slide back.
+ const old=await local('Before');await local('Kept black',{blank:true,blankBlack:true});
+ for(const from of [old,0])for(const extra of [{blank:true},{clearText:true}])assert.equal((await send(extra,from)).status,409);
+ let screen=await now();assert.deepEqual([screen.blank,screen.blankBlack],[true,true]);
+ await local('Kept hidden',{blank:true});assert.equal((await send({clearText:true},old)).status,409);screen=await now();assert.equal(screen.blank,true);
+ // Without a base, its next Show from the same old slides is refused too, until it has looked at the screen here.
+ const updated=await local('Local again');assert.equal((await send({blank:true},undefined,updated+500)).status,200);
+ assert.ok(JSON.stringify(await now()).includes('Local again'));
+ assert.equal((await send({},undefined,(await now()).updated+500)).status,409);assert.equal((await now()).blank,true);
+ await request('GET','/api/bridge/live',{headers:auth});assert.equal((await send({},undefined,(await now()).updated+500)).status,200);
+});
+test('A web studio that sends a base never vouches for an older one that does not',async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},now=async()=>(await request('GET','/api/state')).body.live;
+ const unbased=async text=>request('POST','/api/bridge/live',{headers:auth,body:{live:live((await now()).updated+500,text)}});
+ await request('GET','/api/bridge/live',{headers:auth});assert.equal((await unbased('From B')).status,200);
+ const black=await request('POST','/api/state',{headers:{Origin:base},body:{base:(await now()).updated,liveOp:{blank:true,blankBlack:true}}});assert.equal(black.status,200);
+ // Studio A reads the black screen; studio B, the older kind, has not.
+ const seen=(await request('GET','/api/bridge/live?based=1',{headers:auth})).body.live.updated;
+ assert.equal((await unbased('B undoes it')).status,409);assert.equal((await now()).blankBlack,true);
+ // Neither does a Blackout that A sends itself.
+ const show=await request('POST','/api/bridge/live',{headers:auth,body:{base:seen,live:live(Date.now(),'From A')}});
+ assert.equal(show.status,200);assert.equal(show.body.saveState,'saved');
+ const hide=await request('POST','/api/bridge/live',{headers:auth,body:{base:show.body.liveUpdated,live:{...live(Date.now(),'From A'),blank:true,blankBlack:true}}});
+ assert.equal(hide.status,200);assert.equal(hide.body.hideOnly,undefined,'made from the newest screen, so it is taken whole');
+ assert.equal((await unbased('B undoes it')).status,409);assert.equal((await now()).blankBlack,true);
+ await request('GET','/api/bridge/live',{headers:auth});assert.equal((await unbased('B has looked')).status,200);
+});
+test('A web studio Hide is answered at once while the saved screen is locked',{skip:process.platform!=='win32'&&'only Windows refuses to replace an open file'},async()=>{
+ const auth={Origin:hosted,Authorization:'Bearer '+code},seen=(await request('GET','/api/bridge/live',{headers:auth})).body.live.updated;
+ const held=await open(path.join(dataDir,'live.json'),'r');
+ try{
+  const started=Date.now(),hide=await request('POST','/api/bridge/live',{headers:auth,body:{base:seen,live:{...live(Date.now(),'B has looked'),blank:true}}});
+  assert.equal(hide.status,200);assert.equal(hide.body.saveState,'pending');assert.ok(Date.now()-started<700,'answered after '+(Date.now()-started)+' ms');
+ }finally{await held.close();}
+});
 test('A local Blackout is not held up by a web studio Send that is still waiting to be saved',async()=>{
  const auth={Origin:hosted,Authorization:'Bearer '+code};
  await request('GET','/api/bridge/live',{headers:auth});

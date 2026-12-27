@@ -73,7 +73,7 @@ async function start(){
   waitUntilRunning(()=>false).then(running=>{if(running&&open)openWindow();});
   console.log('Wordlight supervisor running. Press Ctrl+C to stop Wordlight.');
   const code=await supervise(cfg);
-  return finish(code,code===0?'Wordlight supervisor ended. Details: '+cfg.logDir:portTaken({why:'another program holds it'}));
+  return finish(code,code===0?'Wordlight supervisor ended. Details: '+cfg.logDir:'Wordlight could not write to its data folder '+cfg.dataDir+' or its log folder '+cfg.logDir+'. Nothing was started.\nCheck that the folder exists, that the disk is not full and that you may write to it, then start Wordlight again.');
  }
 
  let supervisorEnded=()=>false;
