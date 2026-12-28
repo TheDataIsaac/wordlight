@@ -12,7 +12,7 @@ import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
-import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,asksCatalog,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
+import {newSong,editSong,songToText,arrangementText,readSongFile,songFile,captureSong,addCapturedLine,setlistLines,settings,applySettings,cleanSettings,asksCatalog,matchedSlide,foldWords,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
@@ -49,12 +49,14 @@ let saveStatusText=libraryError?'Saved data needs recovery':recoveredLibrary?'Re
 const cachedLive=load('wordlight-live');let live=validLive(cachedLive)?cachedLive:{...snapshot(draft),blank:true};
 // Deck selection mode, universal double-click detector, and the last removed scene.
 let deckSelecting=false,deckSelection=new Set(),lastCardClick=null,removedScene=null;
-let lastIntent={key:'',time:0,x:0,y:0};
+// presses: every click and key. A click, something else, and the same click again is not a double-click, however quick.
+let lastIntent={key:'',time:0,x:0,y:0},presses=0;
+for(const type of ['click','keydown'])document.addEventListener(type,()=>{presses++;},true);
 function dblIntent(key,ev){
  if(!ev||ev.detail===0){lastIntent={key:'',time:0,x:0,y:0};return false;}
  const near=Math.abs(ev.clientX-lastIntent.x)<16&&Math.abs(ev.clientY-lastIntent.y)<16;
- const hit=lastIntent.key===key&&near&&(ev.detail>=2||(ev.timeStamp-lastIntent.time)<550);
- lastIntent=hit?{key:'',time:0,x:0,y:0}:{key,time:ev.timeStamp,x:ev.clientX,y:ev.clientY};
+ const hit=lastIntent.key===key&&near&&presses===lastIntent.presses+1&&(ev.detail>=2||(ev.timeStamp-lastIntent.time)<550);
+ lastIntent=hit?{key:'',time:0,x:0,y:0}:{key,time:ev.timeStamp,x:ev.clientX,y:ev.clientY,presses};
  return hit;
 }
 function resetIntent(){lastIntent={key:'',time:0,x:0,y:0};lastCardClick=null;}
@@ -83,9 +85,48 @@ let graphicsAssets=[],graphicsUpload='logo',graphicsDraft=null,previewBackground
 // The saved graphic being changed in the Graphics window, the name typed for it, and whether the set-up part is open.
 let savedEditing='',savedForm={kind:'logo',name:''},graphicsSetupOpen=null;
 // Previous/Next verse clicks waiting to be applied, and whether a step is running.
-let verseSteps=0,verseStepping=false,verseIntent=0;
+// The Previous/Next verse presses being carried out, or null. A newer choice ends them.
+let verseRun=null;
 let savedSongView='cards';try{const v=localStorage.getItem('wordlight-song-view');if(['cards','compact','split'].includes(v))savedSongView=v;}catch{}
-const songState={source:'all',native:undefined,freeshow:undefined,query:'',category:'',view:savedSongView,highlight:0,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,abort:null,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false,catalog:false,catalogPending:false,catalogBusy:false,catalogError:'',catalogTimer:0,shownFor:''};
+const songState={source:'all',native:undefined,freeshow:undefined,query:'',category:'',view:savedSongView,highlight:0,highlightId:'',highlightMoved:false,justSent:false,items:[],total:0,library:0,categories:null,selected:null,hit:null,peekEntryId:'',peeking:Promise.resolve(),peekRequest:0,lastClick:null,arrangementId:'',error:'',request:0,abort:null,timer:0,captureOpen:false,setlistOpen:false,setlistText:'',setlist:[],splitLoading:false,catalog:false,catalogPending:false,catalogBusy:false,catalogError:'',catalogTimer:0,shownFor:''};
+// Every keyboard shortcut, once. The shortcuts window, the button tooltips and Quick jump's > commands are made from this
+// list, and an entry with run is what the key does, so the help can never say something else (see runShortcut). A key with
+// Ctrl, Alt or F2 works while typing too; any other key works outside typing boxes. Ctrl is also Cmd on a Mac. Entries
+// without run are the keys that depend on where the cursor is. command is the short name after > in Quick jump.
+const SHORTCUT_GROUPS=[['find','Search & Navigation'],['send','Preview & Send'],['live','Live Controls & Safety'],['tools','Show & Tools']];
+const SHORTCUTS=[
+ {id:'bible',group:'find',keys:['Ctrl+F','J'],label:'Bible search',description:'puts the cursor in the Bible box',scope:'Anywhere',command:'b',run:()=>shortcutSearch('passage')},
+ {id:'songs',group:'find',keys:['Ctrl+S'],label:'Song search',description:'puts the cursor in the song box',scope:'Anywhere',command:'s',run:ev=>!!ev&&saveOpenEditor()||shortcutSearch('songs')},
+ {id:'palette',group:'find',keys:['Ctrl+K'],label:'Quick jump',description:'to a verse, song, item or action. Type > for commands',scope:'Anywhere',run:()=>togglePalette()},
+ {id:'results',group:'find',keys:['↑','↓'],label:'Move',description:'through songs, verses, items or the Setup menu',scope:'In a list or its search box'},
+ {id:'leave',group:'find',keys:['Esc'],label:'Leave the box',description:'so single keys work. After sending a song: Esc, then C',scope:'In a typing box'},
+ {id:'heard',group:'find',keys:['L'],label:'Newest verse heard',description:'goes to the preview (Listen)',scope:'Outside typing boxes'},
+ {id:'preview',group:'send',keys:['Enter'],label:'Preview',description:'the marked song or verse. Never sends',scope:'In a search box'},
+ {id:'send',group:'send',keys:['Shift+Enter','Alt+Enter'],label:'Send',description:'the row the cursor is on, or else the preview',scope:'Anywhere'},
+ {id:'add',group:'send',keys:['Ctrl+Enter'],label:'Add the song',description:'to this show for later',scope:'In song search'},
+ {id:'item-next',group:'send',keys:['Alt+↓'],label:'Next item',description:'goes to the preview',scope:'Anywhere',command:'n',run:ev=>shortcutItem(1,ev)},
+ {id:'item-prev',group:'send',keys:['Alt+↑'],label:'Previous item',description:'goes to the preview',scope:'Anywhere',command:'p',run:ev=>shortcutItem(-1,ev)},
+ {id:'version-next',group:'send',keys:['Alt+V','V'],label:'Next Bible version',description:'in the preview. The screen keeps its own',scope:'Anywhere',command:'v',run:()=>shortcutVersion(1)},
+ {id:'version-prev',group:'send',keys:['Alt+Shift+V','Shift+V'],label:'Bible version before',description:'in the preview',scope:'Anywhere',run:()=>shortcutVersion(-1)},
+ {id:'next',group:'live',keys:['Space','→','Page Down'],label:'Next slide',description:'or the next verse at the end of a passage',scope:'Outside typing boxes'},
+ {id:'prev',group:'live',keys:['←','Page Up'],label:'Previous slide',description:'or the verse before',scope:'Outside typing boxes'},
+ {id:'section',group:'live',keys:['1–9','C','P','G','T','E'],label:'Song section',description:'verse, chorus, pre-chorus, bridge, tag, ending',scope:'Outside typing boxes'},
+ {id:'words',group:'live',keys:['F2'],label:'Clear or restore the words',description:'and keep the background',scope:'Anywhere',run:()=>{toggleClearText();}},
+ {id:'hide',group:'live',keys:['Shift+F2','B'],label:'Hide or show the screen',description:'',scope:'Anywhere',run:()=>{toggleBlank();}},
+ {id:'black',group:'live',keys:['Shift+B'],label:'Blackout',description:'solid black, or back',scope:'Outside typing boxes',run:()=>{toggleBlackout();}},
+ {id:'live-only',group:'tools',keys:['Ctrl+O','O'],label:'Live only',description:'on or off. Esc leaves it too',scope:'Anywhere',command:'l',run:()=>shortcutLiveOnly()},
+ {id:'save',group:'tools',keys:['Ctrl+S'],label:'Save',description:'the song or lyric being edited',scope:'In a song editor'},
+ {id:'mark',group:'tools',keys:['M'],label:'Mark this moment',description:'in the service log',scope:'Outside typing boxes',run:()=>{if(!isLocal)return false;markCurrentMoment('');}},
+ {id:'shortcuts',group:'tools',keys:['Ctrl+/','?'],label:'Keyboard shortcuts',description:'this list',scope:'Anywhere',command:'?',run:()=>toggleShortcuts()}
+];
+const shortcutKeys=id=>SHORTCUTS.find(s=>s.id===id).keys.join(' or ');
+// Set when a shortcut or Quick jump has just put something in the preview while the cursor stays elsewhere: Shift+Enter
+// then sends that preview, not the row or search box the cursor happens to be on. Choosing or typing anything clears it.
+// 'version', 'lookup' (a verse heard) and 'song' (from Quick jump) can fail to load: the first Shift+Enter after that says
+// so and sends nothing. quickSong is that song; ready once it has loaded or been dropped.
+let previewAsked=false,heardFailed='',quickSong=null;
+// Where the focus goes back to when each window closes (see dialogs, below), and the last button pressed.
+const dialogFocus=new Map();let lastTrigger=null,liveOnlyReturn=null;
 // How long the typing pauses before a connected song catalog is asked, because each search counts against its hourly limit.
 const CATALOG_WAIT_MS=500;
 const songPreviewCache=new Map();
@@ -98,6 +139,52 @@ function buildScratchDraft(song,arrangementId){
 }
 function previewDraft(){return songScratch?songScratch.draft:draft;}
 function clearSongScratch(){songScratch=null;}
+// Back from a song being looked at to the open item, for anything that is about the item: a send is made from what the
+// preview holds, so without this the song would go instead.
+function leaveSong(){if(songScratch){resetIntent();clearSongScratch();renderPreview();renderDeck();syncSongResultsSelection();paintSongSplit();}}
+// What the operator did last counts. Everything that can still arrive in the preview (a passage, words being searched for,
+// another version, a song, verse steps) is dropped by the next choice, so nothing asked for earlier lands on top of it or is
+// sent in its place. A send that has to wait remembers choice and does not go if it has moved on. keepVersion: another
+// version of the open passage goes on loading when only another verse of it is picked. A song marked in an empty song box is
+// no longer the last thing chosen either, so Shift+Enter there is about the preview again. keepMark: it is that song. The
+// same goes for a verse marked in the list of verses found.
+let songAsked=null,songAdding=null;
+// Songs on their way into the show. Those the search box was changed for are given up.
+const addingSongs=()=>songAdding?.choice===choice&&[...songAdding.songs].some(s=>s.still());
+// songSearch: a song being searched for or added, before anything of it is on its way to the preview.
+let choice=0,wordSearch=0,songSearch=0,movesHeld=null;
+const FINDING_PASSAGE='Still finding that passage. Press again in a moment.',FINDING_SONG='Still finding that song. Press again in a moment.',STILL_LOADING='Still loading. It goes on screen as soon as it is here.',STILL_ADDING='Still loading. It is added as soon as it is here.',STILL_UNREAD='Still loading. Its words have to be checked before it is sent.';
+const CHOSE_ELSE='something else was chosen while it was loading.',TYPED_ON='the song search was changed while it was loading.';
+function newChoice({keepVersion=false,keepMark=false}={}){
+ choice++;verseRun=null;movesHeld?.free();
+ if(!keepVersion||!versionLoad?.stay){
+  const busy=lookupBusy;++lookupId;lookupBusy=false;versionLoadToken++;versionLoad=null;
+  if(busy){renderVerseNavigation();const status=$('#lookupStatus');if(status)status.textContent='';}
+ }
+ versionFailed='';failedWant=null;++verseSearchId;wordSearch=0;songSearch=0;
+ if(verseSearch?.busy){verseSearch=null;paintVerseResults();}
+ dropSongPeek();
+ if(!keepMark)dropMark();
+ if(verseMark>=0)markVerse(-1);
+}
+function dropMark(unless=''){if(songState.highlightMoved&&songState.highlightId!==unless&&!songState.query.trim()){markSong(0,false);syncSongResultsSelection();}}
+// The slide the preview shows, whatever put it there.
+function previewKey(){const active=previewDraft(),deck=deckFor(active);return deckKey()+'|'+(songScratch?.entryId||'')+'|'+((deck.find(s=>s.id===active.previewId)||deck[0])?.id||'');}
+// base is the screen as it was at the press. If something newer has gone up since, or is on its way there, a send that was
+// dropped has nothing to say.
+const newerHere=base=>!!(moving||goingUp||verseRun)||lastMade?.turn>base.turn||hiddenAt>base.pressed;
+function nothingSent(why,base){if(hiddenAt>base.pressed&&hideWarned())return false;if(![CHOSE_ELSE,TYPED_ON].includes(why)||!newerHere(base)&&unchanged(base))toast('Nothing was sent: '+why);return false;}
+// found is false when a lookup was dropped. With a newer one on its way, that one has the say.
+function sayDropped(found,base){if(found===false&&!lookupBusy)nothingSent(CHOSE_ELSE,base);}
+// A song still on its way to the preview is dropped, so it cannot land in front of the scripture asked for since.
+function dropSongPeek(){++songState.peekRequest;songState.peekBusy=null;if(songState.splitLoading){songState.splitLoading=false;paintSongSplit();}}
+// The passage is sent instead: a song being searched for or opened is given up.
+function dropSong(){if(songSearch||addingSongs())newChoice({keepVersion:true});dropSongPeek();}
+// Typing or going through the results drops a song from Quick jump that is still loading. A song being sent goes on.
+function dropQuickSong(){if(quickSong&&!quickSong.ready)dropSongPeek();}
+// Every change to the song search counts, so typing it back to what it was does not bring a dropped send back.
+// A song being added with its own button is not from the search box, so it goes on.
+function songSearchChanged(){songState.edits=(songState.edits||0)+1;if(songAsked?.choice===choice){songSearch=0;if(songAsked.hit&&songState.peekBusy)dropSongPeek();}}
 function refreshScratchLook(){if(!songScratch)return;const prev=songScratch.draft.previewId;songScratch.draft=buildScratchDraft(songScratch.song,songScratch.arrangementId);songScratch.draft.previewId=prev;}
 // The song being captured, and the chain of library saves so they reach the laptop in order.
 const capture={entryId:'',saving:Promise.resolve()};
@@ -131,6 +218,8 @@ let stateFetchGen=0;
 // Hide, Blackout and Clear words are the safety presses. One that got no answer waits here (see hideUnanswered), and it may
 // cut off the live changes still on their way.
 let pendingHide=null,hideTimer=null,hideDeadline=null,screenIntent=0,hideToast=false,hideAt=0,inputAt=0;
+// When the last of them was pressed, answered or not: a slide asked for before that never goes up after it.
+let hiddenAt=0;
 for(const name of ['keydown','pointerdown','click'])document.addEventListener(name,()=>{inputAt=performance.now();},true);
 const publishing=new Set();
 // Timers run on the companion's clock. On the church laptop, which drives Wordlight on another computer, clockOffset is
@@ -172,7 +261,8 @@ let channel;try{channel=new BroadcastChannel('wordlight-screen-v1');channel.onme
 const tellOtherTabs=()=>channel?.postMessage({type:'live',live,sessionId:isLocal?lastServerSessionId:''});
 // A message shows long enough to read (longer for longer text). {sticky:true} keeps it until closed, for problems the
 // operator must act on; {action:{label,run}} adds a button.
-function toast(text,opts={}){if(!text)return;const dialog=document.querySelector('dialog[open]');if(dialog){let feedback=dialog.querySelector('.dialog-feedback');if(!feedback){feedback=document.createElement('p');feedback.className='dialog-feedback';feedback.setAttribute('role','status');dialog.append(feedback);}feedback.textContent=text;}
+// What a Hide stopped says so, but not over the warning that this Hide has not got through.
+function toast(text,opts={}){if(!text||hideWarned()&&(text.includes(STOPPED)||text.startsWith(SEND_STOPPED)))return;const dialog=document.querySelector('dialog[open]');if(dialog){let feedback=dialog.querySelector('.dialog-feedback');if(!feedback){feedback=document.createElement('p');feedback.className='dialog-feedback';feedback.setAttribute('role','status');dialog.append(feedback);}feedback.textContent=text;}
  const box=$('#toast'),hide=()=>box.classList.remove('visible','sticky'),said=document.createElement('span');said.className='toast-text';said.textContent=said.title=text;box.replaceChildren(said);
  if(opts.action){const b=document.createElement('button');b.className='toast-action';b.textContent=opts.action.label;b.onclick=()=>{hide();opts.action.run();};box.append(b);}
  if(opts.sticky){const x=document.createElement('button');x.className='toast-close';x.setAttribute('aria-label','Close message');x.textContent='×';x.onclick=hide;box.append(x);}
@@ -180,11 +270,69 @@ function toast(text,opts={}){if(!text)return;const dialog=document.querySelector
  // Pointing at a message keeps it, so it can be read to the end; it goes shortly after the pointer leaves.
  const hideIn=ms=>{clearTimeout(toastTimer);if(!opts.sticky)toastTimer=setTimeout(hide,ms);};
  box.onmouseenter=()=>clearTimeout(toastTimer);box.onmouseleave=()=>hideIn(1800);
- if(!box.matches(':hover'))hideIn(Math.max(4000,1500+60*text.length));}
+ if(!box.matches(':hover'))hideIn(Math.max(opts.ms||4000,1500+60*text.length));}
 // A message about something the operator has just changed again, or that a window now covers, goes at once. One that
 // stays until closed is left alone.
 function dismissToast(){const box=$('#toast');if(box&&!box.classList.contains('sticky')){clearTimeout(toastTimer);box.classList.remove('visible');}}
-if(!isOutput)document.addEventListener('beforetoggle',ev=>{if(ev.newState==='open'&&ev.target.tagName==='DIALOG')dismissToast();},true);
+// Where the focus is, kept in a way that finds the same control again after that part of the page has been drawn again.
+function focusSpot(el=document.activeElement){
+ if(!el?.dataset||el===document.body||el===document.documentElement)return null;
+ const {slideArrows,...data}=el.dataset;return {el,id:el.id,data,setup:!!el.closest('#setupMenu .setup-list')};
+}
+// Whether the operator can see it. A choice in a closed menu still has a size and a place in Chrome, so its size cannot
+// say; it takes no focus either.
+const isShown=el=>el.checkVisibility?el.checkVisibility():el.getClientRects().length>0;
+function findSpot(spot){
+ const usable=el=>!!el?.isConnected&&!el.disabled&&isShown(el);if(!spot)return null;
+ if(usable(spot.el))return spot.el;
+ // A choice in the Setup menu goes away with the menu, so the menu's own button stands for it.
+ if(spot.setup)return $('#setupMenu>summary');
+ const same=spot.id&&document.getElementById(spot.id);if(usable(same))return same;
+ const kind=['action','slide','tab','listen'].find(k=>spot.data[k]);if(!kind)return null;
+ const all=[...document.querySelectorAll('[data-'+kind+']')].filter(el=>el.dataset[kind]===spot.data[kind]&&usable(el));
+ return all.find(el=>Object.entries(spot.data).every(([k,v])=>el.dataset[k]===v))||(kind==='action'?all[0]:null)||null;
+}
+// A search box gets its text selected as well, so the next words typed replace it.
+function returnFocus(spot){const el=findSpot(spot);if(!el)return false;if(!focusSearch(el.id))el.focus({preventScroll:true});return document.activeElement===el;}
+// Does something that may draw the page again, and leaves the cursor where it was.
+function keepingFocus(work){
+ const spot=focusSpot(),armed=document.activeElement?.dataset?.slideArrows,done=work(),now=document.activeElement;
+ // In a search box the left and right arrows and Esc go on doing what they did before.
+ if(spot&&(!now||now===document.body)){
+  const sent=songState.justSent;
+  if(returnFocus(spot)){if(armed)armSearchArrows(document.activeElement);else disarmSearchArrows(document.activeElement);}
+  songState.justSent=sent;
+ }
+ return done;
+}
+// Every window opens on the first thing to use in it, never on its × button, which stays one Tab away. A window that is
+// only read opens on its title. Closing it puts the focus back on the control that opened it.
+const DIALOG_FOCUS={songDialog:'#songTitle',timerDialog:'#timerMinutes',lyricDialog:'#lyricWords',pickerDialog:'#pickerFilter',versionsDialog:'#versionsSearch',stageDialog:'#stageMessageText',serviceLogDialog:'#slogDate',templateDialog:'#tplField0',paletteDialog:'#paletteQuery'};
+function aimDialogFocus(d){
+ for(const old of d.querySelectorAll('[data-aimed]')){old.removeAttribute('autofocus');delete old.dataset.aimed;}
+ let el=DIALOG_FOCUS[d.id]&&d.querySelector(DIALOG_FOCUS[d.id]);
+ if(!el||el.disabled||el.closest('[hidden]')){el=d.querySelector('h2');if(el)el.tabIndex=-1;}
+ if(el){el.setAttribute('autofocus','');el.dataset.aimed='';}
+}
+const openDialogs=()=>[...document.querySelectorAll('dialog[open]')];
+if(!isOutput){
+ document.addEventListener('click',ev=>{lastTrigger=focusSpot(ev.target.closest?.('button,a,summary'));},true);
+ document.addEventListener('keydown',()=>{lastTrigger=null;},true);
+ document.addEventListener('beforetoggle',ev=>{
+  const d=ev.target;if(ev.newState!=='open'||d.tagName!=='DIALOG')return;
+  dismissToast();aimDialogFocus(d);
+  // Quick jump looks after its own.
+  if(d.id!=='paletteDialog')dialogFocus.set(d,focusSpot()||lastTrigger);
+ },true);
+ document.addEventListener('close',ev=>{
+  const d=ev.target;if(d.tagName!=='DIALOG'||d.open||!dialogFocus.has(d))return;
+  const spot=dialogFocus.get(d),now=document.activeElement;dialogFocus.delete(d);
+  if(now&&now!==document.body&&isShown(now))return;
+  const under=openDialogs(),back=findSpot(spot);
+  if(back&&(!under.length||under.some(o=>o.contains(back))))back.focus({preventScroll:true});
+  else under.at(-1)?.querySelector('h2')?.focus();
+ },true);
+}
 // The browser copy of the library is written at most every quarter second while typing (one write instead of one
 // per key, which a large library would make slow), and at once when the page is hidden or closed.
 let browserSaveTimer=null;
@@ -225,8 +373,10 @@ function streamLostSoon(){if(!isOutput&&!streamLost&&!streamLostTimer)streamLost
 function setSaveStatus(text){saveStatusText=text;const el=$('#saveStatus');if(el)el.textContent=text;}
 // Output pages need only the screen on air, not the library.
 const stateUrl=()=>isOutput?'/api/state?only=live':'/api/state';
-async function apiWrite(data,signal){const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:signal?AbortSignal.any([AbortSignal.timeout(5000),signal]):AbortSignal.timeout(5000)});if(!r.ok)throw Object.assign(new Error('Could not save to the local app.'),{status:r.status,detail:await r.json().catch(()=>null)});return r.json();}
-function cacheLive(){try{localStorage.setItem('wordlight-live',JSON.stringify(live));}catch{}}
+// This page, so that Wordlight knows its changes of the screen from anyone else's.
+const STUDIO=Date.now().toString(36)+Math.random().toString(36).slice(2);
+async function apiWrite(data,signal){const r=await fetch('/api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,studio:STUDIO}),signal:signal?AbortSignal.any([AbortSignal.timeout(5000),signal]):AbortSignal.timeout(5000)});if(!r.ok)throw Object.assign(new Error('Could not save to the local app.'),{status:r.status,detail:await r.json().catch(()=>null)});return r.json();}
+function cacheLive(){screenSince();try{localStorage.setItem('wordlight-live',JSON.stringify(live));}catch{}}
 // Another tab's copy is taken only when newer: each open page passes on the same screen, which is already shown here. With
 // Wordlight on this computer its live stream is the one to follow; another tab counts only while that stream is down, and
 // only if it follows the same run of Wordlight (one left on the run before a restart must not bring its slide back).
@@ -254,20 +404,39 @@ function startGettingStarted(){
  });
 }
 // Verse listening (local studio): a suggestion previews like a typed reference, and a double-click sends it.
-let listeningHooked=false;
+let listeningHooked=false,heardRequest=0;
 function startListeningHooks(){
  if(listeningHooked||isOutput)return;listeningHooked=true;
  setupListening({toast,
-  preview:reference=>lookupPassage(0,{reference,fromResult:true}),
+  preview:previewHeard,
   // Always looked up again before sending, so a double-click sends that verse, never whatever slide happens to be
   // selected (a word study, say). A newer lookup replaces the first click's one, which then returns false.
-  send:async reference=>{const base=live.updated;if(!await lookupPassage(0,{reference,fromResult:true}))return;const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));}});
+  send:reference=>sendReference(reference)});
+}
+// A verse heard takes the preview over from any song there at once, so Shift+Enter pressed while it loads waits for it.
+async function previewHeard(reference){
+ dropSongPeek();
+ leaveSong();
+ previewAsked='lookup';heardFailed='';
+ const mine=++heardRequest,found=await lookupPassage(0,{reference,fromResult:true});
+ if(mine===heardRequest&&found===undefined)heardFailed=reference;
+ return found;
+}
+// The choice a passage being looked up is sent for as soon as it is here.
+let sendingFound=0;
+function toSend(lookup){holdMoves(lookup);const mine=sendingFound=choice;return lookup.finally(()=>{if(sendingFound===mine)sendingFound=0;});}
+async function sendReference(reference,base=screenNow()){return sendFound(lookupPassage(0,{reference,fromResult:true}),base);}
+// Sends what a lookup has put in the preview. It is only true when nothing newer was chosen while it loaded.
+async function sendFound(lookup,base){
+ const found=await toSend(lookup);if(!found){sayDropped(found,base);return false;}
+ return !!(await sendScreen(currentSnapshot(),base,sendInfo(previewDraft())));
 }
 // After a send with no answer: shows what the companion really has on screen, or says that it cannot be reached.
 async function checkScreen(){
- if(!$('#offlineBanner'))toast('No answer from Wordlight yet. Checking what is on screen…',{sticky:true});
+ if(!hideWarned())clearHideToast();
+ if(!$('#offlineBanner')&&!hideWarned())toast('No answer from Wordlight yet. Checking what is on screen…',{sticky:true});
  setOffline(true,300);
- if(await reconcileWithCompanion())toast('Wordlight answered. The live view shows what is on screen now.');else setOffline(true);
+ if(await reconcileWithCompanion()){if(!hideWarned())toast('Wordlight answered. The live view shows what is on screen now.');}else setOffline(true);
 }
 // A browser opens only a few connections to Wordlight at once, so a Hide must not queue behind slow ones. Song searches
 // are dropped at once (and run again afterwards), and so is a save of the shows, which is safe in this browser and goes
@@ -289,11 +458,15 @@ function forgetHide(){
  clearTimeout(hideTimer);clearTimeout(hideDeadline);hideTimer=hideDeadline=null;
 }
 function sayHide(text,opts={}){toast(text,{sticky:true,...opts});hideToast=!!(opts.sticky??true);}
-function clearHideToast(){if(!hideToast)return;hideToast=false;const box=$('#toast');if(/^(Hide|Clear words|The screen changed before)/.test(box?.textContent||''))box.classList.remove('visible','sticky');}
-// from is the screen it was pressed on.
-function hideUnanswered(next,from){
+const hideTold=()=>{const box=hideToast&&$('#toast');return box&&box.classList.contains('visible')&&/^(Hide|Clear words|The screen changed before)/.test(box.textContent)?box.textContent:'';};
+// "Retrying" is no longer true once a newer press has given up the Hide, so other messages may take its place.
+function hideWarned(){const told=hideTold();return !!told&&(!!pendingHide||!!hiding||!told.includes('retrying…'));}
+function clearHideToast(){if(hideTold())$('#toast').classList.remove('visible','sticky');hideToast=false;}
+// from is the screen it was pressed on. over: what a Show makes that is still on its way, and that this Hide takes back. It may get
+// there yet, so then a screen that is hidden is not enough: Wordlight must have the Hide.
+function hideUnanswered(next,from,over=null){
  const clear=!next.blank,name=clear?'Clear words':'Hide';
- pendingHide={clear,name,blankBlack:!!next.blankBlack,live:from,at:Date.now(),ctrl:new AbortController(),sending:false};
+ pendingHide={clear,name,blankBlack:!!next.blankBlack,live:from,over,at:Date.now(),pressed:hiddenAt,ctrl:new AbortController(),sending:false};
  sayHide(name+' not confirmed yet — retrying…');setOffline(true,300);
  hideDeadline=setTimeout(()=>{forgetHide();sayHide(name+' did NOT reach the screen — check Wordlight connection.');},HIDE_RETRY_MS);
  retryHide();
@@ -304,90 +477,109 @@ async function retryHide(){
  if(pendingHide===want)hideTimer=setTimeout(retryHide,1500);
 }
 // What the audience reads: a timer, graphic or lower third changed meanwhile leaves it the same screen.
+const SCREEN_HIDDEN='The screen is hidden. Press B to bring it back.';
+const SCREEN_CHANGED='The screen just changed. Check it and press again.';
 const sameScreen=(a,b)=>a===b||a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&!!a.clearText===!!b.clearText&&sameDeck(a,b);
 // Called each time Wordlight has said what is really on screen.
 async function settlePendingHide(){
  const want=pendingHide;if(!want||want.sending)return;
- if(live.blank&&(live.blankBlack||!want.blankBlack)){forgetHide();sayHide('The screen is hidden.',{sticky:false});return;}
- if(want.clear&&live.clearText){forgetHide();sayHide('The words are cleared.',{sticky:false});return;}
- if(!sameScreen(want.live,live)){forgetHide();sayHide('The screen changed before the '+(want.clear?'words were cleared':'hide reached it')+'. Check it and press again.');return;}
- want.sending=true;const base=Number(live.updated||0);
- try{await apiWrite({liveOp:{base,updated:Math.max(Date.now(),base+1),...(want.clear?{clearText:true}:{blank:true,blankBlack:want.blankBlack})},base,deferSave:true,clientNow:serverNow()},want.ctrl.signal);}
+ if(!want.over&&live.blank&&(live.blankBlack||!want.blankBlack)){forgetHide();sayHide('The screen is hidden.',{sticky:false});return;}
+ if(!want.over&&want.clear&&live.clearText){forgetHide();sayHide('The words are cleared.',{sticky:false});return;}
+ if(!sameScreen(want.live,live)&&!(want.over&&sameScreen(want.over,live))){forgetHide();sayHide('The screen changed before the '+(want.clear?'words were cleared':'hide reached it')+'. Check it and press again.');return;}
+ want.sending=true;const from=live,since=screenSince(),base=Number(live.updated||0);let answer;
+ try{answer=await apiWrite({liveOp:{base,updated:Math.max(Date.now(),base+1),...(want.clear?{clearText:true}:{blank:true,blankBlack:want.blankBlack})},base,hidden:want.pressed,deferSave:true,clientNow:serverNow()},want.ctrl.signal);}
  catch{return;}finally{want.sending=false;}
+ if(!answer.superseded)want.over=null;
+ if(!answer.superseded&&answer.updated)turnedInto(from,answer.updated,want.clear?{...from,clearText:true}:{...from,blank:true,blankBlack:want.blankBlack,clearText:false},since);
  if(pendingHide===want)reconcileWithCompanion();
 }
-async function publish(next,base){
+// hide: a Hide, Blackout or Clear words press, which counts as a change even if the screen is already like that.
+// show: the parts of a Show. They are sent even if the screen is shown as far as this studio knows, so that Wordlight says so
+// if a Hide that was called back has got there after all.
+// asked: the number of the screen when this was pressed. Wordlight refuses it if anyone else has changed the screen since then.
+// shown: when something that shows the screen was pressed. Wordlight refuses a Hide pressed before it that gets there after it.
+// stepped: when a step was pressed. It brings cleared words back, so Clear words pressed before it is refused in the same way.
+async function publish(next,base,{marksSong=false,hide=null,show=null,asked,shown,stepped}={}){
+ // made: the screen as this send makes it, whatever has gone up since (see stillUp).
+ let made=null;
  next.timer=cleanTimer(next.timer||live.timer);next.lowerThird=cleanLowerThird(next.lowerThird||live.lowerThird);next.graphics=cleanGraphics(next.graphics||live.graphics);next.standby=cleanStandby(next.standby!==undefined?next.standby:live.standby);next.blankBlack=next.blank?!!(next.blankBlack!==undefined?next.blankBlack:false):false;next.clearText=next.blank?false:!!next.clearText;next.updated=Math.max(Date.now(),Number(live.updated||0)+1);
  // Small live changes (next slide, hide/show, timer, lower third, graphics, lit words) travel as a tiny delta op
  // instead of serializing and uploading the entire slide deck.
  const liveOp=isLocal&&base!==undefined?diffLiveOp(live,next):null,madeFrom=Number(live.updated||0),from=live,session=lastServerSessionId;
  // The safety presses, on the slide that is up: they go in front of everything else.
  const sameSlide=base!==undefined&&next.slides===live.slides&&next.index===live.index;
- const hides=sameSlide&&next.blank&&(!live.blank||next.blankBlack&&!live.blankBlack),clears=sameSlide&&!next.blank&&!live.blank&&next.clearText&&!live.clearText,urgent=hides||clears;
+ const hides=sameSlide&&next.blank&&(hide||!live.blank||next.blankBlack&&!live.blankBlack),clears=sameSlide&&!next.blank&&!live.blank&&next.clearText&&(hide||!live.clearText),urgent=hides||clears;
+ if(liveOp&&show&&!show.blank)Object.assign(liveOp,show);
+ if(liveOp&&hide)Object.assign(liveOp,next.blank?{blank:true,blankBlack:next.blankBlack}:{clearText:true});
  // A timer, graphic or lower third leaves a Hide being retried alone. Anything else done to the screen replaces it.
+ let screenToo=false;
  if(isLocal&&(!liveOp||urgent||['index','blank','blankBlack','clearText'].some(part=>liveOp[part]!==undefined))){
   // Asked for before the Hide and only now ready (a verse that was loading): the Hide came last, so it stands.
   if(hideAt&&!urgent&&inputAt<=hideAt)return false;
   // A Hide still being tried takes the words off as well, so Clear words does not replace it.
-  if(clears&&pendingHide&&!pendingHide.clear)return false;
-  forgetHide();
+  if(clears&&pendingHide&&!pendingHide.clear){hiddenAt=performance.now();return false;}
+  forgetHide();screenToo=true;
  }
- const intent=screenIntent;if(urgent){if(isLocal)hideAt=performance.now();freeConnections();}
+ // A Show that goes back to the standby screen waited first: it counts from its press, so what was pressed since still goes.
+ const intent=screenIntent;if(urgent){hiddenAt=show?Math.max(hiddenAt,shown):performance.now();if(isLocal)hideAt=hiddenAt;freeConnections();}
  if(!liveOp){
   const size=JSON.stringify(next).length,mb=n=>(n/1e6).toFixed(1)+' MB';
   if(isLocal&&size>24e6){toast('This deck is too large to send ('+mb(size)+'; the companion accepts 24 MB). Split it into scenes. The screen is unchanged.');return false;}
   if(!isLocal&&pairing&&size>9.5e6)toast('This deck ('+mb(size)+') is over the 10 MB bridge limit, so the OBS companion will not get it. Split it into scenes.');
  }
  // The web studio holds its own screen: a send that waited (a lookup, a song) is dropped if the screen changed meanwhile.
- if(!isLocal&&base!==undefined&&Number(live.updated||0)!==Number(base)){toast('The screen just changed. Check it and press again.');return false;}
+ if(!isLocal&&base!==undefined&&Number(live.updated||0)!==Number(base)){toast(SCREEN_CHANGED);return false;}
  if(isLocal){
   // A send that takes longer than usual (a busy computer) shows "sending…" by LIVE, so the operator waits for it
   // instead of pressing again.
   let answer;const slow=setTimeout(()=>document.body.classList.add('live-sending'),400);
-  const request={ctrl:new AbortController(),at:performance.now()};if(!urgent)publishing.add(request);
-  try{answer=await apiWrite({...(liveOp?{liveOp}:{live:next}),...(base!==undefined?{base}:{}),...(urgent?{deferSave:true}:{}),clientNow:serverNow()},request.ctrl.signal);localReachable=true;}catch(err){
+  const request={ctrl:new AbortController(),at:performance.now(),screen:next};if(!urgent)publishing.add(request);if(hide)hide.ctrl=request.ctrl;
+  try{answer=await apiWrite({...(liveOp?{liveOp}:{live:next}),...(base!==undefined?{base}:{}),...(asked!==undefined?{asked}:{}),...(shown?{shown}:{}),...(stepped?{stepped}:{}),...(hide?{hidden:hiddenAt}:{}),...(urgent?{deferSave:true}:{}),clientNow:serverNow()},request.ctrl.signal);localReachable=true;}catch(err){
    // Cut off by a Hide, which now decides what the screen shows.
-   if(request.ctrl.signal.aborted){if(!liveOp&&!pendingHide)toast('That send was stopped so the screen could hide first. Send it again.');return false;}
+   if(request.ctrl.signal.aborted){if(!liveOp&&!pendingHide)toast(SEND_STOPPED);return false;}
    // Wordlight answered and said no: say why, not that it is disconnected.
    if(err.status){toast('Not sent: '+(err.detail?.error||'Wordlight could not take this slide.')+' The screen is unchanged.',{sticky:true});return false;}
    // No answer: the slide may or may not have gone up, so the screen itself is asked before anything is said about it.
    localReachable=false;setStreamLost(true);
-   if(urgent&&intent===screenIntent)hideUnanswered(next,from);else checkScreen();
+   if(urgent&&intent===screenIntent)hideUnanswered(next,from,hide?.over);else checkScreen();
    return false;}
   finally{clearTimeout(slow);publishing.delete(request);document.body.classList.remove('live-sending');}
-  clearHideToast();if(intent===screenIntent)hideAt=0;
+  // A timer or lower third that got through says nothing about a Hide, and nor does a slide sent before it: the warning stays.
+  if(!pendingHide&&screenToo&&intent===screenIntent){clearHideToast();hideAt=0;}
   // Wordlight restarted while this was on its way, so the answer is about a screen that is gone.
-  if(session&&session!==lastServerSessionId){if(urgent)hideUnanswered(next,from);else checkScreen();return false;}
-  if(answer.superseded){toast('The screen just changed. Check it and press again.');reconcileWithCompanion();return false;}
+  if(session&&session!==lastServerSessionId){if(urgent)hideUnanswered(next,from,hide?.over);else checkScreen();return false;}
+  if(answer.superseded){if(hiddenAt<=request.at)toast(SCREEN_CHANGED);reconcileWithCompanion();return false;}
   if(answer.updated)next.updated=answer.updated;
   if(answer.liveOp?Number(live.updated||0)===answer.liveOp.base:answer.base===madeFrom){
    // Taken as the companion made it, on its own clock.
-   if(answer.liveOp)next=applyLiveOp(live,answer.liveOp)||next;else if(answer.timer)next.timer=answer.timer;
+   if(answer.liveOp)next=applyLiveOp(live,answer.liveOp)||next;else{if(answer.timer)next.timer=answer.timer;if(answer.lowerThird)next.lowerThird=cleanLowerThird(answer.lowerThird);}
   }else if(answer.base!==undefined){
    // Another change went in just before this one, such as a timer from the phone. The companion has them together; the
    // live stream may have brought that here already.
    if(Number(live.updated||0)<Number(answer.updated))await reconcileWithCompanion();
-   next=live;
+   made=next;next=live;
   }
   if(answer.saveFailed)showSaveProblem(true);
  }
  // The live stream may already have delivered something newer, such as a phone tap made in the same moment.
  if(Number(next.updated)>=Number(live.updated||0)){live=next;if(isLocal)lastSyncedLive=Number(next.updated||0);stateFetchGen++;cacheLive();tellOtherTabs();}
- if(!isOutput)songWentLive();
+ if(!isOutput)songWentLive(!marksSong);
  if(isOutput)renderOutput();else {renderLive();syncDeckLivePin();}paintTimers();
  // The web studio's presentation window always has the new screen. OBS counts only when the paired companion
  // accepted it; the answer decides what the studio says.
  if(!isLocal&&!isOutput){
-  if(!pairing)return {obs:'none'};
+  if(!pairing)return {obs:'none',live:next};
   // The Send is owed from the moment it starts, so a status poll meanwhile cannot replace it with the old screen,
   // and a late answer to an older Send cannot clear a newer one.
-  const sent=live;pendingLive=sent;pendingAt=performance.now();latestSend=sent;
+  const sent=live,went=performance.now();pendingLive=sent;pendingAt=performance.now();latestSend=sent;
   const result=await bridge.push(sent,{urgent});
-  if(!settleBridgeSend(sent,result))return {obs:'superseded'};
-  return {obs:result.state==='connected'?'sent':'failed'};
+  if(!settleBridgeSend(sent,result))return {obs:'superseded',live:next,went};
+  return {obs:result.state==='connected'?'sent':'failed',live:next,went};
  }
- return {obs:isLocal?'sent':'none'};
+ return {obs:isLocal?'sent':'none',live:made||next};
 }
+// Whether the screen is still as this send left it. Its answer can come late, after the phone has moved on.
+const stillUp=sent=>!!sent&&sameScreen(live,sent.live);
 // The companion's answer to a Send from the web studio. False when a newer Send has started meanwhile: that one's answer
 // decides the status and the message, not this one.
 function settleBridgeSend(sent,result){
@@ -411,6 +603,118 @@ function sentMessage(what,sent){
  if(sent?.obs==='superseded')return '';
  return 'Presentation updated. OBS send failed: '+companionText().split(' · ')[0]+'.';
 }
+// What a send puts on screen, read from its own slides before the send is awaited, because the operator may open something
+// else while it is on its way. The label names the words themselves (the reference, the song or the slide's heading), never
+// the item they sit in. whole: a passage sent from its first verse is named in full, John 14:1–3.
+function sendInfo(active,id=active.previewId,whole=true){
+ const deck=deckFor(active),slide=deck.find(s=>s.id===id)||deck[0],song=slide?.song;
+ if(!slide)return {label:'Slide',songTitle:'',songEntryId:'',songId:''};
+ if(song)return {label:song.title,songTitle:song.title,songEntryId:song.entryId,songId:song.songId||''};
+ const first=whole&&slide.type==='passage'&&deck.find(s=>s.type==='passage')===slide;
+ return {label:slide.type==='passage'?formatRef(first&&active.reference||slide.reference||slide.title):slide.title||'Slide',songTitle:'',songEntryId:'',songId:''};
+}
+// The slides this studio puts up go one at a time, in the order they were pressed, and each has a number. A send may have to
+// wait first (for a passage or a song), and the screen may be another one by then. It still goes if that is what was pressed
+// before it; a change pressed after it, or made somewhere else, is newer and stands. The web studio holds its own screen,
+// which changes at once, so nothing waits there.
+let turn=0,goingUp=null,lastMade=null;const onWay=new Set(),screenAfter=new Map();
+// The last screens that a Show here, or a Hide tried again, has made of another. What was asked for on the one before goes on
+// from the one after. showing: a Show from the press (at) to its answer. It is on its way to Wordlight once it has a screen.
+// since: when the one before had come up. What was asked for earlier than that, on the same slide, was before something else.
+let showing=null;const turned=[],turnedInto=(from,at,screen,since=0)=>{turned.push({from,at,screen,since,when:performance.now()});if(turned.length>20)turned.shift();};
+let screenUp=live,upSince=0;
+const screenSince=()=>{if(!sameScreen(live,screenUp))upSince=performance.now();screenUp=live;return upSince;};
+// A step leaves a hidden screen hidden (but brings cleared words back), so a Hide pressed just before it still counts as just pressed (see comingUp).
+// Something asked for before that Hide and only now ready to go (a passage that was loading) is given up, so it is not newer either.
+const nextTurn=(step,pressed=performance.now())=>{const on=hiding?.turn===turn&&(step&&hiding.hide.blank||pressed<hiding.at);turn++;if(on)hiding.turn=turn;return turn;};
+// The screen as it is at a press. A timer, lower third or graphic changed while something is going up gives the screen that
+// goes from another number, so that one is kept with it.
+const screenNow=()=>{for(const x of onWay)if(x.from&&sameScreen(live,x.screen))x.from.add(live.updated);const now=performance.now();return {at:live.updated,screen:live,turn,pressed:now,seen:Math.max(now,screenSince())};};
+// The screen that press is about: the one it was made at, or what the changes pressed before it have made of that.
+function screenFor(base){
+ for(let last=base,since=base.seen;;){
+  const made=screenAfter.get(last.at);if(made?.turn<=base.turn){last=made;since=Math.max(since,made.when);continue;}
+  const next=turned.find(x=>x.when>since&&x.since<=since&&sameScreen(last.screen,x.from));if(next){last=next;since=next.when;continue;}
+  return showing?.screen&&showing.since<=since&&sameScreen(last.screen,showing.from)&&sameScreen(live,showing.screen)?{at:live.updated,screen:live}:last;
+ }
+}
+// Its number, for the companion to compare: a timer or a graphic changed since is not another slide. The web studio compares here.
+const baseFor=base=>{const last=screenFor(base);return !isLocal&&sameScreen(live,last.screen)&&!(lastMade?.turn>base.turn)?live.updated:last.at;};
+// Whether only this studio has changed the screen since that press. Steps that waited then have gone up after it.
+const stillOurs=base=>sameScreen(live,screenFor(base).screen)||lastMade?.turn>base.turn&&sameScreen(live,lastMade.screen);
+// A step pressed after a Show that is not answered yet waits for it, and goes on from the screen it makes. False if that is no longer up.
+async function afterShow(pressed){
+ const show=isLocal&&showing;if(!show||!show.screen&&pressed<show.at)return true;
+ const base=screenNow();await show.done;return stillOurs(base);
+}
+// Whether a send pressed then may still go.
+const unchanged=base=>{const ways=[...onWay];return !ways.some(x=>x.turn>base.turn)&&(ways.length>0||sameScreen(live,screenFor(base).screen));};
+// pressed: when it was asked for. A Hide pressed since then came last, so it stands, also over what is still waiting when the
+// Hide is given up for a newer press. That press does not depend on what came before the Hide: it goes on from the screen as it is.
+// shows: whether it shows a hidden screen, asked when it goes. A step does not.
+function goAfter(go,pressed,step=false,shows=()=>!step){
+ const before=isLocal&&goingUp,mine=goingUp={turn:nextTurn(step,pressed),pressed};onWay.add(mine);
+ // Asked for after a Hide that is being tried again, which must not get in front of it while it waits.
+ if(before&&pressed>hiddenAt)forgetHide();
+ const done=(async()=>{
+  try{
+   if(before)await before.done;
+   if(isLocal&&hiding&&pressed>=hiddenAt)await hideDone(shows);
+   // A Show in front of it, unless that waits for this: it waits for the steps pressed before it. Nothing is waited for after
+   // this, so the two never go at the same time.
+   if(isLocal&&showing&&(showing.screen||!step&&pressed>=showing.at))await showing.done;
+   // The numbers of the screen it goes from: two if a timer or a graphic was changed on it after this studio made it.
+   const was=live.updated;mine.screen=live;mine.from=new Set([was]);if(lastMade&&sameScreen(live,lastMade.screen))mine.from.add(lastMade.at);
+   const hidden=hiddenAt>pressed;const over=()=>{if(turn===mine.turn&&!pendingHide&&!hideWarned())toast('Nothing was sent: you pressed Hide or Clear words after asking for it. Press again to send it.');};if(hidden&&!live.blank&&!live.clearText)over();
+   const sent=hidden?false:await go(),at=sent&&sent.live.updated;
+   // It was on its way already, and the Hide got there first.
+   if(!hidden&&!sent&&!step&&hiddenAt>pressed)over();
+   if(stillUp(sent)&&at!==was){lastMade={at,screen:sent.live,turn:mine.turn,when:performance.now()};for(const old of mine.from)if(old!==at)screenAfter.set(old,lastMade);while(screenAfter.size>40)screenAfter.delete(screenAfter.keys().next().value);}
+   return sent;
+  }
+  finally{onWay.delete(mine);if(goingUp===mine)goingUp=null;}
+ })();
+ mine.done=done.catch(()=>false).then(sent=>hiddenAt>pressed||sent);return done;
+}
+// Whether the next step may go on from this one. In the web studio Show does not wait for the answer about a step (from when it
+// went), so by then the screen may be what our own Show has made of it.
+const stands=sent=>stillUp(sent)||!!sent?.went&&sameScreen(live,screenFor({at:sent.live.updated,screen:sent.live,turn,seen:sent.went}).screen);
+// The timer, lower third, graphics and standby picture as they are when it goes, not as they were when it was pressed.
+const asItGoes=next=>({...next,timer:live.timer,lowerThird:live.lowerThird,graphics:live.graphics,standby:live.standby});
+// from is the screen it moves on from. Steps that wait are asked for by the newest press as well, unless a Hide dropped them.
+function stepScreen(run,next,from){
+ const pressed=run.asked===movesAsked?Math.max(run.pressed,movesAt):run.pressed;
+ return goAfter(()=>{
+  // A Show that was on its way has been answered: the step goes on from the screen it has made.
+  const shown=turned.findLast(x=>x.at>from.updated&&sameScreen(from,x.from)&&sameScreen(live,x.screen));if(shown){next={...next,blank:live.blank,blankBlack:live.blankBlack};if(live.blank&&!from.blank)toast(SCREEN_HIDDEN);}
+  run.up=true;return publish(asItGoes(next),shown?shown.at:!isLocal&&sameScreen(live,from)?live.updated:from.updated,{asked:run.asked===movesAsked?Math.max(run.at,movesFrom):run.at,stepped:pressed}).finally(()=>{run.up=false;});
+ },pressed,true);
+}
+// A slide that is not from the preview: a line of quick capture, a quick text.
+function putUp(next,base=screenNow()){dropMoves();dropVerse();return goAfter(()=>publish(asItGoes(next),baseFor(base),{asked:base.at,shown:base.pressed}),base.pressed);}
+// Another slide of what is on screen: a part of the song, a card of the On screen strip. find gives its place, from where
+// the screen is by then. card: that very slide was clicked, so it goes up even if a step pressed before it (to a verse outside
+// this deck) has replaced the deck meanwhile.
+function jumpLive(find,card=false){
+ const from=live,base=screenNow();dropMoves();dropVerse();
+ return goAfter(()=>{const deck=sameDeck(live,from)?live:card&&sameScreen(live,screenFor(base).screen)?asItGoes(from):null;if(!deck){toast(SCREEN_CHANGED);return false;}return publish({...deck,index:find(),blank:false,blankBlack:false,clearText:false},baseFor(base),{asked:base.at,shown:base.pressed});},base.pressed);
+}
+// The screen that a send which has not been answered yet makes.
+let sendingScreen=null;
+// Every send of a prepared slide goes through here: the message and the "sung" mark come from what was sent.
+// step: Next or Previous verse of the open passage. The moves waiting then were asked for after it, and go on from it. It gives
+// the slide hidden or shown, as the screen is when it goes. info.shows: Shift+Enter was pressed while the verse was loading.
+async function sendScreen(next,base,info,step=null){
+ if(!step){if(moving&&movesTurn>base.turn){toast(info.label+' was not sent: another slide was asked for after it. Press again to send it.');return false;}dropMoves();}
+ const again=!!info.songEntryId&&live.slides[live.index]?.song?.entryId===info.songEntryId;
+ const shows=()=>!step||!!info.shows?.(),failures=lookupFailures,sending=goAfter(()=>{if(step){const now=step(next);if(sendingScreen===next)sendingScreen=now;next=now;}return publish(asItGoes(next),baseFor(base),{marksSong:true,asked:base.asked??base.at,shown:shows()?base.pressed:0,stepped:step?base.pressed:0});},base.pressed,!!step,shows);let sent;sendingScreen=next;
+ try{sent=await sending;}finally{if(sendingScreen===next)sendingScreen=null;}
+ // A lookup that failed in the meantime has said so already, and that must not be covered.
+ // Nor what a Hide pressed since has said.
+ if(sent&&!again)markSongUsed(info.songId);
+ if(sent&&hiddenAt<=base.pressed)toast([sent.live?.blank?SCREEN_HIDDEN:sentMessage(info.label,sent),info.note,lookupFailures!==failures?lookupProblem:''].filter(Boolean).join(' '));
+ return sent;
+}
 const button=(text,action,ic='',cls='')=>'<button class="button '+cls+'" data-action="'+action+'">'+(ic?icon(ic):'')+text+'</button>';
 // Short help that stays folded until asked for.
 function tip(text){return '<details class="tip"><summary aria-label="Help" title="Help">?</summary><p>'+text+'</p></details>';}
@@ -430,7 +734,7 @@ function render(opts={}){
  if(sameTab&&panelScroll&&$('#panel'))$('#panel').scrollTop=panelScroll;
  renderPreview();renderSceneBar();renderDeck();renderLive();paintLiveObsBar();paintListenBar();paintNotices();paintGettingStarted();
 }
-let renderedTab=null,studioMounted=false,lastLocalTools=false,lastShowListSig='';
+let renderedTab=null,panelDrawnFor='',studioMounted=false,lastLocalTools=false,lastShowListSig='';
 function ensureStudioShell(){
  if(studioMounted&&$('#panel')&&$('#preview'))return;
  studioMounted=true;lastLocalTools=false;lastShowListSig='';lastDeckModeKey='';
@@ -442,15 +746,15 @@ function ensureStudioShell(){
   '<div class="top-actions"><span class="save-status" id="saveStatus">'+e(saveStatusText)+'</span>'+button('Shows','shows','book')+button('Present','present','screen','primary')+'</div>'+
  '</header>'+
  '<div id="noticeBar" class="notice-bar" hidden></div><div id="gettingStarted" class="getting-started" hidden></div>'+
- '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible'],['songs','Songs'],['words','Words'],['design','Design']].map(([id,t],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
- '<main class="main"><div class="main-heading"><button class="button quick-jump" data-action="palette-open" title="Quick jump (Ctrl+K)" aria-label="Quick jump">'+icon('search')+'<span>Quick jump</span><kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
+ '<div class="workspace"><aside class="sidebar"><section id="rundown" class="rundown" aria-label="Items in this show"></section><nav class="steps" aria-label="Study steps">'+[['slides','Slides'],['passage','Bible','bible'],['songs','Songs','songs'],['words','Words'],['design','Design']].map(([id,t,key],i)=>'<button class="step '+(tab===id?'active':'')+'" data-tab="'+id+'"'+(key?' title="'+e(t+' search ('+shortcutKeys(key)+')')+'"':'')+'><span class="num">'+(i+1)+'</span>'+t+'</button>').join('')+'</nav><div id="panel"></div></aside>'+
+ '<main class="main"><div class="main-heading"><button class="button quick-jump" id="quickJumpBtn" data-action="palette-open" title="Quick jump ('+shortcutKeys('palette')+')" aria-label="Quick jump">'+icon('search')+'<span>Quick jump</span><kbd>Ctrl K</kbd></button><strong class="live-only-title">Live only</strong><div class="utility-group">'+button('Timer','timer')+button('Graphics','graphics-open')+'<button class="button" id="liveOnlyToggle" data-action="live-only-toggle"></button>'+setupMenu()+'</div></div>'+
  '<div class="stage-pair"><section class="stage-column preview-column"><div class="preview-header"><span class="preview-label"><span class="dot"></span>PREVIEW</span><span id="previewPlace" class="aspect-badge"></span><span class="step-pair"><button class="stage-arrow" id="previewPrev" type="button" data-action="preview-prev" aria-label="Previous preview slide" title="Previous slide in preview" hidden>'+icon('left')+'</button><button class="stage-arrow" id="previewNext" type="button" data-action="preview-next" aria-label="Next preview slide" title="Next slide in preview" hidden>'+icon('chevron')+'</button></span></div>'+
  '<div class="monitor-strip"><span class="preview-caption" id="previewCaption" title="Edits stay in the preview until you send them.">'+icon('eye')+'Preview only</span><span class="monitor-spec">16:9 · 1080p</span></div>'+
  '<div class="stage-wrap"><div id="preview" class="stage-frame preview-frame" aria-label="Slide preview"></div></div></section>'+
  '<section class="stage-column live-column" aria-label="Live output"><div class="preview-header"><span class="preview-label live-label" id="liveTally">LIVE</span><span id="liveCaption" class="aspect-badge"></span><span class="step-pair"><button class="stage-arrow" id="livePrevArrow" type="button" data-action="stage-live-prev" aria-label="Previous live slide" title="Puts the slide before this one on screen (←)" hidden>'+icon('left')+'</button><button class="stage-arrow" id="liveNextArrow" type="button" data-action="stage-live-next" aria-label="Next live slide" title="Puts the next slide on screen (→ or Space)" hidden>'+icon('chevron')+'</button></span></div>'+
  '<div class="live-mode"><div class="live-mode-group"><span class="live-mode-group-label">Monitor</span><div class="seg-group" role="group" aria-label="Live view" title="Changes only this copy, not the screen or OBS"><button class="seg-btn" data-action="live-view-full" id="liveViewFull">Full</button><button class="seg-btn" data-action="live-view-lower" id="liveViewLower">Lower 3rd</button><button class="seg-btn" data-action="live-view-graphics" id="liveViewGraphics">Graphics</button></div></div><div class="live-mode-group obs-group-controls" role="group" aria-label="OBS overlays"><span class="live-mode-group-label">OBS</span><button class="button lower-switch" id="lowerSwitch" data-action="lower-toggle" aria-pressed="false" title="Shows or takes off the lower third in OBS. The projector is not changed.">Lower third: Off</button><button class="button camera-only-btn" id="cameraOnlyBtn" data-action="camera-only" aria-pressed="false" title="Takes all stream overlays off in one press; press again to restore them" hidden>Camera only</button></div></div><div class="live-row"><div class="stage-wrap"><div id="liveStage" class="stage-frame live-frame" aria-label="Copy of the live output" title="Copy of what Wordlight sends. It cannot confirm what a TV or OBS shows."></div></div><div id="liveObsBar" class="live-obs-bar" role="group" aria-label="OBS scenes" hidden></div></div><div id="liveContext" class="live-context"><div id="verseNav" hidden></div><div id="liveSongBar" class="live-song-bar" role="group" aria-label="Sections of the song on screen"></div></div></section>'+
  '<section class="stage-column next-column" aria-label="Next slide"><div class="preview-header"><span class="preview-label">NEXT</span><span id="nextCaption" class="aspect-badge"></span></div><div class="next-strip" id="nextPlace"></div><div id="nextStage" class="stage-frame"></div><div id="liveClock" class="live-clock"><div><span>Time</span><strong id="liveClockTime"></strong></div><div><span id="liveClockLabel">Timer</span><strong id="liveClockTimer"></strong></div></div></section></div>'+
- '<div class="preview-toolbar"><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><span class="toolbar-sep" aria-hidden="true"></span><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black (Shift+B)" hidden>Black</button></div><button id="clearTextToggle" class="button clear-text-toggle" data-action="clear-text" aria-pressed="false" title="Clear the words but keep the background picture (F2)">Clear words</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button><span class="toolbar-sep before-send" aria-hidden="true"></span>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
+ '<div class="preview-toolbar"><div class="toolbar-actions"><button class="button slide-step" id="toolbarPrev" data-action="live-prev" title="Puts the slide before this one on screen (←)">'+icon('left')+'Previous live</button><button class="button slide-step" id="toolbarNext" data-action="live-next" title="Puts the next slide on screen (→ or Space)">Next live'+icon('chevron')+'</button><span class="toolbar-sep" aria-hidden="true"></span><div class="standby-control" id="standbyControl" hidden><select id="standbySelect" class="standby-select" aria-label="Standby screen" title="Graphic (and optional OBS scene) shown when the screen is hidden"></select><button id="blackoutToggle" class="button blackout-toggle" data-action="blackout" title="Clear to solid black ('+shortcutKeys('black')+')" hidden>Black</button></div><button id="clearTextToggle" class="button clear-text-toggle" data-action="clear-text" aria-pressed="false" title="Clear the words but keep the background picture ('+shortcutKeys('words')+')">Clear words</button><button id="screenToggle" class="button screen-toggle" data-action="blank" title="Hide or restore the presentation on the TV">Hide screen</button><span class="toolbar-sep before-send" aria-hidden="true"></span>'+button('Send to screen','send','arrow','send-primary')+'</div></div>'+
  '<div id="listenBar" class="listen-bar" aria-label="Verses heard" hidden></div>'+
  '<div class="deck-bar"><div class="deck-heading"><div class="deck-heading-main"><h2 id="deckHeadingTitle">Slides in this item</h2><span id="deckCount"></span></div><div class="seg-group deck-mode-toggle" role="group" aria-label="Slide strip shows"><button class="seg-btn" data-action="deck-mode-item" id="deckModeItem" title="Slides in the item open here">This item</button><button class="seg-btn" data-action="deck-mode-live" id="deckModeLive" title="Slides on screen now, whichever laptop or phone sent them"><span class="live-mode-dot" id="deckModeDot" hidden></span>On screen<span class="deck-mode-count" id="deckModeCount"></span></button></div></div>'+
  '<div class="deck-actions"><button class="button" data-action="deck-select" id="deckSelectToggle" aria-pressed="false">Select slides</button>'+button('Organize','organize','copy')+'<button class="button" data-action="duplicate-preview" id="duplicatePreview">Duplicate</button><button class="button" data-action="undo-preview" id="undoPreview" hidden>Undo</button><span class="deck-hint">Click to preview · Double-click to send</span><button class="button quiet-danger" data-action="delete-preview" id="deletePreview">Delete</button></div></div>'+
@@ -484,15 +788,29 @@ function setupMenu(){
 }
 // The menu closes once something in it is chosen, on a click anywhere else, and with Escape.
 document.addEventListener('click',ev=>{const menu=$('#setupMenu');if(menu?.open&&(!menu.contains(ev.target)||ev.target.closest('.setup-item')))menu.open=false;});
-document.addEventListener('keydown',ev=>{const menu=$('#setupMenu');if(ev.key==='Escape'&&menu?.open){menu.open=false;menu.querySelector('summary').focus();}});
+document.addEventListener('keydown',ev=>{const menu=$('#setupMenu');if(ev.key==='Escape'&&menu?.open){ev.preventDefault();menu.open=false;menu.querySelector('summary').focus();}});
+// The up and down arrows, Home and End move the focus through the Setup menu and through the items of the show.
+document.addEventListener('keydown',ev=>{
+ if(ev.isComposing||ev.ctrlKey||ev.metaKey||ev.altKey||ev.shiftKey||!['ArrowDown','ArrowUp','Home','End'].includes(ev.key))return;
+ const menu=ev.target.closest?.('#setupMenu'),row=ev.target.closest?.('#rundown .item-row');if(!menu&&!row)return;
+ const onSummary=!!menu&&!!ev.target.closest('summary');
+ if(onSummary&&!menu.open){if(ev.key!=='ArrowDown'&&ev.key!=='ArrowUp')return;menu.open=true;}
+ const list=menu?[...menu.querySelectorAll('.setup-item:not(:disabled)')]:[...document.querySelectorAll('#rundown .item-row')];if(!list.length)return;
+ const at=onSummary?-1:list.indexOf(menu?ev.target.closest('.setup-item'):row),last=list.length-1;
+ const to=ev.key==='Home'?0:ev.key==='End'?last:ev.key==='ArrowDown'?(menu&&at===last?0:Math.min(last,at+1)):at<=0?(menu?last:0):at-1;
+ ev.preventDefault();list[to].focus({preventScroll:!menu});if(!menu)list[to].scrollIntoView({block:'nearest'});
+});
 // Live only rearranges the same live controls with styles (body.live-only), so every button and shortcut works the same.
-function setLiveOnly(on){
+// Leaving it puts the cursor back where it was in the full studio; focus:false is for a caller that places it itself.
+function setLiveOnly(on,{focus=true}={}){
  if(on===liveOnly)return;
- leaveStrip();showScenePanel(false);liveOnly=on;
+ leaveStrip();showScenePanel(false);if(on)liveOnlyReturn=focusSpot();liveOnly=on;
  try{sessionStorage.setItem('wordlight-live-only',on?'1':'');}catch{}
  document.activeElement?.blur?.();
  paintLiveOnly();renderDeck();renderLive();
  const revealed=$(liveOnly?'#nextStage':'#preview');if(revealed)queueLayout(revealed);
+ if(!on&&focus&&!returnFocus(liveOnlyReturn)&&!focusSearch('referenceLookup')&&!focusSearch('songQuery'))$('.steps .step.active')?.focus({preventScroll:true});
+ if(!on)liveOnlyReturn=null;
 }
 function paintLiveOnly(){
  document.body.classList.toggle('live-only',liveOnly);
@@ -503,7 +821,7 @@ function paintLiveOnly(){
  }
  const b=$('#liveOnlyToggle');if(!b)return;
  b.textContent=liveOnly?'Back to full Studio':'Live only';paintLiveClock();
- b.title=liveOnly?'Shows the preview, items and tools again. The screen does not change.':'A simple view for moving through the slides on screen';
+ b.title=(liveOnly?'Shows the preview, items and tools again. The screen does not change.':'A simple view for moving through the slides on screen')+' ('+shortcutKeys('live-only')+(liveOnly?' or Esc':'')+')';
 }
 // The time and the timer under the next slide, for Live only. Both follow the clock of the computer running Wordlight.
 function paintLiveClock(){
@@ -547,6 +865,7 @@ function syncStudioChrome(){
 }
 function renderPanel(){
  if(tab==='slides')renderSlides();else if(tab==='passage')renderPassage();else if(tab==='songs')renderSongs();else if(tab==='words')renderWords();else renderDesign();
+ panelDrawnFor=panelFor();
 }
 function bibleHistoryKey(h){return String(h?.reference||'').trim()+'|'+String(h?.translation||'').trim();}
 function captureBibleSnapshot(d){
@@ -575,7 +894,7 @@ function bibleHistoryMarkup(){
  '</div></div>';
 }
 function renderPassage(){
- $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button lookup-go" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select></div><p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+
+ $('#panel').innerHTML='<h3 class="section-title">Bible</h3>'+label('Find a passage','referenceLookup')+'<div class="lookup-row">'+input('referenceLookup',draft.reference,'placeholder="John 3:16, or words" maxlength="100" role="combobox" aria-autocomplete="list" aria-controls="bookSuggestions verseResults" aria-expanded="false" autocomplete="off" spellcheck="false"')+'<button class="button lookup-go" id="lookupButton" data-action="lookup" aria-label="Look up passage">'+icon('search')+'</button><button class="button" data-action="picker-open" title="Choose book, chapter and verses" aria-label="Browse books, chapters and verses">Browse</button></div><div id="verseResults" class="verse-results"></div>'+bibleHistoryMarkup()+label('Lookup translation','lookupTranslation')+'<div class="lookup-row"><select id="lookupTranslation">'+translationOptions(currentKey())+'</select></div><p id="lookupStatus" class="small-note">Online lookup. Your own pasted text works offline.</p>'+
   '<div id="bibleInstall"></div><div id="nkjvPastePanel" class="subtle-card" hidden></div><div id="panelVerseNav"></div>'+button('Add passage as new item','keep-passage','plus')+tip('Looks up the reference above as a separate Scripture item, for example a second reading. Look up changes the current Scripture item.')+
   // Set once and rarely touched during a service, so it stays folded and the items above keep the room.
   '<details id="bibleOptions" class="bible-options"'+(bibleOptionsOpen?' open':'')+'><summary>Passage text and options</summary>'+
@@ -583,10 +902,15 @@ function renderPassage(){
   label('Passage layout','passageLayout')+'<select id="passageLayout"><option value="verses" '+(draft.passageLayout!=='flow'?'selected':'')+'>One verse per slide</option><option value="flow" '+(draft.passageLayout==='flow'?'selected':'')+'>Flowing text (split by length)</option></select>'+tip('Choose how this show displays a range. You can switch after lookup without downloading it again.')+
   label('Passage or text','passageText')+'<textarea id="passageText" rows="7" maxlength="500000" placeholder="Paste your Bible passage here...">'+e(draft.passage)+'</textarea>'+tip('Pasted text: leave a blank line to start a new slide. Long sections still split to fit.')+'<div class="field-row"><div>'+label('Reference / title on screen','referenceLabel')+input('referenceLabel',draft.reference,'maxlength="100"')+'</div><div>'+label('Version on screen','versionLabel')+input('versionLabel',draft.translation,'placeholder="e.g. KJV" maxlength="30"')+'</div></div><p class="small-note" id="passageStats"></p>'+button('Choose a word to study','words','arrow')+'<details class="source-note"><summary>Sources and licenses</summary>Installed copies come from <a href="https://ebible.org/" target="_blank" rel="noopener">eBible.org</a>. Online lookups: English from <a href="https://bible-api.com/" target="_blank" rel="noopener">bible-api.com</a>, NKJV from <a href="https://bolls.life/" target="_blank" rel="noopener">bolls.life</a> (© Thomas Nelson), Yorùbá OYCB from <a href="https://bible.helloao.org/" target="_blank" rel="noopener">AO Lab</a>. OYCB: <a href="https://ebible.org/Scriptures/details.php?id=yor" target="_blank" rel="noopener">Biblica copyright and CC BY-SA 4.0 license</a>. Yorùbá and English book names both work, for example Luku 10:18-20 or Luke 10:18-20.</details></details>';
  $('#bibleOptions').addEventListener('toggle',ev=>{if(ev.target.id==='bibleOptions')bibleOptionsOpen=ev.target.open;});
+ $('#referenceLookup').addEventListener('input',ev=>{
+  ev.target.dataset.waiting='1';guess='';
+  // Words still being searched for are no longer what is in the box, so what they find must not replace it.
+  if(wordSearch)newChoice();
+ });
  $('#passageLayout').addEventListener('change',ev=>{draft.passageLayout=ev.target.value;draft.previewId='';remember();renderPreview();renderDeck();renderVerseNavigation();updateStats();});
  renderVerseNavigation();updateStats();paintNKJV();
  const updateTranslationMode=()=>{const nkjv=$('#lookupTranslation').value==='nkjv',nkjvLocal=installedBible('nkjv');$('#nkjvPastePanel').hidden=!nkjv;$('#lookupButton').disabled=lookupBusy;$('#lookupStatus').textContent=nkjv?(nkjvLocal?'NKJV is installed on this computer from your file. Lookups work offline.':nkjvReady()?'NKJV through your API.Bible key.':'NKJV online from bolls.life, one chapter at a time.'):bibleStatusText($('#lookupTranslation').value);paintBibleInstall($('#lookupTranslation').value);};
- $('#lookupTranslation').addEventListener('change',()=>{++lookupId;lookupBusy=false;updateTranslationMode();});$('#lookupTranslation').addEventListener('nkjv-state',updateTranslationMode);updateTranslationMode();
+ $('#lookupTranslation').addEventListener('change',ev=>{const want=wantedLookup(),waiting=waitingInBox(want);if(lookupBusy){++lookupId;lookupBusy=false;renderVerseNavigation();}updateTranslationMode();if(ev.detail?.quiet)return;if(waiting)nextLookupIn(ev.target.value);else reloadVersion(undefined,want);});$('#lookupTranslation').addEventListener('nkjv-state',updateTranslationMode);updateTranslationMode();
  if(companionReady()&&!nkjvState)refreshNKJV();
  if(companionReady()&&!installedBibles)refreshInstalledBibles();
  setupBookAutocomplete($('#referenceLookup'));paintVerseResults();
@@ -600,7 +924,7 @@ function renderPassage(){
     }else{placePassageLast(draft);draft.includePassage=true;}
     summaryCache=new WeakMap();lastSlidesItem.set(activeShow(library).id,activeShow(library).activeSceneId);renderSceneBar();
    }
-   draft[key]=ev.target.value;if(key==='passage'&&draft.scriptureAttribution)draft.scriptureAttribution=adaptedCredit(draft.scriptureAttribution);draft.verseRange=null;draft.bibleVerses=[];++lookupId;lookupBusy=false;renderVerseNavigation();if(key==='passage'){draft.previewId='passage-0';forgetPages('passage-');}remember();renderPreview();renderDeck();updateStats();});
+   draft[key]=ev.target.value;if(key==='passage'&&draft.scriptureAttribution)draft.scriptureAttribution=adaptedCredit(draft.scriptureAttribution);draft.verseRange=null;draft.bibleVerses=[];newChoice();renderVerseNavigation();if(key==='passage'){draft.previewId='passage-0';forgetPages('passage-');}remember();renderPreview();renderDeck();updateStats();});
  }
 }
 function updateStats(){const el=$('#passageStats');if(el)el.textContent=(draft.passage.trim().match(/\S+/g)||[]).length+' words · '+deckFor(draft).filter(s=>s.type==='passage').length+' passage slides';}
@@ -761,7 +1085,7 @@ function renderDesign(){
 // reaches it through the bridge once paired.
 function backgroundSection(){
  if(!companionReady())return label('Background image','connectObsDesign')+'<p class="small-note">Background images are stored by the companion on this computer. Connect OBS to choose one.</p>'+button('Connect OBS','help','screen');
- if(!designAssets){designAssets=true;loadGraphicsAssets().then(()=>{if(tab==='design')renderDesign();});}
+ if(!designAssets){designAssets=true;loadGraphicsAssets().then(()=>{if(tab==='design')drawArrival(renderDesign);});}
  const current=draft.backgroundAssetId;
  return label('Background image','bgAsset')+'<div class="lookup-row"><select id="bgAsset"><option value="">None (theme color)</option>'+(current&&!graphicsAssets.some(a=>a.id===current)?'<option value="'+current+'" selected>Current image</option>':'')+graphicsAssets.map(a=>'<option value="'+a.id+'" '+(a.id===current?'selected':'')+'>'+e(a.name)+' ('+a.width+'×'+a.height+')</option>').join('')+'</select>'+button('Upload','background-upload','upload')+'</div>'+
   (graphicsAssetError?'<p class="small-note status-error">Images: '+e(graphicsAssetError)+'</p>':'')+
@@ -834,7 +1158,7 @@ function movePreview(delta){
  const i=deck.findIndex(s=>s.id===active.previewId),cur=i<0?0:i,nextIdx=Math.max(0,Math.min(deck.length-1,cur+delta));
  if(nextIdx===cur)return;
  const slide=deck[nextIdx];
- active.previewId=slide.id;
+ active.previewId=slide.id;pickedSlide();
  if(!songScratch){
   if(slide.note)draft.selectedNoteId=slide.note.id;
   remember();
@@ -960,8 +1284,8 @@ function leaveStrip(){
 async function jumpToLiveCard(t){
  const i=Number(t.dataset.liveIndex),id=t.dataset.liveSlideId;
  if(!Number.isInteger(i)||!live.slides[i]||(id&&live.slides[i].id!==id)){liveDeckDrawn=null;renderLiveDeck();toast('The screen just changed. Check it and press again.');return;}
- if(i===live.index&&!live.blank&&!live.clearText)return;
- await publishChange({...live,index:i,blank:false,blankBlack:false,clearText:false});
+ if(i===live.index&&!live.blank&&!live.clearText&&!moving&&!goingUp&&!verseRun)return;
+ await jumpLive(()=>i,true);
 }
 // What a hidden screen is showing instead of the slide.
 function hiddenWord(){if(airState()==='stale')return airWord();const standby=cleanStandby(live.standby);return live.blankBlack?'BLACK':standby.assetId||standby.obsScene?'STANDBY':'HIDDEN';}
@@ -1032,26 +1356,95 @@ function refreshActiveRow(){
  const name=$('#itemName');if(name&&document.activeElement!==name&&name.value!==scene.name)name.value=scene.name;
 }
 const drawnDecks=new WeakMap();
-// Hiding goes at once, even with a Next still on its way, and drops the presses waiting behind it. Wordlight never
+// Hiding goes at once, even with a Next still on its way, and drops the slide and verse steps asked for before it. Wordlight never
 // refuses it. Showing the slide again waits for that Next, so it brings back the right one.
 async function toggleBlank(){
  dismissToast();
- const blank=!live.blank;if(blank)movesWaiting=0;else{forgetHide();await stopMoves();}
- publishChange({...live,blank,blankBlack:false,clearText:false});
+ if(comingUp().blank)return showAgain(()=>({blank:false,blankBlack:false,clearText:false}));
+ return hideNow({blank:true,blankBlack:false,clearText:false});
 }
 async function toggleBlackout(){
- dismissToast();
- const show=live.blank&&live.blankBlack;if(show){forgetHide();await stopMoves();}else movesWaiting=0;
- const hasStandby=!!(live.standby?.assetId||live.standby?.obsScene);
- if(show)publishChange({...live,blank:hasStandby,blankBlack:false,clearText:false});
- else publishChange({...live,blank:true,blankBlack:true,clearText:false});
+ dismissToast();const next=comingUp();
+ if(next.blank&&next.blankBlack)return showAgain(()=>({blank:!!(live.standby?.assetId||live.standby?.obsScene),blankBlack:false,clearText:false}));
+ return hideNow({blank:true,blankBlack:true,clearText:false});
 }
 async function toggleClearText(){
  if(!live.slides.length)return;
  dismissToast();
- if(live.blank){toast('The screen is hidden. Show the screen first.');return;}
- const clear=!live.clearText;if(clear)movesWaiting=0;else await stopMoves();
- publishChange({...live,clearText:clear});
+ const next=comingUp(),mine=showing&&!showing.screen?showing:null;
+ if(!mine&&live.blank||next.blank){toast('The screen is hidden. Show the screen first.');return;}
+ // A Show that has not gone yet brings the slide back without its words, or with them again. A step that goes in front of it, and
+ // was pressed after this, has brought them back. What was asked for before this is given up, as with any Clear words.
+ if(mine){
+  const {change}=mine,clear=!next.clearText,from=turn,at=performance.now();if(clear){dropSteps();hiddenAt=mine.at=at;}
+  mine.change=going=>({...change(going),clearText:clear&&!(lastMade?.turn>from)&&(!!going||!(slideAsked()>at))});return mine.done;
+ }
+ if(next.clearText)return showAgain(()=>({clearText:false}));
+ return hideNow({clearText:true});
+}
+// The screen as the next press finds it: a Show that has not happened yet counts as done, and so does a Hide pressed just
+// before. A Hide that takes longer than that has not worked as far as the operator can see, so the same key hides again.
+// A slide or step pressed after Clear words brings the words back, so just after it that counts as done as well, also while it loads: Clear
+// words is then about the words it brings, however slow it is. Later than that the key does what its button says.
+const JUST_PRESSED=400;
+// When something still loading was last asked for on the screen: after a Hide, that shows the screen again.
+let sendAsked=0;
+// Whether nothing asked for since the Hide on its way shows the screen again.
+const staysHidden=()=>turn===hiding.turn&&sendAsked<hiding.at;
+// When the newest slide that is on its way or still loading was asked for. A step pressed while another is going up adds to that one, and
+// Shift+Enter again on a song that is going up is a new press for it.
+const slideAsked=()=>Math.max(0,movesHeld?sendAsked:0,moving?movesAt:0,...[...onWay,verseRun,moving&&movingRun,songAsked?.goes&&songAsked.at].map(x=>x?.pressed||0));
+const wordsBack=()=>{const at=slideAsked();return at>hiddenAt&&(hiding?!!hiding.hide.clearText||!staysHidden():!!live.clearText&&performance.now()-at<JUST_PRESSED);};
+const comingUp=()=>showing?{...live,...showing.change()}:wordsBack()?{...live,clearText:false}:hiding&&staysHidden()&&performance.now()-hiding.at<JUST_PRESSED?{...live,...hiding.hide}:live;
+// A Show that has not happened yet is given up. One already on its way is refused by Wordlight if it gets there after this,
+// even when the screen is still hidden.
+let hiding=null;
+// Calls a Hide on its way back, and those pressed before it that are still on their way too.
+const callBack=hide=>{for(let x=hide;x;x=x.first)x.ctrl?.abort();};
+function hideNow(hide){
+ const show=showing,first=hiding,was=live,since=screenSince();showing=null;dropSteps();const before=[];for(let x=first;x;x=x.first)before.push(x.hide);
+ const going=[...publishing].map(x=>x.screen),mine=hiding={hide,at:performance.now(),turn,first,over:show?.screen},sending=publish({...live,...hide},live.updated,{hide:mine});
+ mine.done=sending.then(sent=>{
+  // What is asked for after this goes on from the screen it makes, also when a step on its way here got there just before it.
+  // A screen that was black stays black.
+  const made=x=>sameScreen(live,{...x,...hide,blankBlack:live.blankBlack}),steps=going.filter(made);if(!sent||!stillUp(sent)&&!made(was)&&!steps.length)return;
+  // Wordlight refuses it if the phone has had a hand in that screen (asked).
+  turnedInto(was,live.updated,live,since);for(const from of [show?.screen,...steps,...[was,...steps].flatMap(x=>before.map(y=>({...x,...y}))),live])if(from)turnedInto(from,live.updated,live);
+ },()=>{}).then(async()=>{
+  // One pressed before it that is still on its way must not come later than what is sent next.
+  if(first){await Promise.race([first.done,new Promise(r=>setTimeout(r,300))]);callBack(first);}
+ }).finally(()=>{mine.first=null;if(hiding===mine)hiding=null;});
+ return sending;
+}
+// Waits for a Hide on its way, but never long: a link may have gone quiet. What shows the screen again (shows) is newer, so
+// a Hide that has still not got through is called back, and cannot come late and cover it. So is Clear words, for a step as well.
+async function hideDone(shows){
+ const hide=hiding;if(!hide)return;
+ if(!hide.waited)await Promise.race([hide.done,new Promise(r=>setTimeout(r,1500))]);hide.waited=true;if((shows()||!hide.hide.blank)&&hiding===hide)callBack(hide);
+}
+// A Hide pressed before a step may be on screen with only its answer still to come. The step waits for that anyway (see goAfter), so it
+// does before it looks at the screen as well: that change is ours. It waits once (waited), also if that Hide is stuck.
+const hideBefore=async pressed=>{const hide=hiding;if(!isLocal||!hide||hide.waited||pressed<hiddenAt)return;await hideDone(()=>false);};
+// Showing waits for what is in front of it. A Hide, Blackout or Clear words since then, here or on the phone, came last.
+// A slide asked for on the hidden screen and still loading goes on from the screen this makes.
+async function showAgain(change){
+ // change(true) gives it as it goes, change() as the next press finds it (see toggleClearText).
+ forgetHide();const before=[live],asked=live.updated,first=showing,mine=showing={at:performance.now(),change};
+ for(let x=hiding;x;x=x.first)before.push(x.hide);
+ mine.done=(async()=>{
+  const hidden=isLocal&&hideDone(()=>true);await stopMoves();if(isLocal||!first?.screen)await first?.done;await hidden;
+  // A verse step that waited for the same slide may have gone just before this.
+  if(isLocal)for(const till=performance.now()+1500;performance.now()<till;){const going=[...onWay].find(x=>x.screen);if(!going)break;await Promise.race([going.done,new Promise(r=>setTimeout(r,till-performance.now()))]);}
+  if(hiddenAt>mine.at)return;
+  if(['blank','blankBlack','clearText'].some(part=>live[part]&&!before.some(x=>x[part]))){toast(SCREEN_CHANGED);return;}
+  const was=live,since=screenSince(),screen={...live,...mine.change(true)};Object.assign(mine,{from:was,screen,since});
+  const sent=await publish(screen,live.updated,{show:mine.change(true),asked,shown:mine.at});
+  // To the standby screen, but a Blackout that was called back has got there after all.
+  if(sent&&live.blankBlack&&!screen.blankBlack&&hiddenAt<=mine.at)toast(SCREEN_CHANGED);
+  // Also when it looks as it did (Clear words since then on words that were off already): it has another number.
+  if(stillUp(sent)&&sent.live.updated!==was.updated)turnedInto(was,sent.live.updated,sent.live,since);
+ })().finally(()=>{if(showing===mine)showing=null;});
+ await mine.done;
 }
 function paintCameraOnly(){
  const btn=$('#cameraOnlyBtn');if(!btn)return;
@@ -1078,12 +1471,12 @@ async function toggleCameraOnly(){
   toast(d.restored?'Stream overlays restored.':d.changed?'Camera only: stream overlays cleared. Press again to restore.':want?'No stream overlays are on.':'Stream overlays are already active.');
  }catch(err){toast(err.message);}
 }
-async function selectStandby(preset,{hideNow=false,quiet=false}={}){
+async function selectStandby(preset,{hideNow:now=false,quiet=false}={}){
  dismissToast();
  const standby=preset?cleanStandby({id:preset.id,label:preset.name,assetId:preset.assetId,obsScene:preset.obsScene}):cleanStandby(null);
- const next={...live,standby,...(hideNow?{blank:true,blankBlack:false}:{})};
- const immediate=hideNow||((live.blank||!live.slides[live.index])&&!live.blankBlack);
- const ok=await publishChange(next);
+ const next={...live,standby,...(now?{blank:true,blankBlack:false}:{})};
+ const immediate=now||((live.blank||!live.slides[live.index])&&!live.blankBlack);
+ const ok=await (now?hideNow({standby,blank:true,blankBlack:false}):publishChange(next));
  if(ok){
   if($('#settingsDialog')?.open){lastSettingsStandbyKey=currentStandbyStateKey();paintStandbySection();}
   // Choosing a standby screen never takes a slide down by itself, so the message says so and offers it.
@@ -1206,7 +1599,7 @@ function renderLive(){
  updatePreviewCaption();renderVerseNavigation();paintLiveClock();
  {
   const canPrev=canMoveLive(-1),canNext=canMoveLive(1);
-  const prevVerse=canPrev&&live.index<=0,nextVerse=canNext&&live.index>=live.slides.length-1;
+  const prevVerse=canPrev&&live.index<=verseRunStart(live.slides,live.index),nextVerse=canNext&&live.index>=live.slides.length-1;
   const prevTitle=prevVerse?'Puts the previous verse on screen (←)':'Puts the slide before this one on screen (←)';
   const nextTitle=nextVerse?'Puts the next verse on screen (→ or Space)':'Puts the next slide on screen (→ or Space)';
   const prev=$('#toolbarPrev'),next=$('#toolbarNext');
@@ -1237,7 +1630,7 @@ function renderLive(){
   const nothing=!live.slides.length,toggleKey=nothing+'|'+!!live.blank+'|'+standbyActive+'|'+(standby.label||'');
   if(toggleKey!==lastScreenToggleKey){
    lastScreenToggleKey=toggleKey;
-   toggle.disabled=nothing;toggle.innerHTML=icon(live.blank&&!nothing?'eye':'moon')+(live.blank&&!nothing?'Show screen':'Hide screen');toggle.title=live.blank?'Restore the last slide sent to the TV':standbyActive?'Switch to '+(standby.label||'standby')+' screen (B); Shift+B for pure black':'Clear the TV to a black screen; keep your study open';toggle.dataset.hidden=String(live.blank);
+   toggle.disabled=nothing;toggle.innerHTML=icon(live.blank&&!nothing?'eye':'moon')+(live.blank&&!nothing?'Show screen':'Hide screen');toggle.title=(live.blank?'Restore the last slide sent to the TV':standbyActive?'Switch to '+(standby.label||'standby')+' screen':'Clear the TV to a black screen; keep your study open')+' ('+shortcutKeys('hide')+')'+(standbyActive&&!live.blank?'; '+shortcutKeys('black')+' for pure black':'');toggle.dataset.hidden=String(live.blank);
   }
  }
  const el=$('#liveBar');if(!el)return;
@@ -1338,7 +1731,7 @@ const companionReady=()=>isLocal||!!pairing;
 const assetUrl=id=>(location.protocol==='https:'?COMPANION_URL:'')+'/api/assets/'+id;
 // Everything asked of Wordlight that is not the screen itself goes through here. It always ends after a while, and the
 // whole answer is read before it is handed on, so a safety press can stop it at any point (see freeConnections).
-const bgFetches=new Set(),stateReads=new Set(),STOPPED='That was stopped because the screen just changed. Try again.';
+const bgFetches=new Set(),stateReads=new Set(),STOPPED='That was stopped because the screen just changed. Try again.',SEND_STOPPED='That send was stopped so the screen could hide first. Send it again.';
 async function bgFetch(url,options={},ms=30000){
  const request={ctrl:new AbortController(),at:performance.now()};bgFetches.add(request);
  try{
@@ -1484,7 +1877,139 @@ function translationOptions(current){
   (current&&!known&&isLookupKey(current)?'<optgroup label="This passage">'+opt(current,versionInfo(current).name)+'</optgroup>':'')+
   '<optgroup label="Other versions">'+BUILT_IN.filter(([k])=>!pinnedKeys.has(k)).map(([k,t])=>opt(k,t)).join('')+'</optgroup>';
 }
-function setTranslationSelect(key){const s=$('#lookupTranslation');if(!s)return;s.innerHTML=translationOptions(key);s.value=key;s.dispatchEvent(new Event('change'));}
+// quiet: the list is only brought in step here, and the caller does the lookup.
+const quietChange=()=>new CustomEvent('change',{detail:{quiet:true}});
+function setTranslationSelect(key){const s=$('#lookupTranslation');if(!s)return;s.innerHTML=translationOptions(key);s.value=key;s.dispatchEvent(quietChange());}
+// Choosing another version loads the open passage in it, in the preview only. Each choice has its own number, so quick
+// changes drop the ones still loading. versionFailed is a version that could not be loaded: the preview then still holds
+// the old one, and nothing is sent in its place.
+let versionLoadToken=0,versionLoad=null,versionFailed='',lookupError='',lookupProblem='',lookupFailures=0;
+// The passage the newest lookup is for, and one a new version could not be loaded for. While either is what the operator
+// is waiting for, another version is for that passage and not for the older one in the preview. stay: it is only another
+// version of the passage in the preview, so the preview keeps its verse.
+let lookupWant=null,failedWant=null;
+function wantedLookup(){
+ if(lookupBusy&&lookupWant?.id===lookupId)return lookupWant;
+ return !songScratch&&versionFailed&&failedWant?.at===deckKey()&&failedWant.from===draft.reference?failedWant:null;
+}
+const referenceKey=text=>{try{return parseReference(text).reference.toLowerCase();}catch{return String(text||'').trim().toLowerCase();}};
+// What is in the Bible box when it is not what the preview holds: typed and not looked up yet, or looked up and not found.
+// Another version is then for that and not for the older passage in the preview. What the operator did last counts: a
+// verse picked or sent after the typing sets the text aside (see pickedSlide), and typing again brings it back.
+function waitingInBox(want=wantedLookup()){
+ const box=$('#referenceLookup'),text=box?.dataset.waiting?box.value.trim():'';
+ return text&&(songScratch&&!want||referenceKey(text)!==referenceKey(want?.ref||draft.reference))?text:'';
+}
+function setBoxAside(){const box=$('#referenceLookup');if(box?.dataset.waiting)box.dataset.waiting='';}
+// Draws the Bible tab again with what was typed there, set aside or not, and the cursor where it was.
+function keepingTyped(draw){
+ const box=$('#referenceLookup'),typed=box&&'waiting' in box.dataset?{value:box.value,waiting:box.dataset.waiting,at:[box.selectionStart,box.selectionEnd]}:null;
+ draw();const now=$('#referenceLookup');if(!typed||!now||now===box)return;
+ now.value=typed.value;now.dataset.waiting=typed.waiting;
+ if(document.activeElement===now){disarmSearchArrows(now);now.setSelectionRange(...typed.at);}
+}
+// Draws something that was asked for earlier and has only now arrived, while the operator may be typing the next thing.
+// A search box keeps its text and the cursor. A box of the item that was open goes away with it, and the rest of what is
+// typed there goes nowhere: outside a box a space is Next slide and B hides the screen.
+const SHOW_BOXES=['referenceLookup','songQuery','captureLine','setlistText','dictionaryQuery'];
+// What the boxes of the panel are for, as it was last drawn.
+const panelFor=()=>library.activeShowId+'|'+activeShow(library).activeSceneId+'|'+(activeTextSlide()?.id||'');
+let lostBoxAt=0,lostLine=false;
+function drawArrival(draw){
+ const box=document.activeElement,typing=!!box?.matches('textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color])')&&!!box.closest('#panel'),search=typing&&SHOW_BOXES.includes(box.id);
+ if(!typing||search||panelDrawnFor===panelFor()){
+  const typed=search?{value:box.value,at:[box.selectionStart,box.selectionEnd]}:null;keepingTyped(()=>keepingFocus(draw));
+  const now=document.activeElement;if(typed&&now!==box&&now?.id===box.id&&now.value!==typed.value){now.value=typed.value;now.setSelectionRange(...typed.at);}
+ }else draw();
+ if(typing&&document.activeElement!==box&&(!box.id||document.activeElement?.id!==box.id)){lostBoxAt=performance.now();lostLine=box.tagName==='INPUT';}
+}
+document.addEventListener('keydown',ev=>{
+ if(!lostBoxAt)return;
+ if(document.activeElement!==document.body||performance.now()-lostBoxAt>1000){lostBoxAt=0;return;}
+ if(ev.ctrlKey||ev.altKey||ev.metaKey||ev.key.length>1&&!['Enter','Backspace','Delete','Home','End'].includes(ev.key)&&!ev.key.startsWith('Arrow'))return;
+ // In a one-line box Shift+Enter is a send, and here it is the same one.
+ if(ev.key==='Enter'&&ev.shiftKey&&lostLine){lostBoxAt=0;return;}
+ lostBoxAt=performance.now();ev.preventDefault();ev.stopImmediatePropagation();toast('What you were typing in has closed. Click a box to go on typing.');
+},true);
+// Called when the operator picks or sends a slide.
+function pickedSlide(id=draft.previewId){
+ const verse=!songScratch&&deckFor(draft).find(s=>s.id===id)?.type==='passage';
+ newChoice({keepVersion:verse,keepMark:songInPreview()===songState.highlightId});if(verse)setBoxAside();
+}
+function nextLookupIn(key){
+ newChoice();
+ const box=$('#referenceLookup'),text=box?.value.trim()||'';if(box)box.dataset.waiting='1';
+ let name='“'+text+'”';try{name=parseReference(text).reference;}catch{}
+ toast('Next lookup · '+name+' · '+versionName(key));
+}
+const hasPassage=()=>draft.includePassage!==false&&(draft.bibleVerses||[]).length>0;
+// Whether the slide in the preview is scripture from the open item, not a song being looked at, a notice or a word study.
+const previewsPassage=()=>!songScratch&&draft.includePassage!==false&&deckFor(draft).find(s=>s.id===draft.previewId)?.type==='passage';
+const chosenVersion=()=>versionLoad?.key||$('#lookupTranslation')?.value||versionFailed||currentKey();
+function versionName(key){return readPinned(localStorage).find(p=>p.key===key)?.label||BUILT_IN.find(([k])=>k===key)?.[1].match(/\(([^()]+)\)$/)?.[1]||(key.startsWith('ao:')?versionInfo(key).label:key.toUpperCase());}
+// guess: the best match of a search by words when it is not a sure one. Its reference is in the box before its words are in
+// the preview, so until then nothing pressed counts as having chosen it: it is only brought to the preview.
+// guessChoice: the choice it was made for. After a newer one it still counts in the Bible box, but nowhere else.
+let guess='',guessChoice=0;
+const guessInBox=()=>!!guess&&$('#referenceLookup')?.value.trim()===guess;
+function showGuess(newItem=false){if(!lookupBusy){lookupPassage(0,{newItem});guessChoice=choice;}toast(lookupWant?.newItem?STILL_ADDING:FINDING_PASSAGE);return false;}
+function reloadVersion(key=$('#lookupTranslation')?.value||currentKey(),want=wantedLookup()){
+ newChoice();if(guess&&want?.ref===guess)guessChoice=choice;
+ const token=versionLoadToken,stay=!want||want.stay;
+ if(stay&&(!hasPassage()||key===currentKey()))return false;
+ const load={token,key,stay,problem:'',unread:!!guess&&want?.ref===guess},failed=stay?null:{ref:want.ref,newItem:want.newItem,from:draft.reference,at:deckKey()};
+ load.done=lookupPassage(0,{reference:want?.ref||draft.reference,version:key,stay,newItem:want?.newItem}).then(ok=>{
+  if(versionLoad===load)versionLoad=null;
+  if(ok!==true&&ok!==false&&token===versionLoadToken){versionFailed=key;failedWant=failed;versionProblemText=load.problem=versionName(key)+' could not be loaded. '+lookupError;}
+  return ok===true;
+ });
+ versionLoad=load;return true;
+}
+// Waits for the version being loaded. Empty when it is in the preview, otherwise why nothing may be sent: it could not be
+// loaded, or something else was chosen meanwhile.
+let versionProblemText='';
+async function versionProblem(){
+ const load=versionLoad,mine=choice;
+ return await load.done&&mine===choice?'':load.problem||CHOSE_ELSE;
+}
+async function sendVersion(base){
+ if(verseRun)return sendPreview(base);
+ if(guessInBox()&&(guessChoice===choice||waitingInBox())&&!versionLoad)return showGuess();
+ if(waitingInBox())return sendFound(lookupPassage(),base);
+ // Pressed again while that same lookup is on its way: the first press sends it.
+ if(!versionLoad&&lookupBusy&&lookupWant?.id===lookupId&&lookupWant.key===chosenVersion()){toast(FINDING_PASSAGE);return false;}
+ if(!versionLoad&&hasPassage()&&chosenVersion()!==currentKey())reloadVersion();
+ if(versionLoad)return sendPreview(base);
+ if(versionFailed)return nothingSent(versionProblemText,base);
+ if(lookupBusy){toast(FINDING_PASSAGE);return false;}
+ // The verse in the preview goes, as with Alt+V. From a song or a notice it is the passage, from its first verse.
+ if(previewsPassage()){dropSong();return sendPreview(base);}
+ return hasPassage()?sendPassage(base):sendPreview(base);
+}
+// The audience's version is named when it is a different one, so nobody thinks the screen has changed.
+function versionSaid(){
+ const slide=live.slides[live.index],onScreen=slide?.type==='passage'&&!live.blank?slide.translation:'';
+ return 'Preview · '+draft.translation+(onScreen&&onScreen!==draft.translation?' (Live stays '+onScreen+')':'');
+}
+// Returns false when there is nothing to change, so the key has put nothing in the preview, and 'box' when the version is
+// for what is in the Bible box and not looked up yet: Enter or Shift+Enter there then looks it up in it. With a song in
+// the preview, that is so for the open passage's own reference too.
+function cycleVersion(dir){
+ const box=$('#referenceLookup'),at=document.activeElement,want=wantedLookup();
+ const text=box?.value.trim()||'',inBox=at===box,inList=at?.id==='lookupTranslation';
+ const typedNew=!!text&&(inBox||inList)&&!!(songScratch&&!want||(inBox?referenceKey(text)!==referenceKey(want?.ref||draft.reference):waitingInBox(want)));
+ if(!typedNew&&(!want||want.stay)&&(songScratch||!hasPassage())){toast('Open a Bible passage first. This key then changes its version in the preview.');return false;}
+ // Bibles on this computer come first and side by side, the pinned ones last of them, so without internet the key goes
+ // from one that works to the next (KJV, then Yoruba). Pinned versions that need the internet follow.
+ const pinned=readPinned(localStorage).map(p=>p.key),here=(installedBibles||[]).filter(b=>b.installed).map(b=>b.id),now=chosenVersion();
+ const keys=[...new Set([...here.filter(k=>!pinned.includes(k)),...pinned.filter(k=>here.includes(k)),...pinned,now])];
+ if(keys.length<2){toast('There is no other Bible version pinned or installed.');return false;}
+ const next=keys[(keys.indexOf(now)+dir+keys.length)%keys.length],select=$('#lookupTranslation');
+ if(select){if([...select.options].some(o=>o.value===next)){select.value=next;select.dispatchEvent(quietChange());}else setTranslationSelect(next);}
+ if(typedNew){nextLookupIn(next);return 'box';}
+ setBoxAside();if(!reloadVersion(next,want))toast(versionSaid());
+ return true;
+}
 // Versions dialog: the AO catalogue (metadata only) is fetched when the dialog first opens and kept for a day.
 async function loadCatalog(){
  if(catalogCache)return catalogCache;
@@ -1522,7 +2047,11 @@ document.addEventListener('click',ev=>{
   if(i>=0)list.splice(i,1);else list.push({key:row.key,label:row.label,name:row.name,credit:aoCredit(row)});
   savePinned(localStorage,list);if(isLocal)changeSettings({pinnedVersions:list});paintVersions();const s=$('#lookupTranslation');if(s)setTranslationSelect(s.value);return;
  }
- $('#versionsDialog').close();setTranslationSelect(row.key);toast(row.name+' selected. Look up a reference.');
+ const want=wantedLookup(),waiting=waitingInBox(want);
+ // The cursor goes to the box when the version is for what is typed there, so Enter or Shift+Enter looks that up.
+ if(waiting)closeThen($('#versionsDialog'),()=>focusSearch('referenceLookup'));else $('#versionsDialog').close();
+ setTranslationSelect(row.key);
+ if(waiting)nextLookupIn(row.key);else if(reloadVersion(undefined,want))previewAsked='version';else toast(row.name+' selected. Look up a reference.');
 });
 async function getBibleData(path){
  const ao=path.match(/^\/ao\/([A-Za-z0-9_-]{2,40})\/([A-Z0-9]{3})\/(\d+)$/);
@@ -1552,26 +2081,63 @@ async function getBibleData(path){
 // while a verse is loading add up and only the final verse is sent (the latest intent wins). If a step fails, or the
 // show or item changes meanwhile, nothing is sent and the screen keeps its slide. Choosing another slide, editing the
 // passage or starting a manual lookup also cancels the steps: each step checks that the preview is still the one it set.
-async function stepVerse(delta){
- // These buttons send, so they step from the verse on screen when it is from this item: after the arrows or a clicker
- // moved the screen on, Next verse still gives the next one, never the one already showing.
- if(!verseStepping&&!verseSteps){const onScreen=live.slides[live.index];if(onScreen&&deckFor(draft).some(s=>s.id===onScreen.id&&s.text===onScreen.text))draft.previewId=onScreen.id;}
- verseSteps+=delta;if(verseStepping)return;
- verseStepping=true;renderVerseNavigation();
- const start=activeShow(library),showId=start.id,sceneId=start.activeSceneId,intent=verseIntent,screenBase=live.updated;
- let ok=true,moved=false,expected=null;
- const same=()=>{const s=activeShow(library);return s.id===showId&&s.activeSceneId===sceneId&&intent===verseIntent&&(!expected||(draft.previewId===expected.preview&&draft.reference===expected.reference));};
+// underLive: from the pair under LIVE, which is about the verse on screen.
+// at: the number of the screen at the newest press. Wordlight refuses the verse if anyone else has changed the screen since then.
+async function stepVerse(delta,underLive=false){
+ if(verseRun){verseRun.steps+=delta;verseRun.pressed=performance.now();verseRun.at=live.updated;return;}
+ // Which passage to step through is not known while another one is on its way.
+ if((lookupBusy||wordSearch)&&!versionLoad?.stay){toast(FINDING_PASSAGE);return;}
+ // Another version still loading for this passage is waited for: the next verse is then in that one.
+ const version=versionLoad?.stay?versionLoad:null;
+ let note=songWaits()?'The song was not sent.':'';newChoice({keepVersion:true});setBoxAside();leaveSong();
+ // over: what the last step put on screen, false if it was refused, or true if none was sent.
+ let over,last=true;const ahead=moving?moving.then(done=>done===undefined||done,()=>false):goingUp?.done,run=verseRun={steps:delta,pressed:performance.now(),at:live.updated,over:new Promise(done=>{over=done;})};renderVerseNavigation();
+ const start=activeShow(library),showId=start.id,sceneId=start.activeSceneId;let screenBase=screenNow();
+ // due: a step was asked for and has not been sent.
+ let ok=true,due=true,expected=null,base=screenBase;
+ const same=()=>{const s=activeShow(library);return s.id===showId&&s.activeSceneId===sceneId&&verseRun===run&&(!expected||(draft.previewId===expected.preview&&draft.reference===expected.reference));};
  try{
-  while(verseSteps){
-   const step=Math.sign(verseSteps);verseSteps-=step;
-   if(!same()||!await lookupPassage(step,{quiet:true})){ok=false;break;}
-   moved=true;expected={preview:draft.previewId,reference:draft.reference};
+  // Sent just before this press: the step goes on from the screen that makes.
+  if(ahead){
+   const sent=await ahead;await hideBefore(run.pressed);
+   // Nothing came of it, or a Hide came after it: then the step is from the screen it was pressed on, if that is still there.
+   if(sent===true?!stillOurs(screenBase):!stands(sent)){due=last=false;if(sent&&verseRun===run)toast(SCREEN_CHANGED);return;}
+   // The place in the order stays that of the press: a card pressed since is newer.
+   screenBase=base={...screenNow(),turn:screenBase.turn,pressed:run.pressed};
+   if(underLive&&verseRun===run&&!liveVerseIsHere()){const steps=run.steps;run.steps=0;due=false;if(!verseIsLive())toast(VERSE_NOT_SENT);else{if(note)toast(note);moveLive(steps,false,true,run.pressed,run.at);}return;}
   }
- }finally{verseSteps=0;verseStepping=false;renderVerseNavigation();}
- if(!ok||!moved||!same())return;
- const slide=deckFor(draft).find(s=>s.id===draft.previewId);
- // Sent from the screen as it stood when the step began: if the phone or another tab changed it, the verse stays in preview.
- const sent=await publish({...currentSnapshot(),blank:live.blank,blankBlack:!!(live.blank&&live.blankBlack)},screenBase);if(sent)toast(sentMessage(formatRef(slide?.reference||'Verse'),sent));
+  if(showing){
+   const ours=await afterShow(run.pressed);if(verseRun!==run||!ours){due=last=false;if(verseRun===run)toast(SCREEN_CHANGED);return;}
+   screenBase=base={...screenNow(),turn:screenBase.turn,pressed:run.pressed};
+  }
+  // These buttons send, so they step from the verse on screen when it is from this item: after the arrows or a clicker
+  // moved the screen on, Next verse still gives the next one, never the one already showing.
+  const onScreen=live.slides[live.index];if(same()&&onScreen&&deckFor(draft).some(s=>s.id===onScreen.id&&s.text===onScreen.text))draft.previewId=onScreen.id;
+  if(version&&!await version.done){ok=false;if(verseRun===run){verseRun=null;due=false;nothingSent(version.problem||CHOSE_ELSE,screenBase);}}
+  while(ok&&run.steps){
+   // Pressed again after a Show, while the verse before was going up.
+   if(showing&&run.pressed>=showing.at){
+    const ours=await afterShow(run.pressed);if(!same())break;
+    if(!ours){run.steps=0;due=last=false;toast(SCREEN_CHANGED);break;}
+    base={...screenNow(),turn:base.turn,pressed:run.pressed};
+   }
+   const step=Math.sign(run.steps);run.steps-=step;
+   if(!same())break;
+   run.looking=true;const found=await lookupPassage(step,{quiet:true});run.looking=false;if(!found)break;
+   expected={preview:draft.previewId,reference:draft.reference};
+   if(run.steps)continue;
+   if(!same())break;
+   const slide=deckFor(draft).find(s=>s.id===draft.previewId);
+   // Sent from the screen as it stood when the step began: if the phone or another tab changed it, the verse stays in
+   // preview. A press made while this one is being sent goes on from it.
+   const asSeen=next=>({...next,blank:!run.show&&live.blank,blankBlack:!!(!run.show&&live.blank&&live.blankBlack)}),put=from=>sendScreen(asSeen(currentSnapshot()),{...from,pressed:run.pressed,asked:run.at},{label:formatRef(slide?.reference||'Verse'),note,shows:()=>run.show},asSeen);
+   const show=run.show,sending=put(base);let mine=turn,sent=await sending;note='';
+   // Shift+Enter while it was going up behind a hidden screen: it is shown now.
+   if(run.show&&!show&&!run.steps&&stillUp(sent)&&live.blank&&same()){const shown=put({...screenNow(),turn:mine});mine=turn;sent=await shown;}
+   last=sent;ok=!!sent;base={...screenNow(),turn:mine,pressed:run.pressed};due=!ok||!!run.steps;
+   if(sent&&!stands(sent)){if(run.steps&&verseRun===run)toast(SCREEN_CHANGED);due=false;break;}
+  }
+ }finally{over(last);if(verseRun===run)verseRun=null;else if(due)sayDropped(false,base);renderVerseNavigation();}
 }
 // The second version chosen in Settings: the same verses, shown under each verse slide. A slow or failed second version
 // never holds up the verse: after 2 s, or on any error, the verse goes ahead alone and the operator is told why.
@@ -1614,24 +2180,30 @@ async function refreshSecondVersion(){
  toast(problem||(second?'The preview now shows '+target.secondTranslation+' under each verse. Send to screen when ready.':'The second version is off. The screen changes at the next send.'));
 }
 async function lookupPassage(delta=0,options={}){
- // A manual lookup replaces any verse steps still loading.
- if(!options.quiet){verseIntent++;if(verseStepping){++lookupId;lookupBusy=false;}}
- // A new reference typed while an earlier one is still loading takes its place; the late answer is dropped below.
+ // Anything looked up by hand takes the place of whatever is still loading. A version has done so already (reloadVersion),
+ // and the best match of a search by words is part of that search.
+ if(!options.quiet&&!options.version&&!options.match)newChoice();
  if(lookupBusy&&options.quiet)return false;
  const selected=deckFor(draft).find(s=>s.id===draft.previewId);
  const deck=deckFor(draft),step=delta&&selected?verseStep(deck,deck.indexOf(selected),delta):null;
- if(step?.next){draft.previewId=step.next.id;remember();render();if(!options.quiet)toast(step.next.reference+' selected in preview.');return true;}
+ if(step?.next){draft.previewId=step.next.id;remember();keepingTyped(()=>keepingFocus(render));if(!options.quiet)toast(step.next.reference+' selected in preview.');return true;}
  const query=options.reference||$('#referenceLookup')?.value.trim()||draft.reference;
- const tr=delta?(draft.verseRange?.translation||draft.translation.toLowerCase()):($('#lookupTranslation')?.value||currentKey());
+ const tr=delta?(draft.verseRange?.translation||draft.translation.toLowerCase()):(options.version||options.key||$('#lookupTranslation')?.value||currentKey());
+ lookupError='';
  if(!query&&!delta)return toast('Enter a reference first.');
  if(!isLookupKey(tr))return toast('Choose a lookup translation in the Bible tab.');
  let normalized=query;
  if(!delta){
-  try{normalized=parseReference(query).reference;if(!options.fromResult&&verseSearch){verseSearch=null;paintVerseResults();}}
+  try{normalized=parseReference(query).reference;if(!options.fromResult&&!options.version&&verseSearch){verseSearch=null;paintVerseResults();}}
   catch(err){if(looksLikeWords(query))return searchVerses(query);const vr=$('#verseResults');if(vr)vr.innerHTML='<p class="small-note status-error lookup-error" role="alert">'+e(err.message)+'</p>';const el=$('#lookupStatus');if(el&&!vr){el.textContent=err.message;el.className='small-note status-error';}return vr?undefined:toast(err.message);}
-  const field=$('#referenceLookup');if(field)field.value=normalized;
+  // A new version of the same passage leaves the box alone: the next reference may be half typed there.
+  const field=$('#referenceLookup');if(field&&!options.version){field.value=normalized;field.dataset.waiting='1';}
  }
- const request=++lookupId,showId=library.activeShowId,sceneId=activeShow(library).activeSceneId,oldText=draft.passage,oldReference=draft.reference,oldPreview=draft.previewId;
+ const request=++lookupId,showId=library.activeShowId,sceneId=activeShow(library).activeSceneId,oldText=draft.passage,oldReference=draft.reference,from=previewKey();
+ // Something else came into the preview meanwhile, so this is no longer wanted. Another verse of the same passage is fine
+ // when only the version changes.
+ const movedOn=()=>previewKey()!==from&&!(options.stay&&previewsPassage());
+ lookupWant=delta?null:{id:request,ref:normalized,key:tr,stay:!!options.stay,newItem:!!options.newItem};
  lookupBusy=true;renderVerseNavigation();const status=$('#lookupStatus');if(status)status.textContent='Finding your passage…';
  {const old=$('#verseResults .lookup-error');if(old)old.remove();}
  try{
@@ -1646,14 +2218,14 @@ async function lookupPassage(delta=0,options={}){
   const range=delta?(step?{translation:tr,start:step.from.versePoint,end:step.from.versePoint}:(draft.verseRange||rangeFromResponse(await lookup(),tr))):null;
   const data=delta?await (offline?orOnline(()=>adjacentByChapter(range,delta,getBibleData,'/local/'+tr),adjacentOnline):adjacentOnline()):await lookup();
   if(request!==lookupId||showId!==library.activeShowId||sceneId!==activeShow(library).activeSceneId)return false;
-  if(options.quiet&&draft.previewId!==oldPreview)return false;
+  if(movedOn())return false;
   if(draft.passage!==oldText||draft.reference!==oldReference){toast('Your passage changed during lookup. Try again when ready.');return;}
   if(!data){toast(delta<0?'You are at the first verse in this translation.':'You are at the last verse in this translation.');return;}
   if(typeof data.text!=='string'||!data.text.trim())throw new Error('No passage found.');
   // Only single verses or ranges (verse slides) can carry a second version. The checks above run again after the wait.
   const {second,problem:secondProblem}=Array.isArray(data.verses)&&data.verses.length?await secondVersionOf(data,tr):{};
   if(request!==lookupId||showId!==library.activeShowId||sceneId!==activeShow(library).activeSceneId)return false;
-  if(options.quiet&&draft.previewId!==oldPreview)return false;
+  if(movedOn())return false;
   if(draft.passage!==oldText||draft.reference!==oldReference){toast('Your passage changed during lookup. Try again when ready.');return;}
   if(second)data.second=second;
   const reference=data.reference||normalized;
@@ -1671,30 +2243,52 @@ async function lookupPassage(delta=0,options={}){
     const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;
     if(prevRef&&prevText.trim()&&prevRef!==reference)recordBibleHistory(draft,captureBibleSnapshot(draft));
     if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,reference);
-    placePassageLast(draft);applyBiblePassage(draft,{...data,reference},tr);
+    const showing=draft.previewId;placePassageLast(draft);applyBiblePassage(draft,{...data,reference},tr);
+    // In another version the preview stays on the same verse. From a notice or a song it goes to the passage.
+    if(options.stay&&deckFor(draft).find(s=>s.id===showing)?.type==='passage')draft.previewId=showing;
    }
    summaryCache=new WeakMap();lastSlidesItem.set(show.id,show.activeSceneId);}
   rememberRecent(localStorage,reference,tr);
-  const keepVerseList=!!(options.fromResult&&tab==='passage'&&$('#verseResults')?.querySelector('[data-action=verse-result]'));
-  remember();render({panel:!keepVerseList});
+  // The next reference may have been typed while this one loaded. It stays in the box, with the cursor where it was.
+  const box=$('#referenceLookup'),arrived=box&&!delta&&referenceKey(box.value)===referenceKey(normalized);
+  if(arrived)delete box.dataset.waiting;
+  const keepVerseList=tab==='passage'&&!!$('#verseResults')&&!!(options.version||options.fromResult&&$('#verseResults').querySelector('[data-action=verse-result]'));
+  guess='';remember();drawArrival(()=>render({panel:!keepVerseList}));
   if(keepVerseList){
+   $('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
    const pt=$('#passageText'),rl=$('#referenceLabel'),vl=$('#versionLabel');
    if(pt)pt.value=draft.passage;if(rl)rl.value=draft.reference;if(vl)vl.value=draft.translation;
    updateStats();renderVerseNavigation();
    const bh=$('#bibleHistory'),vr=$('#verseResults');
    if(bh)bh.outerHTML=bibleHistoryMarkup();else if(vr&&draft.bibleHistory?.length)vr.insertAdjacentHTML('afterend',bibleHistoryMarkup());
   }
-  if(fellBack)toast('The companion is not reachable, so '+tr.toUpperCase()+' was looked up online.');else if(secondProblem)toast(secondProblem);else if(!options.quiet)toast(reference+' loaded in preview. Send to screen when ready.');
+  if(fellBack)toast('The companion is not reachable, so '+tr.toUpperCase()+' was looked up online.');else if(secondProblem)toast(secondProblem);else if(options.version)toast(versionSaid());else if(!options.quiet)toast(reference+' loaded in preview. Send to screen when ready.');
   return true;
- }catch(err){if(request===lookupId&&showId===library.activeShowId){const el=$('#lookupStatus');if(el){el.textContent=err.message;el.className='small-note status-error';offerInstalledBibles(el,tr);}toast(err.message);}}
- finally{if(request===lookupId){lookupBusy=false;renderVerseNavigation();}}
+ }catch(err){if(request===lookupId&&showId===library.activeShowId){lookupError=err.message;const el=$('#lookupStatus');if(el){el.textContent=err.message;el.className='small-note status-error';offerInstalledBibles(el,tr);}lookupFailures++;toast(lookupProblem=options.version?versionName(tr)+' could not be loaded, so the preview stays '+draft.translation+'. '+err.message:err.message);}}
+ finally{if(request===lookupId){lookupBusy=false;renderVerseNavigation();const el=$('#lookupStatus');if(el?.textContent==='Finding your passage…')el.textContent='';}}
 }
 // Finding a verse by its words ("for God so loved"), in the Bibles installed on the companion. The best match loads in
 // the preview in the version chosen for lookups; the screen does not change. Returns true only when that best match is
 // the one verse with the typed words exactly, so Shift+Enter sends a sure match straight away and stops at the preview
-// for a guess or for a short quote found word for word in several verses ("fear not").
-let verseSearch=null,verseSearchId=0,lastVerseClick=null,verseLoading=Promise.resolve(false);
-function paintVerseResults(){const el=$('#verseResults');if(el)el.innerHTML=verseResultsMarkup(verseSearch,draft.reference);}
+// for a guess or for a short quote found word for word in several verses ("fear not"). False only when it was dropped.
+let verseSearch=null,verseSearchId=0,lastVerseClick=null;
+// The result a click or Enter is loading, so a double-click or Shift+Enter on that same one waits for it.
+let verseLoading=null;
+function openVerseResult(index){
+ guess='';const marked=verseMark===index;
+ const load={hit:verseSearch?.results[index]};load.done=loadVerseResult(index);load.choice=choice;verseLoading=load;if(marked)markVerse(index,false);
+ const over=()=>{if(verseLoading===load)verseLoading=null;};load.done.then(over,over);return load.done;
+}
+// verseMark: the result the up and down arrows are on, while the cursor stays in the Bible box. -1 is none.
+let verseMark=-1,verseMarkFor=null;
+const verseRows=()=>[...document.querySelectorAll('#verseResults [data-action=verse-result]')];
+function markVerse(index,scroll=true){
+ const rows=verseRows(),field=$('#referenceLookup');verseMark=rows[index]?index:-1;verseMarkFor=verseSearch;
+ rows.forEach((row,i)=>{row.id='verse-opt-'+i;row.classList.toggle('kb-active',i===verseMark);});
+ if(verseMark<0){if(/^verse-opt-/.test(field?.getAttribute('aria-activedescendant')||''))field.removeAttribute('aria-activedescendant');return;}
+ field?.setAttribute('aria-activedescendant','verse-opt-'+verseMark);if(scroll)rows[verseMark].scrollIntoView({block:'nearest'});
+}
+function paintVerseResults(){const el=$('#verseResults');if(!el)return;el.innerHTML=verseResultsMarkup(verseSearch,draft.reference);markVerse(verseMarkFor===verseSearch?verseMark:-1,false);}
 function syncVerseResultsSelection(){
  const el=$('#verseResults');if(!el||!verseSearch?.results)return;
  el.querySelectorAll('[data-action=verse-result]').forEach(btn=>{
@@ -1703,28 +2297,106 @@ function syncVerseResultsSelection(){
  });
 }
 async function searchVerses(query){
- const request=++verseSearchId;
- if(!companionReady()){verseSearch={query,results:[],searched:[],error:'Finding a verse by its words needs the Wordlight companion with an installed Bible. Type the reference instead.'};paintVerseResults();return false;}
- verseSearch={query,results:[],searched:[],busy:true};paintVerseResults();
+ const request=++verseSearchId,key=$('#lookupTranslation')?.value,from=previewKey(),current=()=>request===verseSearchId;
+ if(!companionReady()){verseSearch={query,results:[],searched:[],error:'Finding a verse by its words needs the Wordlight companion with an installed Bible. Type the reference instead.'};paintVerseResults();return;}
+ verseSearch={query,results:[],searched:[],busy:true};wordSearch=request;paintVerseResults();
  let data;
  try{data=await nkjvRequest('/api/bibles/search?'+new URLSearchParams({q:query}));}
- catch(err){if(request===verseSearchId){verseSearch={query,results:[],searched:[],error:err.message||'The verse search did not work.'};paintVerseResults();}return false;}
- if(request!==verseSearchId)return false;
+ catch(err){if(!current())return false;wordSearch=0;verseSearch={query,results:[],searched:[],error:err.message||'The verse search did not work.'};paintVerseResults();return;}
+ if(!current())return false;
+ if(previewKey()!==from){newChoice();return false;}
  verseSearch={query,results:data.results||[],searched:data.searched||[]};
  if(!verseSearch.searched.length)verseSearch.error='No Bible is installed on this computer yet. Install KJV or another version below, then search again.';
  paintVerseResults();
- const top=verseSearch.results[0];if(!top)return false;
- const found=await loadVerseResult(0),exactCount=verseSearch.results.filter(r=>r.exact).length;
+ const top=verseSearch.results[0];if(!top){wordSearch=0;return;}
+ const exactCount=verseSearch.results.filter(r=>r.exact).length;guess=top.exact&&exactCount===1?'':top.reference;guessChoice=choice;
+ const found=await loadVerseResult(0,{match:true,key});if(!current())return false;
+ wordSearch=0;
  if(found&&!top.exact)toast(top.reference+' is the closest match. Check it in the preview before sending.');
  else if(found&&exactCount>1)toast(exactCount+' verses have these exact words. Pick the right one in the list.');
- return found&&top.exact&&exactCount===1;
+ return found&&top.exact&&exactCount===1||(found===false?false:undefined);
 }
-async function loadVerseResult(index){
+async function loadVerseResult(index,options={}){
  const hit=verseSearch?.results[index];if(!hit)return false;
  const field=$('#referenceLookup');if(field)field.value=hit.reference;
- const found=await lookupPassage(0,{fromResult:true});
+ const found=await lookupPassage(0,{reference:hit.reference,fromResult:true,...options});
  if($('#verseResults')?.querySelector('[data-action=verse-result]'))syncVerseResultsSelection();else paintVerseResults();
  return found;
+}
+// Sends the passage from its first verse, whatever else is in the same item.
+async function sendPassage(base){
+ newChoice();clearSongScratch();const first=deckFor(draft).find(s=>s.type==='passage');if(!first){toast('There is no passage to send.');return false;}
+ if(draft.previewId!==first.id){draft.previewId=first.id;remember();}
+ renderPreview();renderDeck();return !!(await sendScreen(currentSnapshot(first.id),base,sendInfo(draft,first.id)));
+}
+const ROW_GONE='That choice is no longer in the list, so nothing was sent. Pick it again.';
+// Each of these sends exactly the row it is given, loaded first if the preview holds something else.
+async function sendVerseResult(index,base=screenNow()){
+ const hit=verseSearch?.results[index];if(!hit){toast(ROW_GONE);return false;}
+ // Another row, or one something newer was chosen after, is looked up at once: that drops what is still loading.
+ const loading=verseLoading?.hit===hit&&verseLoading.choice===choice?verseLoading.done:draft.reference!==hit.reference||chosenVersion()!==currentKey()?openVerseResult(index):null;
+ // The row sent keeps its mark, and so does one marked while it was loading.
+ const before=verseMark;
+ if(loading){const found=await waitOnce(base,()=>loading);if(found===null)return false;if(found!==true){sayDropped(found,base);return false;}}
+ const mark=verseMark===index||verseMark!==before?verseMark:-1,sent=sendPassage(base);if(mark>=0)markVerse(mark,false);
+ return sent;
+}
+function openHistory(index){
+ const entry=(draft.bibleHistory||[])[index];if(!entry)return false;
+ newChoice();setBoxAside();
+ if(bibleHistoryKey(draft)!==bibleHistoryKey(entry)||songScratch)keepingFocus(()=>restoreBibleHistory(index));
+ return true;
+}
+async function sendHistory(index,base=screenNow()){if(!openHistory(index)){toast(ROW_GONE);return false;}return sendPassage(base);}
+async function sendItem(id,base=screenNow()){
+ const item=activeShow(library).scenes.find(s=>s.id===id);if(!item){toast(ROW_GONE);return false;}
+ keepingFocus(()=>changeScene(id,{quiet:true}));
+ const first=deckFor(draft)[0];if(!first){toast(item.name+' has no slides to send.');return false;}
+ return sendSlideToScreen(first.id,base,true);
+}
+// Shift+Enter on a row sends that row. Anywhere else it sends what is in the preview.
+async function sendFocused(target,base=screenNow()){
+ const at=selector=>target?.closest?.(selector)||null;let row;
+ if(previewAsked){
+  const asked=previewAsked;
+  // Nothing is sent yet, so the next press is still about the verse on its way and not about the row under the cursor.
+  if(asked==='lookup'&&lookupBusy){toast(FINDING_PASSAGE);return false;}
+  if(asked==='version'&&versionLoad){const mine=choice,sent=await sendPreview(base);if(mine===choice&&!versionLoad)previewAsked=false;return sent;}
+  if(asked==='song'){
+   // Read is false for a song marked Check first whose words are not in view yet: this press only waits for them.
+   const mine=choice,edits=songState.edits,song=quickSong,read=song.ready||!guarded(song.hit),opened=await waitOnce(base,()=>songState.peeking.then(ok=>ok!==false,()=>false),song.hit);
+   if(opened===null)return false;
+   if(previewAsked==='song'&&quickSong===song&&(read||!opened))previewAsked=false;
+   if(!opened)return nothingSent(mine!==choice?CHOSE_ELSE:songState.edits!==edits?TYPED_ON:song.hit.name+' did not open.',base);
+   if(!read){toast(CHECK_FIRST);return false;}
+   return sendPreview(base);
+  }
+  previewAsked=false;
+  // A version or a heard verse that could not be loaded: the first press says so instead of sending something older.
+  if(asked==='version'&&versionFailed&&!versionLoad)return nothingSent(versionProblemText,base);
+  if(asked==='lookup'&&heardFailed){toast('Nothing was sent: '+heardFailed+' could not be loaded. '+lookupError);return false;}
+  return sendPreview(base);
+ }
+ if(at('#lookupTranslation'))return sendVersion(base);
+ if(row=at('[data-action=verse-result]'))return sendVerseResult(Number(row.dataset.resultIndex),base);
+ if(row=at('[data-action=bible-history-open]'))return sendHistory(Number(row.dataset.historyIndex),base);
+ if(row=at('[data-listen=pick]'))return sendReference(row.dataset.reference,base);
+ if(row=at('[data-action=live-deck-jump]')){await jumpToLiveCard(row);return false;}
+ if(row=at('[data-action=song-live-jump]')){await handleSongAction('song-live-jump',row);return false;}
+ if(row=at('[data-slide]'))return sendSlideToScreen(row.dataset.slide,base);
+ if(row=at('[data-action=item-open]'))return sendItem(row.dataset.item,base);
+ if(row=at('[data-action=song-jump-position],[data-action=song-preview]')){
+  const entryId=row.dataset.songEntry;if(entryId)clearSongScratch();
+  const slide=deckFor(previewDraft()).find(x=>entryId?x.song?.entryId===entryId:x.song?.position===Number(row.dataset.position));
+  if(!slide){toast(ROW_GONE);return false;}
+  return sendSlideToScreen(slide.id,base);
+ }
+ if(row=at('.song-hit')){
+  const hit=songState.items[Number(row.querySelector('[data-song-index]')?.dataset.songIndex)],id=row.dataset.songId||row.querySelector('[data-song-id]')?.dataset.songId;
+  if(!hit||id&&hit.id!==id){toast(ROW_GONE);return false;}
+  return sendSong(hit,{section:at('[data-action=song-peek-section]')?.dataset.section||''},base);
+ }
+ return sendPreview(base);
 }
 // An online version can fail mid-service. Another version is never used on its own; the operator gets one click to choose it.
 function offerInstalledBibles(el,tr){
@@ -1836,9 +2508,17 @@ function presentationWindow(problem=''){
  const w=window.open('./?view=output&window=1','wordlight-presentation','popup,width=1280,height=720');presentationWin=w;
  if(!w)toast(problem+'Allow pop-ups for this site to open the presentation window.');else toast(problem+'Presentation window opened. Use Send to screen when you’re ready.');
 }
-// The same list in the projection guide and in Settings, so there is one place to look.
-const KEYS=[['One click, or Enter in a search box','Show it in the preview. The screen does not change.'],['Double-click, or Shift+Enter (Alt+Enter also works)','Send it to the screen.'],['Ctrl+Enter in song search, or +','Add the song to this show for later, without sending it.'],['Space, →, Page Down','Next slide on screen (or next Bible verse at the end of a passage).'],['←, Page Up','Previous slide on screen (or previous Bible verse at the start of a passage).'],['B','Hide (or show standby graphic) and bring back the screen.'],['Shift+B','Clear the screen to solid black (blackout).'],['Esc','Leave the typing box (for example after a Bible lookup), so B, Space and song section keys work.'],['L','Preview the newest verse heard (Listen).'],['1–9, C, P, G, T, E','Jump to that verse, chorus, pre-chorus, bridge, tag or ending of the song on screen.'],['?','Open Settings.'],['Ctrl+K','Quick jump to a verse, song, standby screen, quick message, OBS scene or action.']];
-function keysTable(){return '<p class="small-note keys-note">← and → move the live slide from anywhere, including right after sending from Bible or song search and from dropdowns, and pause while you edit text or open a window like this one. Other single keys (B, Space, song section keys) work outside typing boxes.</p><table class="keys-table">'+KEYS.map(([keys,what])=>'<tr><td>'+e(keys)+'</td><td>'+e(what)+'</td></tr>').join('')+'</table>';}
+// The shortcuts window (? or Ctrl+/), drawn from SHORTCUTS: four short lists that fit a laptop screen without scrolling.
+function shortcutsMarkup(){
+ const list=([id,title])=>'<section><h3>'+e(title)+'</h3><table class="keys-table"><tbody>'+SHORTCUTS.filter(s=>s.group===id).map(s=>'<tr title="'+e(s.scope)+'"><td>'+s.keys.map(k=>'<kbd>'+e(k)+'</kbd>').join(' ')+'</td><td><strong>'+e(s.label)+'</strong> '+e(s.description)+'</td></tr>').join('')+'</tbody></table></section>';
+ return dialogHead('Keyboard shortcuts','shortcutsTitle','shortcuts-close','Close keyboard shortcuts')+'<div class="shortcuts-grid">'+SHORTCUT_GROUPS.map(list).join('')+'</div>'+
+  '<p class="small-note">Keys with Ctrl, Alt or F2 work while you type too. The others, Space included, work outside typing boxes: Space always moves the screen forward, and Enter presses a button. ← and → also work in a search box until you type. One click previews and a double-click sends. On a Mac, use Cmd for Ctrl.</p>';
+}
+function toggleShortcuts(){
+ const d=$('#shortcutsDialog');if(!d)return;if(d.open){d.close();return;}
+ d.innerHTML=shortcutsMarkup();d.showModal();
+}
+const shortcutsNote=()=>'<p class="small-note">Every key is in one list. Press '+shortcutKeys('shortcuts')+' to open it at any time.</p>'+button('Keyboard shortcuts','shortcuts-open');
 function showHelp(){
  const full=(isLocal?location.origin:COMPANION_URL)+'/?view=output&obs=1',transparent=full+'&transparent=1',lower=(isLocal?location.origin:COMPANION_URL)+'/?view=lower&obs=1';
  const address=(title,note,url)=>'<div class="obs-address"><p><strong>'+title+'</strong> '+note+'</p><div class="copy-row"><code class="code-line">'+e(url)+'</code><button class="button" data-action="copy-url" data-url="'+e(url)+'">Copy</button></div></div>';
@@ -1846,7 +2526,7 @@ function showHelp(){
   address('Verses and songs over your camera','(lower third, see-through). Most churches start with this one.',lower)+address('Full-screen slides','(covers the camera, like the projector)',full)+address('Full-screen over a video background','(see-through, for motion loops in OBS)',transparent)+address('Logo, timer and title card','(see-through, set up under Graphics)',lower.replace('view=lower','view=graphics'))+
   '<p class="small-note">Every source follows the live screen, so one Send updates them all. Add the same source to each scene that needs it.</p></div>';
  const ndi='<details class="setup-panel"><summary><h3>NDI</h3></summary><p>Wordlight does not send NDI itself; OBS does, with DistroAV. Put both Browser sources in one scene that stays rendered (for example a projector of a “Wordlight NDI Engine” scene) and give each source its own Dedicated NDI output filter, such as “Wordlight Full Screen” and “Wordlight Lower Third”. Keep that projector open and OBS not minimised: a source that is not being rendered can send stale frames. The lower third keeps its transparency. Check each feed on the receiving computer.</p></details>';
- const keys='<details class="setup-panel"><summary><h3>Keys</h3></summary>'+keysTable()+'</details>';
+ const keys='<details class="setup-panel"><summary><h3>Keys</h3></summary>'+shortcutsNote()+'</details>';
  $('#helpContent').innerHTML=isLocal?
   urls+'<div class="setup-panel" id="bridgePanel" hidden><h3>Web studio connection</h3><p>To control these outputs from the web version, enter this code there under OBS &amp; screens. Only that site can use it.</p><code class="code-line" id="pairingCode">…</code><p id="pairingViewers" class="small-note"></p>'+button('New code','companion-rotate')+'</div>'+ndi+keys+'<div class="setup-panel"><h3>Projector or TV</h3><p class="small-note">With the projector connected and set to Extend (Windows+P), Present fills it with nothing else on screen. If it ever looks wrong, use Reload projector at the top.</p>'+button('Present on projector','present','screen')+' '+(isLocal?button('Close projector window','projector-close')+' ':'')+button('Open lower third window','lower-window')+'</div><p class="small-note" id="appBuild">'+e(appInfo?'Wordlight '+appInfo.version+' · build '+appInfo.build+(appInfo.preview?' · preview copy':''):'')+'</p>':
   '<div class="setup-panel"><h3>Local companion</h3><p>OBS reads the outputs from the Wordlight companion on this computer. Start it (Start Wordlight.cmd), open its studio at '+e(COMPANION_URL)+', copy the code from OBS &amp; screens there, and enter it here. The browser may ask to allow access to devices on your local network; allow it.</p><div class="lookup-row">'+input('pairingInput',pairing?.code||'','placeholder="ABCD-EFGH-JKLM" maxlength="14" spellcheck="false" aria-label="Pairing code"')+button(pairing?'Reconnect':'Connect','companion-pair','','primary')+'</div><p id="pairingState" class="small-note"></p>'+(pairing?button('Disconnect','companion-forget'):'')+' <a class="button" href="wordlight-obs-companion.zip" download>'+icon('download')+'Download companion</a></div>'+urls+ndi+keys+'<div class="setup-panel"><h3>TV</h3>'+button('Open presentation window','present','screen')+'</div>';
@@ -1959,14 +2639,8 @@ function matchesLive(slide){
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('button,a');if(!t)return;
  if(t.dataset.tab){
-  const nextTab=t.dataset.tab;
-  if(tab===nextTab)return;
-  tab=nextTab;
-  if($('#panel')&&document.querySelector('.steps')){
-   document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
-   $('#panel').scrollTop=0;renderedTab=tab;renderPanel();return;
-  }
-  render();return;
+  // The Bible and Songs tabs start in their search box, so the first word typed is searched and never read as a shortcut.
+  showTab(t.dataset.tab);if(!focusSearch('referenceLookup'))focusSearch('songQuery');return;
  }
  if(t.dataset.word){addWord(t.dataset.word);return;}
  if(t.dataset.liveWord){toggleLiveWord(t.dataset.liveWord);return;}
@@ -1976,12 +2650,12 @@ document.addEventListener('click',async ev=>{
  if(t.dataset.slide){
   if(songScratch){
    if(dblIntent('slide:'+t.dataset.slide,ev)){sendSlideToScreen(t.dataset.slide);return;}
-   songScratch.draft.previewId=t.dataset.slide;renderPreview();renderDeck();return;
+   songScratch.draft.previewId=t.dataset.slide;pickedSlide();renderPreview();renderDeck();return;
   }
   // Selecting never sends: select mode and Ctrl/Shift/Cmd-click only toggle the slide's item.
   if(deckSelecting||ev.shiftKey||ev.ctrlKey||ev.metaKey){toggleDeckSelection(t.dataset.slide);return;}
   if(dblIntent('slide:'+t.dataset.slide,ev)){sendSlideToScreen(t.dataset.slide);return;}
-  draft.previewId=t.dataset.slide;const s=deckFor(draft).find(s=>s.id===draft.previewId);if(s?.note)draft.selectedNoteId=s.note.id;remember();renderPreview();renderDeck();if(s?.type==='text'&&!s.song){tab='slides';render();}else if(tab==='words')renderWords();else if(tab==='slides')renderSlides();return;}
+  draft.previewId=t.dataset.slide;pickedSlide();const s=deckFor(draft).find(s=>s.id===draft.previewId);if(s?.note)draft.selectedNoteId=s.note.id;remember();renderPreview();renderDeck();if(s?.type==='text'&&!s.song){tab='slides';render();}else if(tab==='words')renderWords();else if(tab==='slides')renderSlides();return;}
  const a=t.dataset.action;if(!a)return;
  if(a==='ui-theme-toggle'){toggleUiTheme();return;}
  if(a==='timer'||a.startsWith('timer-')){await handleTimerAction(a);return;}
@@ -2008,32 +2682,32 @@ document.addEventListener('click',async ev=>{
  if(a==='verse-prev'||a==='verse-next'){
   const dir=a==='verse-prev'?-1:1;
   // The pair under LIVE steps the verse on screen, even while another item is open here.
-  if(t.closest('#verseNav')&&!liveVerseIsHere())moveLive(dir,false,true);else stepVerse(dir);
+  // A step still on its way takes the press, whichever verse is on screen by then.
+  // They leave a passage or a song on its way to the preview, or a song being added, alone. One that is about to be sent is waited for.
+  const onItsWay=(lookupBusy||wordSearch)&&!versionLoad?.stay,adding=addingSongs()||songState.setlistAdding===choice,song=(songState.peekBusy||songSearch)&&!songWaits();
+  const here=liveVerseIsHere(sendingScreen||live),sendWaits=sendingFound===choice||isWaiting();
+  if(sendWaits&&(onItsWay||versionLoad&&!here&&!verseRun)){toast(FINDING_PASSAGE);return;}
+  if(!verseRun&&t.closest('#verseNav')&&(!here||onItsWay||adding||song||moving&&movingVerses))moveLive(dir,false,true);else stepVerse(dir,!!t.closest('#verseNav'));
   return;
  }
- if(a==='verse-results-close'){verseSearch=null;++verseSearchId;paintVerseResults();return;}
+ if(a==='verse-results-close'){if(wordSearch)newChoice();verseSearch=null;paintVerseResults();return;}
  if(a==='verse-result'){
   const index=Number(t.dataset.resultIndex),double=dblIntent('verse-result:'+index,ev);
   // The second click waits for the first click's verse to arrive, then sends it.
-  if(double){const base=live.updated;await verseLoading;if(draft.reference!==verseSearch?.results[index]?.reference&&!await loadVerseResult(index))return;const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));return;}
-  verseLoading=loadVerseResult(index);return;
+  markVerse(index,false);
+  if(double)await sendVerseResult(index);else openVerseResult(index);
+  return;
  }
  if(a==='bible-history-open'){
   const idx=Number(t.dataset.historyIndex),entry=(draft.bibleHistory||[])[idx];if(!entry)return;
-  const key=bibleHistoryKey(entry),double=dblIntent('bible-hist:'+key,ev);
-  if(double){
-   const base=live.updated;
-   if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
-   const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));
-   return;
-  }
-  if(bibleHistoryKey(draft)!==key)restoreBibleHistory(idx);
+  if(dblIntent('bible-hist:'+bibleHistoryKey(entry),ev))await sendHistory(idx);else openHistory(idx);
   return;
  }
- if(a==='keep-passage'){lookupPassage(0,{newItem:true});return;}
+ if(a==='keep-passage'){if(wordSearch)toast(FINDING_PASSAGE);else if(guessInBox())showGuess(true);else lookupPassage(0,{newItem:true});return;}
  if(a.startsWith('item-')){handleItemAction(a,t,ev);return;}
  if(a==='phone-remote'){openPhoneRemote();return;}
  if(a==='palette-open'){openPalette();return;}
+ if(a==='shortcuts-open'||a==='shortcuts-close'){toggleShortcuts();return;}
  if(a==='stage-open'){openStageDisplay();return;}
  if(a==='listen-open'){openListening();return;}
  if(a==='service-log-open'){if($('#showsDialog').open)$('#showsDialog').close();openServiceLog();return;}
@@ -2052,15 +2726,8 @@ document.addEventListener('click',async ev=>{
  if(a==='undo-slide'){undoDeleted('textSlides');return;}
  if(a==='slide-earlier'||a==='slide-later'){movePreparedSlide(a==='slide-earlier'?-1:1);return;}
  if(a==='mark-selection'){markSelectedText();return;}
- if(a==='words'){clearSongScratch();tab='words';render();}
- else if(a==='send'){
-  // While a passage is still loading, the preview holds the one before it, which must not go up in its place.
-  if(!songScratch&&lookupBusy&&!verseStepping&&draft.previewId.startsWith('passage'))return toast('Still finding that passage. Press again in a moment.');
-  // Named before the wait: the operator may open the next item while this one is still going up.
-  const next=currentSnapshot(),song=songScratch?.song,sentLabel=formatRef(song?.title||next.sceneName||next.slides[next.index]?.title||'Slide');
-  const sent=await publish(next,live.updated);
-  if(sent){if(song)markSongUsed(song.id);toast(sentMessage(sentLabel,sent));}
- }
+ if(a==='words'){if(songScratch)newChoice();clearSongScratch();tab='words';render();}
+ else if(a==='send')await sendPreview();
  else if(a==='present')present();
  else if(a==='refresh-presentation')refreshPresentation();
  else if(a==='projector-close'){try{await projectorRequest('close');toast('Projector window closed.');setTimeout(refreshCompanion,1000);}catch(err){toast(err.message);}}
@@ -2068,7 +2735,7 @@ document.addEventListener('click',async ev=>{
  else if(a==='close-help')$('#helpDialog').close();
  else if(a==='export')exportSession();
  else if(a==='import')chooseFile($('#importFile'));
- else if(a==='lookup')lookupPassage();
+ else if(a==='lookup'){if(wordSearch)toast(FINDING_PASSAGE);else if(guessInBox())showGuess();else lookupPassage();}
  else if(a==='lookup-with'){setTranslationSelect(t.dataset.version);lookupPassage();}
  else if(a==='dictionary')searchDictionary();
  else if(a==='add-word')addWord($('#wordInput').value);
@@ -2098,7 +2765,10 @@ function liveVerseVersion(state,slide){
  const pin=readPinned(localStorage).find(p=>AO_KEY.test(p.key)&&p.label===label);
  return pin?pin.key:'';
 }
-const liveVerseDeck=state=>state.slides.length>0&&state.slides.every(s=>!!s?.versePoint);
+// How far back Previous goes through the slides from a Bible verse: to the first verse of the item, and from there the
+// verse before is looked up, so a title or notice in front of the scripture is never where it lands. A point between two
+// verses is part of the sermon and is stepped back through. From a slide that is not a verse it goes to the first slide.
+function verseRunStart(slides,index){return slides[index]?.versePoint?slides.findIndex(s=>s.versePoint||s.type==='passage'):0;}
 // The verse before or after a slide, counting Bible verses only and in Bible order, so a word study or text slide in the
 // deck is never where Prev or Next verse lands. A word study counts from the verse it explains; a text slide from the
 // verses on either side of it. next is that verse's slide; without one, from is the verse to look past. Null: no verses.
@@ -2112,12 +2782,15 @@ function verseStep(slides,index,dir){
  const order=verses.every(s=>s.versePoint.bookId===from.versePoint.bookId)?[...verses].sort((a,b)=>a.versePoint.chapter-b.versePoint.chapter||a.versePoint.verse-b.versePoint.verse):verses;
  return {next:order[order.indexOf(from)+dir],from};
 }
+// Whether there is a next verse to speak of: a verse or a word study is on screen, and not a song or a notice of the same item.
+const verseIsLive=()=>{const slide=live.slides[live.index];return !!slide?.versePoint||slide?.type==='study'&&live.slides.some(s=>s.versePoint);};
+const VERSE_NOT_SENT='The verse was not sent: something else went on screen first.';
 function canMoveLiveVerse(dir){const step=verseStep(live.slides,live.index,dir);return !!step&&!!(step.next||liveVerseVersion(live,step.from));}
 function canMoveLive(delta){
  if(!live.slides.length)return false;
- if(delta<0?live.index>0:live.index<live.slides.length-1)return true;
+ if(delta<0?live.index>verseRunStart(live.slides,live.index):live.index<live.slides.length-1)return true;
  const slide=live.slides[live.index];
- return !!(liveVerseDeck(live)&&liveVerseVersion(live,slide));
+ return !!(slide?.versePoint&&liveVerseVersion(live,slide));
 }
 async function fetchAdjacentBibleVerse(tr,point,delta){
  if(isLocal&&!installedBibles)await refreshInstalledBibles();
@@ -2141,82 +2814,160 @@ function liveBibleSnapshot(from,data,tr){
  const highlights=Array.isArray(s.highlights)?s.highlights.filter(h=>!h.slideId):[];
  return {...screen,style:{...screen.style,highlights,highlightWords:highlights.map(h=>h.word)},bibleVersion:tr,showTitle:data.reference,timer:cleanTimer(from.timer),lowerThird:cleanLowerThird(from.lowerThird),graphics:cleanGraphics(from.graphics),standby:cleanStandby(from.standby),blank:!!from.blank,blankBlack:!!(from.blank&&from.blankBlack)};
 }
-async function stepLiveVerse(dir,from,tr,slide=from.slides[from.index]){
+async function stepLiveVerse(run,dir,from,tr,slide=from.slides[from.index]){
  if(!slide?.versePoint)return false;
+ const base=screenNow();
  try{
   const found=await fetchAdjacentBibleVerse(tr,slide.versePoint,dir);
   if(!found){toast(dir<0?'You are at the first verse in this translation.':'You are at the last verse in this translation.');return false;}
-  if(!sameDeck(live,from)||live.index!==from.index||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return false;
-  const sent=await publish(liveBibleSnapshot(from,found.data,tr),from.updated);
+  await hideBefore(run.pressed);if(!await movesFree(run))return false;
+  if(!sameScreen(live,screenFor(base).screen)){toast(SCREEN_CHANGED);return false;}
+  // From the screen as it is now: a word lit or cleared while the verse was loading stays so.
+  const now=live;if(now.blank&&!from.blank)toast(SCREEN_HIDDEN);
+  const sent=await stepScreen(run,liveBibleSnapshot(now,found.data,tr),now);
   if(sent&&found.secondProblem)toast(found.secondProblem);
-  return !!sent;
+  return sent;
  }catch(err){toast(err.message||'Could not load the next verse.');return false;}
 }
-// Next and Previous go one at a time. Presses made while one is on its way wait (at most 20) and then go together, from
+// Next and Previous go one at a time. moving is false in the end if they were refused, or what they sent if something else has
+// changed the screen since: either way the steps after them are dropped too.
+// Presses made while one is on its way wait (at most 20) and then go together, from
 // the slide that one reached. They are dropped if it was refused, or if anything else has moved or hidden the screen.
-let moving=null,movesWaiting=0,movingVerses=false;
-function moveLive(delta,reveal=false,verses=false){
+let moving=null,movingRun=null,movesWaiting=0,movingVerses=false,movesAsked=0;
+// When the newest press was made, in the order of all presses and on the clock.
+let movesTurn=0,movesAt=0,movesFrom=0;
+const HELD_TOO_LONG=2000,VERSE_FIRST=1000;
+// A verse still loading for the screen is given up once something asked for after it is sent.
+function dropMoves(){movesAsked++;movesWaiting=0;moving=null;}
+// The same for a verse step of the open passage: a card or a section pressed after it is what the screen is to show.
+// A verse still being looked up for it is given up too, so that it does not come into the preview later.
+function dropVerse(){
+ const run=verseRun;if(!run)return;verseRun=null;
+ if(run.looking&&lookupBusy){++lookupId;lookupBusy=false;const status=$('#lookupStatus');if(status)status.textContent='';}
+ renderVerseNavigation();
+}
+// A Hide drops both.
+function dropSteps(){dropMoves();dropVerse();}
+// While that something is itself on its way, the verse waits. If nothing comes of it, or something else is chosen that is
+// not sent, the verse goes up after all.
+function holdMoves(arrival,pressed=performance.now()){
+ sendAsked=pressed;
+ let free;const over=new Promise(done=>{free=done;}),hold=movesHeld={over,free:()=>{if(movesHeld===hold)movesHeld=null;free();}};
+ // What has arrived is sent just after, before the verse is looked at again.
+ Promise.resolve(arrival).catch(()=>{}).then(()=>setTimeout(hold.free));
+}
+// Whether the steps of this run may go. One that a send has held back for seconds is no longer expected on screen, so it is given up.
+async function movesFree(run){
+ const failures=lookupFailures,since=performance.now(),pressed=screenNow();while(movesHeld)await movesHeld.over;
+ if(run.asked!==movesAsked)return false;
+ // Moved, hidden or cleared from somewhere else while it waited: that is newer.
+ if(!sameScreen(live,screenFor(pressed).screen)){toast(SCREEN_CHANGED);return false;}
+ if(performance.now()-Math.max(since,movesAt)<HELD_TOO_LONG)return true;
+ toast([lookupFailures!==failures?lookupProblem:'','The screen was not moved: that press waited too long. Press again.'].filter(Boolean).join(' '));return false;
+}
+// A verse step of the open passage goes before the press that came after it. One that takes long to load is given up instead,
+// so the clicker is never stuck behind a slow link.
+async function verseFirst(run){
+ const slow=await Promise.race([run.over.then(()=>false),new Promise(done=>setTimeout(done,VERSE_FIRST,true))]);
+ if(!slow||goingUp)return run.over;
+ if(verseRun===run){dropVerse();toast('The verse that was still loading was given up: another slide was asked for after it.');}
+ return true;
+}
+// A song is being searched for or opened, and goes to the screen once it is there. One already on its way there no longer waits.
+const songWaits=()=>!!(songState.peekBusy&&isWaiting()||songAsked?.send&&!songAsked.goes&&songAsked.choice===choice);
+// later: the press was made before, at that time and on the screen with that number (from), and has waited for something.
+function moveLive(delta,reveal=false,verses=false,later=0,from=live.updated){
  if(!live.slides.length)return;
- forgetHide();
+ // A press that has somewhere to go is newer than a send still waiting: a song is given up for it, and nothing is held back
+ // for that send any longer. On the last slide of a song it does nothing, so it changes nothing either.
+ // What was sent just before may be on screen already, with only the answer still to come: then this slide is the one that counts.
+ const can=verses?canMoveLiveVerse(Math.sign(delta)):canMoveLive(delta),landed=!movesWaiting&&goingUp?.screen&&(!sameScreen(live,goingUp.screen)||!!sendingScreen&&sameScreen(live,sendingScreen)),goes=can||(moving||goingUp)&&!landed;
+ // Nor does it wait for a verse that is still loading, to go on from that.
+ if(!later&&!goes&&(moving||verseRun))return;
+ if(!later&&goes){
+  if(songWaits()){newChoice();toast('The song was not sent: another slide was asked for after it.');}
+  movesTurn=nextTurn(true);movesAt=performance.now();movesFrom=live.updated;movesHeld?.free();
+  // A Hide being tried again is given up only for a press that can move this screen. One that goes from what is still going
+  // up gives it up then (see publish).
+  if(can)forgetHide();
+ }
+ const run={asked:movesAsked,pressed:later||performance.now(),at:from};
  if(moving){
   // A slide step and a verse step count different things, so one waits for the other instead of adding to it.
-  if(verses!==movingVerses)moving.catch(()=>{}).then(()=>moveLive(delta,reveal,verses));
+  if(verses!==movingVerses)moving.catch(()=>false).then(done=>{if(run.asked!==movesAsked)return;if(done===undefined)moveLive(delta,reveal,verses,run.pressed,run.at);else if(done)toast(SCREEN_CHANGED);});
   else movesWaiting=Math.max(-20,Math.min(20,movesWaiting+delta));
   return;
  }
- movingVerses=verses;moving=(verses?runVerseMoves(delta):runMoves(delta,reveal)).finally(()=>{moving=null;movesWaiting=0;});
+ // A slide sent just before this press goes up first, and the move goes on from it.
+ // If that failed, or the screen has been changed from somewhere else since, the move was not for what is there now.
+ const waits=!later&&verseRun,pressed=screenNow(),go=async sent=>{
+  if(ahead)await hideBefore(run.pressed);
+  if(!sent||run.asked!==movesAsked)return false;
+  if(sent===true?!stillOurs(pressed):!stands(sent)){toast(SCREEN_CHANGED);return false;}
+  // A song or a notice has no next verse, so it stays.
+  if(sent!==true&&verses&&!verseIsLive()){toast(VERSE_NOT_SENT);return;}
+  if(showing&&!await afterShow(run.pressed)){if(run.asked===movesAsked)toast(SCREEN_CHANGED);return false;}
+  if(run.asked!==movesAsked)return false;
+  return verses?runVerseMoves(run,delta):runMoves(run,delta,reveal);
+ };
+ const ahead=waits?verseFirst(waits):goingUp?.done;
+ movingVerses=verses;movingRun=run;const mine=moving=(ahead?ahead.then(go):Promise.resolve(go(true))).finally(()=>{if(moving===mine){moving=null;movesWaiting=0;}});
 }
 // Prev and Next verse for the verse on screen when it is not from the item open here (see verseStep).
-async function runVerseMoves(delta){
- if(live.blank)toast('The screen is hidden. Press B to bring it back.');
- for(let step=delta;step;step=movesWaiting,movesWaiting=0){
+function takeMoves(run){if(run.asked!==movesAsked)return 0;const more=movesWaiting;movesWaiting=0;return more;}
+function overtaken(run,sent){if(sent&&movesWaiting&&run.asked===movesAsked)toast(SCREEN_CHANGED);return sent||false;}
+async function runVerseMoves(run,delta){
+ if(live.blank)toast(SCREEN_HIDDEN);
+ for(let step=delta;step;step=takeMoves(run)){
+  if(movesHeld&&canMoveLiveVerse(Math.sign(step))&&!await movesFree(run))return false;
   const from=live,dir=Math.sign(step),to=verseStep(from.slides,from.index,dir);if(!to)return;
   if(step!==dir)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+step-dir));
   if(to.next){
    const index=from.slides.indexOf(to.next);
-   if(!await publishChange({...from,index,clearText:false}))return;
-   if(live.index!==index||!sameDeck(live,from))return;
+   const sent=await stepScreen(run,{...from,index,clearText:false},from);if(!stands(sent))return overtaken(run,sent);
   }else{
    const tr=liveVerseVersion(from,to.from);
-   if(!tr||!await stepLiveVerse(dir,from,tr,to.from))return;
+   const sent=!!tr&&await stepLiveVerse(run,dir,from,tr,to.from);if(!stands(sent))return overtaken(run,sent);
   }
-  if(!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return;
  }
 }
-async function runMoves(delta,reveal){
- if(live.blank)toast('The screen is hidden. Press B to bring it back.');
- for(let step=delta;step;step=movesWaiting,movesWaiting=0){
+async function runMoves(run,delta,reveal){
+ if(live.blank)toast(SCREEN_HIDDEN);
+ for(let step=delta;step;step=takeMoves(run)){
+  if(movesHeld&&canMoveLive(step)&&!await movesFree(run))return false;
   const from=live;
   if(!from.slides.length)return;
-  const target=from.index+step;
-  if(target>=0&&target<from.slides.length){
+  const target=from.index+step,start=verseRunStart(from.slides,from.index);
+  if(target>=start&&target<from.slides.length){
    if(target===from.index)return;
-   if(!await publishChange({...from,index:target,clearText:false}))return;
+   const sent=await stepScreen(run,{...from,index:target,clearText:false},from);if(!sent)return false;
    if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
-   if(live.index!==target||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+   if(!stands(sent))return overtaken(run,sent);
    continue;
   }
-  const edge=step>0?from.slides.length-1:0;
+  const edge=step>0?from.slides.length-1:start;
   if(from.index!==edge){
    const leftover=target-edge;
    if(leftover)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+leftover));
-   if(!await publishChange({...from,index:edge,clearText:false}))return;
+   const sent=await stepScreen(run,{...from,index:edge,clearText:false},from);if(!sent)return false;
    if(reveal&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});
-   if(live.index!==edge||!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack||!sameDeck(live,from))return;
+   if(!stands(sent))return overtaken(run,sent);
    continue;
   }
-  const dir=Math.sign(step),slide=from.slides[from.index],tr=liveVerseDeck(from)?liveVerseVersion(from,slide):'';
-  if(!slide?.versePoint||!tr)return;
+  const dir=Math.sign(step),slide=from.slides[from.index];
+  if(!slide?.versePoint)return;
+  const tr=liveVerseVersion(from,slide);
+  if(!tr){toast('No more verses here: '+(slide.translation||'this version')+' cannot be looked up, so the '+(dir<0?'verse before':'next verse')+' was not loaded.');return;}
   const rest=step-dir;
   if(rest)movesWaiting=Math.max(-20,Math.min(20,movesWaiting+rest));
-  if(!await stepLiveVerse(dir,from,tr))return;
-  if(!!live.blank!==!!from.blank||!!live.blankBlack!==!!from.blankBlack)return;
+  const sent=await stepLiveVerse(run,dir,from,tr);if(!stands(sent))return overtaken(run,sent);
  }
 }
-// Showing the slide again waits for the step in front of it, but never long: a link may have gone quiet.
+// Showing the slide again waits for the steps in front of it, but never long: a link may have gone quiet. In the web studio
+// what has been sent is on its own screen at once, and only OBS has still to answer.
 async function stopMoves(){
- if(!moving)return;
- movesWaiting=0;await Promise.race([moving.catch(()=>{}),new Promise(r=>setTimeout(r,1500))]);
+ const going=isLocal?moving||goingUp?.done:movingRun?.up&&!movesWaiting?null:moving;if(!going)return;
+ await Promise.race([going.catch(()=>{}),new Promise(r=>setTimeout(r,1500))]);
 }
 $('#importFile').addEventListener('change',async ev=>{
  const file=ev.target.files[0];if(!file)return;
@@ -2230,16 +2981,130 @@ $('#importFile').addEventListener('change',async ev=>{
   toast(count+' show'+(count===1?'':'s')+' imported'+(images.length?' with '+images.length+' background image'+(images.length===1?'':'s'):'')+'. Existing shows and the audience screen were kept.');if($('#showsDialog').open)renderShows();}
  catch(err){toast(err.message||'That session could not be opened.');}ev.target.value='';
 });
+// Pressed again while the first press still waits for the same thing: it goes once, and this press only says so (null). It is
+// asked for now, though, so a Hide pressed in between no longer stands over it.
+let waitingSend=null;
+const isWaiting=()=>waitingSend?.choice===choice&&unchanged(waitingSend.base);
+async function waitOnce(base,arrival,song=null){
+ if(isWaiting()){sendAsked=performance.now();Object.assign(waitingSend.base,base);toast(song&&guarded(song)?STILL_UNREAD:STILL_LOADING);return null;}
+ const mine=waitingSend={choice,base},arrived=arrival();holdMoves(arrived,base.pressed);try{return await arrived;}finally{if(waitingSend===mine)waitingSend=null;}
+}
+const stillFinding=()=>lookupBusy||wordSearch?FINDING_PASSAGE:songSearch||addingSongs()?FINDING_SONG:'';
 // Shift+Enter (or Alt+Enter) sends what is in the preview, after any song or verse still on its way has arrived.
 // base: the screen as it stood when the operator asked, so a song still loading cannot undo a Hide made meanwhile.
-async function sendPreview(base=live.updated){
- await songState.peeking.catch(()=>{});
- if(!songScratch&&lookupBusy){toast('Still finding that passage. Press again in a moment.');return false;}
+async function sendPreview(base=screenNow()){
+ // Previous and Next verse send the verse themselves.
+ if(verseRun){sendAsked=verseRun.pressed=performance.now();verseRun.at=live.updated;verseRun.show=true;toast(STILL_LOADING);return false;}
+ // What was asked for last is not in the preview yet, so what it still holds is not what this press is about.
+ const early=versionLoad?versionLoad.unread&&FINDING_PASSAGE:!songState.peekBusy&&stillFinding();if(early){toast(early);return false;}
+ // Set aside at the press, not once it has been waited for: a reference typed meanwhile is the next one.
+ if(!isWaiting()&&(versionLoad||!songState.peekBusy&&previewsPassage()))setBoxAside();
+ // Another version of the passage is on its way: it is waited for, and if it does not come, the old one is not sent.
+ if(versionLoad){const why=await waitOnce(base,versionProblem);if(why===null)return false;if(why)return nothingSent(why,base);}
+ else if(songState.peekBusy){
+  const mine=choice,edits=songState.edits,opened=await waitOnce(base,()=>songState.peekBusy.then(ok=>ok!==false,()=>false),songState.peekHit);
+  if(opened===null)return false;
+  if(mine!==choice)return nothingSent(CHOSE_ELSE,base);
+  if(!opened)return nothingSent(songState.edits!==edits?TYPED_ON:'the song did not open.',base);
+  // Pressed before its words were there to read.
+  if(guarded(songState.hit)){toast(CHECK_FIRST);return false;}
+ }
+ if(stillFinding()){toast(stillFinding());return false;}
  const active=previewDraft();
- if(!deckFor(active).length)return false;
- const sent=await publish(currentSnapshot(),base);
- if(sent&&songScratch)markSongUsed(songScratch.song.id);
- return !!sent;
+ if(!deckFor(active).length){toast('There is nothing in the preview to send.');return false;}
+ return !!(await sendScreen(currentSnapshot(),base,sendInfo(active)));
+}
+// Shows a tab of the left column without touching the preview or the screen.
+function showTab(next){
+ if(tab===next)return;
+ tab=next;
+ if(!$('#panel')||!document.querySelector('.steps')){render();return;}
+ document.querySelectorAll('.steps .step').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+ $('#panel').scrollTop=0;renderedTab=tab;renderPanel();
+}
+// Puts the cursor in the Bible or song search box with its text selected. In an empty box the left and right arrows still
+// move the screen until something is typed; with text in it they edit the text, and only a send gives them back.
+function focusSearch(id){
+ const el=id==='referenceLookup'||id==='songQuery'?$('#'+id):null;if(!el)return false;
+ el.focus({preventScroll:true});el.select();
+ if(el.value){disarmSearchArrows(el);if(id==='songQuery')songState.justSent=true;}else armSearchArrows(el);
+ return document.activeElement===el;
+}
+// What the shortcuts in SHORTCUTS do. Returning false means the key was not for Wordlight.
+// Quick jump puts the cursor back where it was once it has closed, which is just after a shortcut has moved it.
+const closeThen=(d,then)=>{d.addEventListener('close',then,{once:true});d.close();};
+// Quick jump and the shortcuts list step aside for a shortcut; another open window keeps it out.
+function clearTheWay(){for(const d of openDialogs())if(d.id==='paletteDialog'||d.id==='shortcutsDialog')d.close();return !document.querySelector('dialog[open]');}
+function shortcutSearch(which){
+ previewAsked=false;
+ // In any other window Ctrl+F is the browser's own search.
+ const id=which==='songs'?'songQuery':'referenceLookup',palette=$('#paletteDialog');
+ if(palette?.open)closeThen(palette,()=>focusSearch(id));
+ if(!clearTheWay())return which==='songs';
+ setLiveOnly(false,{focus:false});showTab(which);
+ if(!focusSearch(id))toast('Song search needs the Wordlight companion. Connect OBS first.');
+ return true;
+}
+// Ctrl+S in the song editor or Fix live lyric presses its Save button. Quick jump's >s never does (it has no key press).
+function saveOpenEditor(){
+ const d=openDialogs().find(d=>d.id==='songDialog'||d.id==='lyricDialog'),save=d?.querySelector('[data-action=song-editor-save],[data-action=song-fix-save]');if(!save)return false;
+ clearTheWay();d.querySelector('.unsaved-bar')?.remove();save.click();return true;
+}
+function shortcutItem(dir,ev){
+ // In a long text box and in a drop-down list Alt with an arrow is the box's own key.
+ if(ev?.target.closest?.('textarea,select')||!clearTheWay())return false;
+ if(liveOnly){toast(PREVIEW_HIDDEN);return true;}
+ const show=activeShow(library),next=show.scenes[show.scenes.findIndex(s=>s.id===show.activeSceneId)+dir];
+ if(!next){toast(dir>0?'This is the last item.':'This is the first item.');return true;}
+ keepingFocus(()=>changeScene(next.id,{quiet:true}));
+ const first=deckFor(draft)[0];if(first&&draft.previewId!==first.id){draft.previewId=first.id;remember();renderPreview();renderDeck();}
+ previewAsked=true;toast('Previewing: '+next.name);return true;
+}
+function shortcutVersion(dir){
+ if(!clearTheWay())return false;
+ if(liveOnly){toast(PREVIEW_HIDDEN);return true;}
+ const moved=cycleVersion(dir);if(moved)previewAsked=moved==='box'?false:'version';
+ return true;
+}
+function shortcutLiveOnly(){if(clearTheWay())setLiveOnly(!liveOnly);return true;}
+const NAMED_KEYS={'↑':'ArrowUp','↓':'ArrowDown'};
+// Whether a key press is the one written in the list. On a Mac, Alt with a letter types another character, so the place
+// of the key counts there too. AltGr types characters on many keyboards and is never Ctrl+Alt.
+function pressed(ev,keys){
+ const parts=keys.split('+'),key=parts.pop(),want=name=>parts.includes(name),symbol=key==='?'||key==='/';
+ if(ev.getModifierState?.('AltGraph')||(ev.ctrlKey||ev.metaKey)!==want('Ctrl')||ev.altKey!==want('Alt')||!symbol&&ev.shiftKey!==want('Shift'))return false;
+ if(NAMED_KEYS[key])return ev.key===NAMED_KEYS[key];
+ return ev.key.toLowerCase()===key.toLowerCase()||(key==='/'&&ev.code==='Slash')||(want('Alt')&&ev.code==='Key'+key);
+}
+const WORKS_IN_TYPING=/^(Ctrl|Alt)\+|F\d$/;
+function runShortcut(ev){
+ for(const s of SHORTCUTS)for(const keys of s.run?s.keys:[]){
+  if(!pressed(ev,keys))continue;
+  if(!WORKS_IN_TYPING.test(keys)&&(ev.target.closest?.('input,textarea,select,[contenteditable=true]')||document.querySelector('dialog[open]')))return false;
+  // A key held down counts once.
+  if(!ev.repeat&&s.run(ev)===false)return false;
+  ev.preventDefault();return true;
+ }
+ return false;
+}
+// Choosing or typing anything makes the cursor's own place count again for Shift+Enter (see previewAsked).
+if(!isOutput){
+ for(const name of ['input','pointerdown'])document.addEventListener(name,()=>{previewAsked=false;},true);
+ document.addEventListener('keydown',ev=>{
+  if(!previewAsked||ev.isComposing||ev.keyCode===229)return;
+  if(ev.key!=='Enter'){if(!ev.altKey&&['Tab','ArrowUp','ArrowDown','Home','End','Escape'].includes(ev.key))previewAsked=false;return;}
+  if(!ev.shiftKey&&!ev.altKey||ev.target.closest?.('#paletteDialog')){previewAsked=false;return;}
+  if(liveOnly||document.querySelector('dialog[open]')||ev.shiftKey&&!ev.altKey&&ev.target.closest?.('textarea,[contenteditable=true]'))return;
+  ev.preventDefault();ev.stopPropagation();if(!ev.repeat)sendFromKeys(ev.target);
+ },true);
+}
+// Shift+Enter sends, and a search box it was pressed in lets the left and right arrows move the screen straight after.
+function sendFromKeys(target){
+ const val=target?.value;
+ sendFocused(target).then(sent=>{
+  const box=target?.id&&!target.isConnected?document.getElementById(target.id):target;
+  if(sent&&(box?.id==='referenceLookup'||box?.id==='songQuery')&&document.activeElement===box&&box.value===val){armSearchArrows(box);if(box.id==='songQuery')songState.justSent=true;}
+ }).catch(err=>toast(err.message));
 }
 // Quick jump and Send act on the preview, which Live only does not show, so nothing unseen can go on screen.
 const PREVIEW_HIDDEN='The preview is hidden in Live only. Press Back to full Studio to use it.';
@@ -2272,26 +3137,37 @@ function canArrowStepLive(ev){
 }
 document.addEventListener('keydown',ev=>{
  if(ev.target?.dataset?.slideArrows&&(ev.key==='Backspace'||ev.key==='Delete'||ev.key==='Home'||ev.key==='End'||((ev.key==='ArrowLeft'||ev.key==='ArrowRight')&&(ev.shiftKey||ev.ctrlKey||ev.metaKey||ev.altKey))))disarmSearchArrows(ev.target);
- // Ctrl+K (Cmd+K on a Mac) opens Quick jump from anywhere, even a typing box or another window; again closes it.
- if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&!ev.shiftKey&&ev.key.toLowerCase()==='k'&&!isOutput){ev.preventDefault();if(liveOnly)toast(PREVIEW_HIDDEN);else togglePalette();return;}
+ // Letters being put together by a keyboard's own input method are not shortcuts.
+ if(ev.isComposing||ev.keyCode===229)return;
+ if(!isOutput&&runShortcut(ev))return;
  if(document.querySelector(MODAL_LOCK_DIALOGS))return;
+ // Esc leaves Live only, after anything open there (the scenes panel, a box or list with the cursor in it) has had it.
+ if(ev.key==='Escape'&&liveOnly&&!isOutput&&!ev.defaultPrevented&&!document.querySelector('dialog[open]')&&obsScenePanel.hidden){
+  ev.preventDefault();if(ev.repeat)return;
+  if(ev.target.closest?.('input,textarea,select,[contenteditable=true]'))ev.target.blur();else setLiveOnly(false);
+  return;
+ }
  // In a multi-line box Shift+Enter still starts a new line, so only Alt+Enter sends from there.
- if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){ev.preventDefault();if(ev.repeat)return;if(liveOnly)toast(PREVIEW_HIDDEN);else{const target=ev.target,val=target?.value;sendPreview().then(sent=>{if(sent&&(target?.id==='referenceLookup'||target?.id==='songQuery')&&document.activeElement===target&&target.value===val)armSearchArrows(target);});}return;}
+ if(ev.key==='Enter'&&(ev.altKey||(ev.shiftKey&&!ev.target.closest?.('textarea,[contenteditable=true]')))&&!isOutput&&!document.querySelector('dialog[open]')){
+  ev.preventDefault();if(ev.repeat)return;
+  if(liveOnly&&!ev.target.closest?.('[data-action=live-deck-jump],[data-action=song-live-jump]'))toast(PREVIEW_HIDDEN);else sendFromKeys(ev.target);
+  return;
+ }
  // A clicker sends Page Up and Page Down, so they work from any box or list, except where text is being edited.
- if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='PageDown'?1:-1,true);return;}
+ if((ev.key==='PageDown'||ev.key==='PageUp')&&!ev.shiftKey&&!ev.ctrlKey&&!ev.altKey&&!ev.metaKey&&!isOutput&&!ev.target.closest('textarea:not(#captureLine),[contenteditable=true]')){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='PageDown'?1:-1,true);return;}
  // Left and Right arrows step the live slide from anywhere, including search boxes right after a send and dropdowns.
  if((ev.key==='ArrowRight'||ev.key==='ArrowLeft')&&canArrowStepLive(ev)){ev.preventDefault();if(!ev.repeat)moveLive(ev.key==='ArrowRight'?1:-1,true);return;}
  if(ev.target.closest('input,textarea,select,[contenteditable=true]'))return;
  if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
- if(ev.key==='?'&&!document.querySelector('dialog[open]')){ev.preventDefault();openSettings();return;}
  if(ev.target.closest('dialog[open]'))return;
  // A key held down (or a stuck clicker) counts once: it never runs through the slides or flashes the screen.
  if(ev.repeat&&/^(arrowright|arrowleft|pagedown|pageup| |b|m|f2|[1-9]|[cpgte])$/i.test(ev.key)){ev.preventDefault();return;}
- if(ev.key==='F2'&&!isOutput){ev.preventDefault();toggleClearText();return;}
- if(ev.key.toLowerCase()==='m'&&!ev.shiftKey&&isLocal&&!isOutput){ev.preventDefault();markCurrentMoment('');return;}
+
  if(jumpToSongSection(ev.key)){ev.preventDefault();return;}
- // Space steps the screen forward, as in other presentation apps, whatever button was last clicked.
- if(ev.key===' '&&!ev.target.closest('summary')){ev.preventDefault();moveLive(1,true);return;}
+ // Space steps the screen forward, as in other presentation apps, whatever button was last clicked. In the open Setup
+ // menu it presses the choice it is on.
+ if(ev.key===' '&&!ev.target.closest('summary,#setupMenu[open] .setup-item')){ev.preventDefault();moveLive(1,true);return;}
+ // B is needed here as well as in SHORTCUTS: the hosted presentation window runs this file and has no shortcuts of its own.
  if(ev.key==='ArrowRight'||ev.key==='PageDown'){ev.preventDefault();moveLive(1,true);}else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ev.preventDefault();moveLive(-1,true);}else if(ev.key.toLowerCase()==='b'){ev.preventDefault();if(ev.shiftKey)toggleBlackout();else toggleBlank();}
 });
 
@@ -2360,7 +3236,7 @@ function renderSlides(){
  }
 }
 function addTextSlide(layout,fields={}){
- clearSongScratch();
+ newChoice();clearSongScratch();
  const s=cleanTextSlide({id:crypto.randomUUID(),layout,markdown:fields.markdown!==undefined?fields.markdown:!fields.image,align:layout==='title'||layout==='quote'||layout==='statement'||layout==='announce'?'center':'left',...fields});
  // A text slide goes into the open item. From a Song item, a blank Presentation already in the show is used first, then
  // the item slides last went into (see itemForSlides). The screen is unchanged.
@@ -2385,7 +3261,7 @@ function duplicatePreviewSlide(){
  try{
   const key=groupKey(selected),ids=copyGroups(draft,draft,[key]);
   const order=slideGroups(draft).map(g=>g.id).filter(id=>!ids.includes(id));order.splice(order.indexOf(key)+1,0,...ids);draft.slideOrder=order;
-  draft.previewId=ids[0];tab='slides';remember();render();toast('Slide duplicated. You can edit the copy independently.');
+  newChoice();draft.previewId=ids[0];tab='slides';remember();render();toast('Slide duplicated. You can edit the copy independently.');
  }catch(err){toast(err.message);}
 }
 
@@ -2430,14 +3306,14 @@ let removedShow=null,organizerUndo=null,organizerSelection=new Set(),showSearch=
 function switchShow(id){
  const show=library.shows.find(s=>s.id===id);if(!show)return;
  clearSongScratch();songState.peekEntryId='';
- ++lookupId;++wordLookupId;lookupBusy=false;library.activeShowId=id;draft=show.draft;
+ newChoice();++wordLookupId;library.activeShowId=id;draft=show.draft;
  selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();tab='slides';
  remember();render();
 }
 const drawnNavs=new WeakMap();
-function liveVerseIsHere(){const slide=live.slides[live.index];return (slide?.type==='passage'||slide?.type==='study')&&deckFor(draft).some(s=>s.id===slide.id&&s.text===slide.text);}
+function liveVerseIsHere(screen=live){const slide=screen.slides[screen.index];return (slide?.type==='passage'||slide?.type==='study')&&deckFor(draft).some(s=>s.id===slide.id&&s.text===slide.text);}
 function renderVerseNavigation(){
- const ready=!!(draft.verseRange||(draft.reference.trim()&&TRANSLATIONS.includes(draft.translation.toLowerCase())))&&(!lookupBusy||verseStepping);
+ const ready=!!(draft.verseRange||(draft.reference.trim()&&TRANSLATIONS.includes(draft.translation.toLowerCase())));
  const nav='<div class="verse-navigation"><button class="button" data-action="verse-prev" title="Puts the previous verse on the live screen" '+(!ready?'disabled':'')+'>'+icon('left')+'Prev verse</button><button class="button" data-action="verse-next" title="Puts the next verse on the live screen" '+(!ready?'disabled':'')+'>Next verse'+icon('chevron')+'</button></div>';
  const message=lookupBusy?'Loading verse…':!ready?'Look up a Bible reference to step through its verses.':draft.verseRange?'':'Steps from the reference and version labels. Pasted text will be replaced.';
  // The buttons are drawn again only when they change, so a live update never replaces one in the middle of a click.
@@ -2448,12 +3324,12 @@ function renderVerseNavigation(){
  }
  // Under LIVE they follow the verse on screen, whichever item is open here. The Bible panel's own pair is put away then,
  // so the same two buttons are never on the page twice.
- const bar=$('#verseNav'),onScreen=live.slides[live.index],own=liveVerseIsHere();
+ const bar=$('#verseNav'),own=liveVerseIsHere();
  if(bar){
   const step=(dir,name)=>'<button class="button" data-action="verse-'+dir+'" title="Puts the '+name+' verse on the live screen" '+((own?ready:canMoveLiveVerse(dir==='prev'?-1:1))?'':'disabled')+'>'+(dir==='prev'?icon('left')+'Prev verse':'Next verse'+icon('chevron'))+'</button>';
   const liveNav='<div class="verse-navigation">'+step('prev','previous')+step('next','next')+'</div>';
   if(drawnNavs.get(bar)!==liveNav){drawnNavs.set(bar,liveNav);bar.innerHTML=liveNav;}
-  bar.hidden=!own&&!onScreen?.versePoint&&!(onScreen?.type==='study'&&live.slides.some(s=>s.versePoint));
+  bar.hidden=!own&&!verseIsLive();
   if(panel)panel.hidden=!bar.hidden;
  }
  const lookup=$('#lookupButton');if(lookup)lookup.disabled=lookupBusy;
@@ -2537,7 +3413,7 @@ function handleShowAction(action,t){
  }else if(action==='organize')openOrganizer();
  else if(action==='close-organizer')$('#organizeDialog').close();
  else if(action==='edit-group'){
-  const g=slideGroups(draft).find(g=>g.id===t.dataset.groupId);draft.previewId=g.slides[0].id;tab=g.slides[0].song?'songs':g.slides[0].type==='text'?'slides':g.slides[0].note?'words':'passage';$('#organizeDialog').close();remember();render();
+  const g=slideGroups(draft).find(g=>g.id===t.dataset.groupId);newChoice();draft.previewId=g.slides[0].id;tab=g.slides[0].song?'songs':g.slides[0].type==='text'?'slides':g.slides[0].note?'words':'passage';$('#organizeDialog').close();remember();render();
  }else if(action==='bulk-undo'){
   if(organizerUndo){
    draft=cleanDraft(organizerUndo.source);activeShow(library).draft=draft;
@@ -2833,7 +3709,7 @@ async function adoptServerLibrary(){
   try{saveLibrary(localStorage,library);}catch{}
   setSaveStatus(copies.length||merged?'Saving…':'Saved on this computer');
   // The panel is redrawn only if the item open here changed, so a box being typed in keeps its cursor.
-  render({panel:activeShow(library)!==here||!sameItemOpen});
+  drawArrival(()=>render({panel:activeShow(library)!==here||!sameItemOpen}));
   if(overflow.length)toast('Another Wordlight tab saved newer changes and the library is full, so '+(overflow.length===1?'one of your changed shows was':overflow.length+' of your changed shows were')+' saved as a file in Downloads (“Wordlight changes kept from this tab”). Use Import shows to bring '+(overflow.length===1?'it':'them')+' back. Keep one tab open.');
   else if(copies.length)toast('The other Wordlight studio changed the same item. Its version is here, and yours is kept as “'+copies[0].draft.title+'”.');
  }catch(err){
@@ -2949,7 +3825,7 @@ async function connectLocal(){
   // Whatever its number, unless a newer screen came while this was on its way.
   if(validLive(s.live)&&(serverRestarted||live===liveBefore&&gen===stateFetchGen||Number(s.live.updated||0)>=Number(live.updated||0))){live=s.live;stateFetchGen++;serverRestarted=false;lastSyncedLive=Number(s.live.updated||0);cacheLive();}
   // A slide that cannot be drawn must not stop the page from following the screens after it.
-  try{render();}catch(err){console.error(err);}
+  try{drawArrival(render);}catch(err){console.error(err);}
   if(!isOutput&&!installedBibles)refreshInstalledBibles();
   if(events)events.close();
   const stream=new EventSource('/api/events?'+(isOutput?'view='+(isGraphics?'graphics':isLower?'lower':'output')+(isProjector?'&projector=1':isWindow?'&window=1':'')+'&':'')+'delta=1');
@@ -3021,15 +3897,17 @@ function forgetPages(prefix){
  const stale=id=>id.startsWith(prefix)&&/\d$/.test(id);
  draft.excludedSlides=(draft.excludedSlides||[]).filter(id=>!stale(id));draft.slideOrder=(draft.slideOrder||[]).filter(id=>!stale(id));
 }
-function sendSlideToScreen(id){
+async function sendSlideToScreen(id,base=screenNow(),whole=false){
  const active=previewDraft();
- const slide=deckFor(active).find(s=>s.id===id);if(!slide)return;
- active.previewId=id;
+ if(!deckFor(active).some(s=>s.id===id)){toast(ROW_GONE);return false;}
+ // Pressed again on the same card while it waits for the other version.
+ if(versionLoad&&active.previewId===id&&isWaiting())return sendPreview(base);
+ active.previewId=id;pickedSlide(id);
  if(!songScratch)remember();
- renderPreview();renderDeck();
- publish(currentSnapshot(id),live.updated).then(sent=>{
-  if(sent){if(songScratch)markSongUsed(songScratch.song.id);toast(sentMessage(slide.title||'Slide',sent));}
- });
+ keepingFocus(()=>{renderPreview();renderDeck();});
+ // Another version of this passage is on its way: this verse goes in that one, as from anywhere else.
+ if(versionLoad)return sendPreview(base);
+ return !!(await sendScreen(currentSnapshot(id),base,sendInfo(active,id,whole)));
 }
 function destinationOptions(){
  const show=activeShow(library);
@@ -3137,7 +4015,7 @@ window.addEventListener('resize',revealCurrentItem);
 function afterItemChange(message){
  clearSongScratch();songState.peekEntryId='';
  const show=activeShow(library);draft=show.draft;summaryCache=new WeakMap();
- ++lookupId;++wordLookupId;lookupBusy=false;organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();
+ newChoice();++wordLookupId;organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;resetIntent();
  remember();render();if(message)toast(message);
 }
 function handleItemAction(action,t,ev){
@@ -3145,8 +4023,7 @@ function handleItemAction(action,t,ev){
  try{
   if(action==='item-open'){
    const id=t.dataset.item,double=dblIntent('item:'+id,ev);
-   changeScene(id,{quiet:true});
-   if(double){const first=deckFor(draft)[0];if(first)sendSlideToScreen(first.id);}
+   if(double)sendItem(id);else changeScene(id,{quiet:true});
    return;
   }
   if(action==='item-row-up'||action==='item-row-down'){moveScene(show,t.dataset.item,action==='item-row-up'?-1:1);remember();renderSceneBar();return;}
@@ -3175,9 +4052,9 @@ function handleItemAction(action,t,ev){
 }
 function changeScene(id,opts={}){
  const show=activeShow(library);
- const wasScratch=!!songScratch;clearSongScratch();songState.peekEntryId='';
+ newChoice();const wasScratch=!!songScratch;clearSongScratch();songState.peekEntryId='';
  if(id===show.activeSceneId){if(wasScratch)render();return;}
- ++lookupId;++wordLookupId;lookupBusy=false;switchScene(show,id);draft=show.draft;
+ ++wordLookupId;switchScene(show,id);draft=show.draft;
  if(!['Song','Empty'].includes(itemSummary(draft,deckFor(draft)).kind))lastSlidesItem.set(show.id,show.activeSceneId);
  selectedTextPhrase='';dictionary=[];organizerSelection.clear();deckSelection.clear();organizerUndo=null;deckSelecting=false;lastCardClick=null;
  remember();render();
@@ -3223,7 +4100,7 @@ function setupBookAutocomplete(field){
  if(!field)return;
  field.insertAdjacentHTML('afterend','<ul id="bookSuggestions" class="book-suggestions" role="listbox" aria-label="Book suggestions" hidden></ul>');
  const list=$('#bookSuggestions');let books=[],active=-1;
- const close=()=>{list.hidden=true;books=[];active=-1;field.setAttribute('aria-expanded','false');field.removeAttribute('aria-activedescendant');};
+ const close=()=>{list.hidden=true;books=[];active=-1;field.setAttribute('aria-expanded','false');if(verseMark<0)field.removeAttribute('aria-activedescendant');};
  const paint=()=>{
   list.innerHTML=books.map((b,i)=>'<li role="option" id="bookOption'+i+'" data-book-index="'+i+'" aria-selected="'+(i===active)+'"'+(i===active?' class="active"':'')+'>'+e(b.english)+(b.name!==b.english?' <span>'+e(b.name)+'</span>':'')+'</li>').join('');
   list.hidden=!books.length;field.setAttribute('aria-expanded',String(!!books.length));
@@ -3231,7 +4108,7 @@ function setupBookAutocomplete(field){
  };
  const update=()=>{books=suggestBooks(field.value).books;active=-1;paint();};
  const choose=i=>{const book=books[i];if(!book)return;field.value=withBook(field.value,book);close();field.focus();field.setSelectionRange(field.value.length,field.value.length);};
- field.addEventListener('input',update);
+ field.addEventListener('input',()=>{markVerse(-1);update();});
  field.addEventListener('blur',()=>setTimeout(close,120));
  field.addEventListener('keydown',ev=>{
   // Keys typed while an input method is composing belong to the IME.
@@ -3242,20 +4119,47 @@ function setupBookAutocomplete(field){
    if(open){ev.preventDefault();choose(active>=0?active:0);return;}
    const full=completeBook(field.value);if(full){ev.preventDefault();field.value=full;close();field.setSelectionRange(full.length,full.length);return;}
   }
-  if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){if(!open){update();if(!books.length)return;}ev.preventDefault();active=(active+(ev.key==='ArrowDown'?1:-1)+books.length)%books.length;paint();}
-  else if(ev.key==='Enter'){const send=ev.altKey||ev.shiftKey;if(open&&active>=0&&!send){ev.preventDefault();choose(active);}else{
+  // Verses found by their words are gone through with the arrows while the cursor stays here. Enter previews the marked
+  // one and Shift+Enter sends it.
+  if(!open&&!ev.ctrlKey&&!ev.metaKey&&verseRows().length){
+   const count=verseRows().length;
+   if((ev.key==='ArrowDown'||ev.key==='ArrowUp')&&!ev.altKey&&!ev.shiftKey){
+    const step=ev.key==='ArrowDown'?1:-1;ev.preventDefault();
+    markVerse(verseMark<0?(step>0?0:count-1):(verseMark+step+count)%count);return;
+   }
+   if(ev.key==='Enter'&&verseMark>=0){
+    ev.preventDefault();ev.stopPropagation();if(ev.repeat)return;
+    if(!ev.shiftKey&&!ev.altKey){openVerseResult(verseMark);return;}
+    sendVerseResult(verseMark).then(sent=>{const box=$('#referenceLookup');if(sent&&box&&document.activeElement===box)armSearchArrows(box);}).catch(err=>toast(err.message));
+    return;
+   }
+  }
+  if((ev.key==='ArrowDown'||ev.key==='ArrowUp')&&!ev.altKey){if(!open){update();if(!books.length)return;}ev.preventDefault();active=(active+(ev.key==='ArrowDown'?1:-1)+books.length)%books.length;paint();}
+  else if(ev.key==='Enter'){const send=ev.altKey||ev.shiftKey;if(ev.repeat){ev.preventDefault();ev.stopPropagation();return;}if(open&&active>=0&&!send){ev.preventDefault();choose(active);}else{
    ev.preventDefault();ev.stopPropagation();close();
-   // Shift+Enter on the reference and version already loaded sends the slide in the preview, not the start of the passage again.
-   if(send&&field.value.trim()&&field.value.trim().toLowerCase()===String(draft.reference).toLowerCase()&&currentKey()===$('#lookupTranslation')?.value){const val=field.value;sendPreview().then(sent=>{if(sent&&document.activeElement===field&&field.value===val)armSearchArrows(field);});return;}
+   // An empty box has nothing of its own to send, so the preview goes, as from the song box.
+   if(send&&!field.value.trim()){sendFromKeys(field);return;}
+   // Words still being searched for may be found in several verses, and the box already holds the first of them.
+   if(wordSearch){toast(FINDING_PASSAGE);return;}
+   if(guessInBox()){showGuess();return;}
+   // Shift+Enter on the reference and version already loaded sends the verse in the preview, not the start of the passage
+   // again. With a song or a notice in the preview, the passage in the box is what goes.
+   // Another version chosen for it, still loading or not, is waited for and keeps that verse.
+   const want=wantedLookup();
+   if(send&&previewsPassage()&&(!want||want.stay)&&field.value.trim().toLowerCase()===String(draft.reference).toLowerCase()&&(hasPassage()||currentKey()===$('#lookupTranslation')?.value)){dropSong();const val=field.value;sendVersion(screenNow()).then(sent=>{if(sent&&document.activeElement===field&&field.value===val)armSearchArrows(field);});return;}
    // Sent from the screen as it stood now: if it is hidden or changed while the passage loads, nothing is sent.
-   const base=live.updated;
-   lookupPassage().then(async found=>{
+   const base=screenNow();
+   const found=lookupPassage(),lookup=send?toSend(found):found,asked=field.value;
+   lookup.then(async found=>{
     // Loading a passage updates the panel. Keep the cursor in the box with its text selected, so the
     // next reference can be typed straight away and no letter lands on the page as a shortcut (B hides the screen).
-    const box=$('#referenceLookup');if(box&&(document.activeElement===document.body||document.activeElement===box)){box.focus();box.select();}
-    if(!found||!send)return;
-    const sentValue=$('#referenceLookup')?.value,refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);
-    if(sent){const refBox=$('#referenceLookup');if(refBox&&document.activeElement===refBox&&refBox.value===sentValue)armSearchArrows(refBox);toast(sentMessage(refLabel,sent));}
+    // Left with Esc or a click meanwhile, it stays left, and B hides.
+    const box=$('#referenceLookup'),typedOn=!!box?.dataset.waiting&&box.value!==asked;
+    if(box&&!typedOn&&found!==false&&document.activeElement===box)box.select();
+    if(!send)return;
+    if(!found){sayDropped(found,base);return;}
+    const sentValue=$('#referenceLookup')?.value,sent=await sendScreen(currentSnapshot(),base,sendInfo(previewDraft()));
+    if(sent&&!typedOn){const refBox=$('#referenceLookup');if(refBox&&document.activeElement===refBox&&refBox.value===sentValue)armSearchArrows(refBox);}
    });
   }}
   else if(ev.key==='Escape'){ev.preventDefault();if(open)close();else ev.target.blur();}
@@ -3327,7 +4231,7 @@ function showCompanion(result){
  const state=$('#pairingState');if(state)state.textContent=companionText()||'Not connected.';
  const viewers=$('#pairingViewers');if(viewers&&isLocal)viewers.textContent=companion.state==='connected'?describeViewers(companion.viewers):'';
 }
-function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0,catalogPending:false,catalogBusy:false,catalogError:''});}
+function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0,highlightId:'',highlightMoved:false,shownFor:'',catalogPending:false,catalogBusy:false,catalogError:''});}
 function forgetCompanionData(){installedBibles=null;nkjvState=null;designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
 // The companion's screen as it is, so the next Send is made from it.
 function showCompanionLive(remote){live=remote;bridge.saw(remote.updated);cacheLive();tellOtherTabs();renderLive();paintTimers();}
@@ -3408,11 +4312,10 @@ document.addEventListener('keydown',ev=>{
 async function loadPickedReference(reference,translation,send=false){
  $('#pickerDialog').close();
  if(tab!=='passage'){tab='passage';render();}
- const select=$('#lookupTranslation');if(select&&translation&&[...select.options].some(o=>o.value===translation)&&select.value!==translation){select.value=translation;select.dispatchEvent(new Event('change'));}
+ const select=$('#lookupTranslation');if(select&&translation&&[...select.options].some(o=>o.value===translation)&&select.value!==translation){select.value=translation;select.dispatchEvent(quietChange());}
  const field=$('#referenceLookup');if(field)field.value=reference;
- const base=live.updated,found=await lookupPassage();
- if(!found||!send)return;
- const refLabel=formatRef(draft.reference),sent=await publish(currentSnapshot(),base);if(sent)toast(sentMessage(refLabel,sent));
+ const base=screenNow(),lookup=lookupPassage();
+ return send?sendFound(lookup,base):(await lookup,false);
 }
 const pickedReference=()=>picker.selection?selectionReference(picker.book,picker.selection):chapterReference(picker.book,picker.chapter);
 // Shift+Enter (or Alt+Enter) anywhere in the picker loads the chosen passage and sends it to the screen.
@@ -3469,31 +4372,33 @@ function renderSongs(){
   return;
  }
  panel.innerHTML='<div class="panel-head"><h3 class="section-title">Songs</h3><div id="songViewBar">'+songViewControlsMarkup(songState.view)+'</div></div>'+
-  '<div class="lookup-row song-search-wrap">'+input('songQuery',songState.query,'placeholder="Search title, lyrics, or type what you hear…" maxlength="100" autocomplete="off" aria-label="Search songs by title, lyrics or what you hear"')+'<button type="button" id="songClear" class="song-clear" aria-label="Clear search" title="Clear search (Esc)"'+(songState.query?'':' hidden')+'>×</button></div>'+
+  '<div class="lookup-row song-search-wrap">'+input('songQuery',songState.query,'role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="songResults" placeholder="Search title, lyrics, or type what you hear…" maxlength="100" autocomplete="off" aria-label="Search songs by title, lyrics or what you hear"')+'<button type="button" id="songClear" class="song-clear" aria-label="Clear search" title="Clear search (Esc)"'+(songState.query?'':' hidden')+'>×</button></div>'+
   '<div class="field-row compact-row"><select id="songSource" aria-label="Song source">'+[['all','All songs'],['wordlight','My library'],['drafts','Drafts to check'],['freeshow','FreeShow'],...(songState.catalog?[['catalog','Catalog']]:[])].map(([v,n])=>'<option value="'+v+'" '+(songState.source===v?'selected':'')+'>'+n+'</option>').join('')+'</select><select id="songCategory" aria-label="Song category">'+songCategoryOptions()+'</select></div>'+
-  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div><p id="songCatalogNote" class="small-note" aria-live="polite" hidden></p>'+
-  '<div id="songReviewBar"></div><div id="songResults" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
+  '<div class="song-meta-row"><p id="songStatus" class="small-note" aria-live="polite"></p>'+tip('Type a title, any line, or just what you hear. Click or Enter to preview in place · Double-click or Shift+Enter sends straight to screen · Ctrl+Enter or + Item adds as a separate item.')+'</div><p id="songCatalogNote" class="small-note" aria-live="polite" hidden></p>'+
+  '<div id="songReviewBar"></div><div id="songResults" role="listbox" aria-label="Songs found" class="song-results view-'+e(songState.view)+'"></div><div id="songSplit"></div><div id="songDetail"></div>'+captureTools()+'<div id="songsInItem">'+songsInShow()+'</div>';
  const syncSongClear=()=>{const btn=$('#songClear');if(btn)btn.hidden=!songState.query;};
- const clearSongQuery=()=>{songState.query='';songState.highlight=0;clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
+ const clearSongQuery=()=>{songSearchChanged();songState.query='';songState.justSent=false;markSong(0,false);clearTimeout(songState.timer);const q=$('#songQuery');if(q){q.value='';q.focus();}syncSongClear();searchSongLibrary(false);};
  $('#songClear').addEventListener('click',clearSongQuery);
- $('#songQuery').addEventListener('input',ev=>{songState.query=ev.target.value;songState.highlight=0;syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),songState.source==='catalog'?CATALOG_WAIT_MS:25);});
+ $('#songQuery').addEventListener('input',ev=>{dropQuickSong();songSearchChanged();songState.query=ev.target.value;songState.justSent=false;markSong(0,false);syncSongClear();clearTimeout(songState.timer);songState.timer=setTimeout(()=>searchSongLibrary(false),songState.source==='catalog'?CATALOG_WAIT_MS:25);});
  $('#songQuery').addEventListener('keydown',ev=>{
-  if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();if(songState.query)clearSongQuery();else ev.target.blur();return;}
+  // After a send, or on a box that has only just been opened, Esc leaves it with its words kept: Esc then C is the chorus.
+  if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();if(songState.query&&!songState.justSent&&!ev.target.dataset.slideArrows)clearSongQuery();else{songState.justSent=false;ev.target.blur();}return;}
   if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
-   if(!songState.items.length)return;
-   ev.preventDefault();
-   songState.highlight=(songState.highlight+(ev.key==='ArrowDown'?1:-1)+songState.items.length)%songState.items.length;
-   paintSongResults();
+   if(ev.altKey||ev.ctrlKey||ev.metaKey||ev.shiftKey||!songState.items.length)return;
+   ev.preventDefault();dropQuickSong();
+   const count=songState.items.length,at=markedSong(),step=ev.key==='ArrowDown'?1:-1;
+   markSong(at<0?(step>0?0:count-1):(at+step+count)%count);syncSongResultsSelection();
    const hit=songState.items[songState.highlight];
-   if(hit&&songState.view==='split')peekSong(hit,{scratchOnly:true});
-   $('#songResults .song-hit.active')?.scrollIntoView({block:'nearest'});
+   if(songState.view==='split')peekSong(hit,{scratchOnly:true}).catch(err=>toast(err.message));
+   $('#songResults .song-hit.kb-active')?.scrollIntoView({block:'nearest'});
    return;
   }
-  if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();clearTimeout(songState.timer);topResult(ev.ctrlKey||ev.metaKey,ev.altKey||ev.shiftKey);}
+  // Held down it counts once, so a song marked Check first is never sent before its words are read.
+  if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();if(ev.repeat)return;clearTimeout(songState.timer);topResult(ev.ctrlKey||ev.metaKey,ev.altKey||ev.shiftKey);}
  });
  bindCaptureTools();
- $('#songCategory').addEventListener('change',ev=>{songState.category=ev.target.value;songState.highlight=0;searchSongLibrary(false);});
- $('#songSource').addEventListener('change',ev=>{songState.source=ev.target.value;songState.category='';songState.highlight=0;searchSongLibrary(false);});
+ $('#songCategory').addEventListener('change',ev=>{songSearchChanged();songState.category=ev.target.value;markSong(0,false);searchSongLibrary(false);});
+ $('#songSource').addEventListener('change',ev=>{songSearchChanged();songState.source=ev.target.value;songState.category='';markSong(0,false);searchSongLibrary(false);});
  bindSongEntries();paintSongResults();paintSongSplit();paintSongDetail();paintSongReviewCount();loadSongReviewCount();
  if(!songState.categories)songApi('/api/songs/categories').then(d=>{songState.categories=d.categories;songState.library=d.library;const list=$('#songCategory');if(list)list.innerHTML=songCategoryOptions();}).catch(err=>{if(err.stopped)return;songState.error=err.message;paintSongResults();});
  if(!songState.items.length&&!songState.error)searchSongLibrary(false);
@@ -3518,8 +4423,9 @@ async function searchSongLibrary(append){
   if(!append){songState.catalogPending=!!d.catalogPending;songState.catalogError=d.catalogError||'';}
   songState.native=d.native;if('freeshow' in d){songState.freeshow=d.freeshow;songState.freeshowError=d.freeshowError||'';}
   songState.items=append?[...own,...d.items,...fromCatalog]:d.items;songState.total=d.total+(append?fromCatalog.length:0);songState.shownFor=shownFor;songState.library=d.library;songState.error='';
-  if(!append)songState.highlight=0;
- }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.items=[];songState.catalogPending=false;songState.catalogError='';}}
+  // A song marked with the arrow keys stays marked if it is still in the list; otherwise the first one is.
+  if(!append){const at=songState.highlightMoved?songState.items.findIndex(s=>s.id===songState.highlightId):-1;markSong(Math.max(0,at),at>=0);}
+ }catch(err){if(err?.name==='AbortError')return false;if(request===songState.request){songState.error=err.message;songState.shownFor='';songState.items=[];songState.catalogPending=false;songState.catalogError='';}}
  if(songState.abort===ctrl)songState.abort=null;
  if(request===songState.request)songState.catalogBusy=false;
  if(request===songState.request&&songState.catalogPending)songState.catalogTimer=setTimeout(searchCatalogSongs,CATALOG_WAIT_MS);
@@ -3529,9 +4435,15 @@ async function searchSongLibrary(append){
 const songSearchKey=()=>[songState.source,songState.category,songState.query].join('|');
 // The second half of a search when a song catalog is connected: its songs join the list below the ones already shown.
 // Typing on, or Show more, drops it, and the answer is then false. The companion already has the local answer, so one local row is enough here.
-async function searchCatalogSongs(){
+// A question already on its way is waited for, not asked twice.
+let catalogAsked={request:-1,answer:null};
+function searchCatalogSongs(){
  clearTimeout(songState.catalogTimer);
- if(!songState.catalogPending)return true;
+ if(!songState.catalogPending)return Promise.resolve(true);
+ if(catalogAsked.request!==songState.request)catalogAsked={request:songState.request,answer:askSongCatalog()};
+ return catalogAsked.answer;
+}
+async function askSongCatalog(){
  const request=songState.request,ctrl=new AbortController();songState.abort=ctrl;
  songState.catalogBusy=true;paintCatalogNote();
  let found=[];const dropped=()=>request!==songState.request||!songState.catalogPending;
@@ -3561,7 +4473,7 @@ function paintSongSources(){
 function songCatalogChanged(on){
  songState.catalog=on;if(!on&&songState.source==='catalog')songState.source='all';
  for(const id of [...songPreviewCache.keys()])if(id.startsWith('cat:'))songPreviewCache.delete(id);
- Object.assign(songState,{items:[],total:0,catalogPending:false,catalogBusy:false,catalogError:''});
+ Object.assign(songState,{items:[],total:0,highlight:0,highlightId:'',highlightMoved:false,shownFor:'',catalogPending:false,catalogBusy:false,catalogError:''});
  if(tab==='songs'){paintSongSources();searchSongLibrary(false);}
 }
 function paintSongResults(){
@@ -3570,17 +4482,28 @@ function paintSongResults(){
  list.className='song-results view-'+songState.view;
  if(status)status.textContent=songState.error||(songState.native===undefined?'Loading the song library…':Number(songState.total||0).toLocaleString()+' found · '+Number(songState.native||0).toLocaleString()+' in library'+(songState.freeshow==null?(songState.freeshowError?' · '+songState.freeshowError:''):' · '+Number(songState.freeshow).toLocaleString()+' in FreeShow'));
  const selectedId=songScratch?.song?.id||songState.selected?.source?.id||songState.selected?.id||'';
- list.innerHTML=songResultsMarkup({state:songState,view:songState.view,selectedId,highlightIndex:songState.highlight,button});
+ list.innerHTML=songResultsMarkup({state:songState,view:songState.view,selectedId,highlightIndex:markedSong(),button});
+ describeMarkedSong();
+}
+// The song Enter and Shift+Enter act on: the one marked with the arrow keys or a click, or the first match for what is
+// typed. With an empty box and nothing chosen there is none (-1), and Shift+Enter sends the preview.
+const markedSong=()=>!songState.highlightMoved&&!songState.query.trim()?-1:songState.highlight;
+function markSong(index,moved=true){songState.highlight=index;songState.highlightId=songState.items[index]?.id||'';songState.highlightMoved=moved;}
+function describeMarkedSong(){
+ const q=$('#songQuery'),row=$('#song-opt-'+markedSong());if(!q)return;
+ if(row)q.setAttribute('aria-activedescendant',row.id);else q.removeAttribute('aria-activedescendant');
 }
 function syncSongResultsSelection(){
  const list=$('#songResults');if(!list)return;
  const selectedId=songScratch?.song?.id||songState.selected?.source?.id||songState.selected?.id||'';
  list.querySelectorAll('.song-hit').forEach((card,i)=>{
   const hit=songState.items[i];
-  const active=!!hit&&(selectedId===hit.id||(songState.highlight===i&&songState.view==='split'));
-  card.classList.toggle('active',active);
-  card.querySelector('.song-row')?.classList.toggle('active',active);
+  // active is the song in the preview, kb-active the marked one.
+  const active=!!hit&&selectedId===hit.id,marked=markedSong()===i,row=card.querySelector('.song-row');
+  for(const el of [card,row])if(el){el.classList.toggle('active',active);el.classList.toggle('kb-active',marked);}
+  row?.setAttribute('aria-selected',String(marked));
  });
+ describeMarkedSong();
 }
 function paintSongSplit(){
  const el=$('#songSplit');if(!el)return;
@@ -3590,7 +4513,13 @@ function paintSongSplit(){
 }
 function songHit(t){return songState.items[Number(t.dataset.songIndex)];}
 function markSongUsed(id){if(/^wl-/.test(id))localFetch('/api/songs/library/used',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}).then(()=>loadSongReviewCount()).catch(()=>{});}
-// Jumps previewDraft to the matched lyric line, a requested section label, or an explicit section position.
+// Whether the words typed are the song's name: all of it, or words that each start one of the title's words.
+function titleMatches(title,query){
+ const name=foldWords(title),want=foldWords(query);
+ return !!want&&(name.includes(want)||want.split(' ').every(w=>(' '+name).includes(' '+w)));
+}
+// Jumps previewDraft to the matched lyric line, a requested section label, or an explicit section position. A song found
+// by its title opens at its beginning, even when the title is also sung in the chorus, unless the catalog names the part that matched.
 function showMatch(targetDraft,entryId,hit,opts={}){
  const own=deckFor(targetDraft).filter(x=>x.song?.entryId===entryId);
  if(Number.isInteger(opts.position)){
@@ -3602,11 +4531,13 @@ function showMatch(targetDraft,entryId,hit,opts={}){
   const bySec=own.find(x=>String(x.song.section||'').toLowerCase()===want);
   if(bySec){targetDraft.previewId=bySec.id;return;}
  }
+ if(hit&&own[0]&&!(hit.source==='catalog'&&Number.isInteger(hit.position))&&titleMatches(own[0].song.title,hit.query??songState.query)){targetDraft.previewId=own[0].id;return;}
  const part=own.filter(x=>x.song.position===hit?.position);
  targetDraft.previewId=matchedSlide(part,hit?.line)?.id||part[0]?.id||own[0]?.id||targetDraft.previewId;
 }
 function peekSong(hit,opts={}){
- const mine=++songState.peekRequest,startedIn=activeShow(library).id+':'+activeShow(library).activeSceneId;
+ const adding=opts.scratchOnly&&addingSongs()?songAdding:null;newChoice({keepMark:hit.id===songState.highlightId});if(adding)adding.choice=choice;
+ songState.peekHit=hit;songState.peekSection=opts.section||'';const mine=++songState.peekRequest,startedIn=activeShow(library).id+':'+activeShow(library).activeSceneId,from=previewKey();
  songState.splitLoading=songState.view==='split'&&!songPreviewCache.has(hit.id);
  if(songState.splitLoading)paintSongSplit();
  songState.peeking=(async()=>{
@@ -3615,10 +4546,10 @@ function peekSong(hit,opts={}){
   if(mine!==songState.peekRequest||startedIn!==activeShow(library).id+':'+activeShow(library).activeSceneId)return false;
   songState.splitLoading=false;
   // The song can take seconds to load too: nothing changes in the item once the operator has moved on.
-  if(opts.still&&!opts.still()){paintSongSplit();return false;}
+  if(previewKey()!==from||opts.still&&!opts.still()){paintSongSplit();return false;}
   const show=activeShow(library),scene=activeScene(show),kind=itemSummary(draft,deckFor(draft)).kind;
   const existingOne=kind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
-  const inPlace=!opts.scratchOnly&&(kind==='Empty'||!!existingOne);
+  const inPlace=!opts.scratchOnly&&(kind==='Empty'||!!existingOne&&(existingOne.song.id===song.id||givesWay.has(existingOne.entryId)));
   if(inPlace){
    clearSongScratch();
    // Clicking a section pill or re-clicking the song already in this item just jumps preview without rewriting or saving.
@@ -3636,10 +4567,10 @@ function peekSong(hit,opts={}){
    if(autoName(scene.name)||scene.name===prevTitle)renameScene(show,show.activeSceneId,song.title);
    draft.songs=[entry];
    summaryCache=new WeakMap();
-   songState.peekEntryId=entry.entryId;songState.selected=song;songState.hit=hit;songState.arrangementId=song.arrangementId;
+   songState.peekEntryId=entry.entryId;givesWay.add(entry.entryId);songState.selected=song;songState.hit=hit;songState.arrangementId=song.arrangementId;
    showMatch(draft,entry.entryId,hit,opts);
    remember();
-   render({panel:tab!=='songs'});
+   drawArrival(()=>render({panel:tab!=='songs'}));
    if(tab==='songs'){syncSongResultsSelection();paintSongSplit();paintSongDetail();paintSongsInShow();}
    if(wasCommitted&&prevEntry){
     const targetShowId=show.id,targetSceneId=show.activeSceneId;
@@ -3667,61 +4598,111 @@ function peekSong(hit,opts={}){
   }
   return true;
  })();
- return songState.peeking;
+ const peeking=songState.peeking;songState.peekBusy=peeking;
+ peeking.catch(()=>{}).then(()=>{if(songState.peekBusy===peeking)songState.peekBusy=null;});
+ return peeking;
 }
 // Sending marks the song as used and clears the temporary peek flag.
-function songWentLive(){
- const id=live.slides[live.index]?.song?.entryId;if(!id||id!==songState.peekEntryId)return;
- const entry=(draft.songs||[]).find(x=>x.entryId===id);if(entry)markSongUsed(entry.song.id);
+function songWentLive(mark=true){
+ const id=live.slides[live.index]?.song?.entryId;if(id)givesWay.add(id);if(!id||id!==songState.peekEntryId)return;
+ const entry=mark&&(draft.songs||[]).find(x=>x.entryId===id);if(entry)markSongUsed(entry.song.id);
  songState.peekEntryId='';
 }
-async function sendPeeked(hit,base){
- if(hit.status==='reserve'&&settings().checkFirst){toast('Read these words first, then press Shift+Enter. This song has not been checked.');return false;}
- const sent=await publish(currentSnapshot(),base);
- if(sent){markSongUsed(hit.id);toast(sentMessage(hit.name,sent));}
- return !!sent;
+// A song marked Check first goes to the preview, and only a second press, made with its words in view, sends it.
+const CHECK_FIRST='Check words first — press Shift+Enter again to send';
+const guarded=hit=>hit.status==='reserve'&&settings().checkFirst;
+// Sends the song a click has just put in the preview.
+async function sendPeeked(hit,base,peeking){
+ const mine=choice,opened=await waitOnce(base,()=>peeking,hit);if(opened===null)return false;
+ if(opened===false){if(mine!==choice)nothingSent(CHOSE_ELSE,base);return false;}
+ if(guarded(hit)){toast(CHECK_FIRST);return false;}
+ if(songState.hit?.id!==hit.id){toast(ROW_GONE);return false;}
+ return !!(await sendScreen(currentSnapshot(),base,sendInfo(previewDraft())));
 }
-// still is asked again once the song has loaded: false means the operator has moved on, and nothing is added.
-async function keepSong(hit,still=()=>true){
- if(songScratch&&songScratch.song.id===hit.id){
-  const songCopy={...clone(songScratch.song),arrangementId:songScratch.arrangementId};
-  clearSongScratch();
-  addSongEntry(songCopy,false,hit);markSongUsed(hit.id);return;
- }
- const inItem=(draft.songs||[]).length===1&&draft.songs[0].song.id===hit.id;
- if(inItem){songState.peekEntryId='';markSongUsed(hit.id);toast(hit.name+' is in this item.');return;}
- const showId=activeShow(library).id,song=clone(await fetchSongCached(hit.id));
- if(activeShow(library).id!==showId||!still())return false;
- addSongEntry(song,false,hit);markSongUsed(hit.id);
+const peekingToSend=(hit,section='')=>isWaiting()&&!!songState.peekBusy&&songState.peekHit?.id===hit.id&&songState.peekSection===section;
+const previewedEntry=()=>{const active=previewDraft();return deckFor(active).find(s=>s.id===active.previewId)?.song?.entryId;};
+const songInPreview=()=>{const shown=previewedEntry();return shown&&previewDraft().songs?.find(x=>x.entryId===shown)?.song.id||'';};
+// Opens exactly this song in the preview and sends it. opts are peekSong's; unseen says the preview was out of sight, so
+// a song waiting to be checked has not been read yet even if it is the one in there.
+async function sendSong(hit,opts={},base=screenNow()){
+ // The same one again while it loads: it goes once.
+ if(peekingToSend(hit,opts.section)){await waitOnce(base,null,hit);return false;}
+ const active=previewDraft(),shown=previewedEntry(),seen=!opts.unseen&&songInPreview()===hit.id;
+ if(seen){newChoice({keepMark:hit.id===songState.highlightId});showMatch(active,shown,hit,opts);if(!songScratch)remember();keepingFocus(()=>{renderPreview();renderDeck();});}
+ else{const peek=peekSong(hit,opts),mine=choice,opened=await waitOnce(base,()=>peek,hit);if(!opened){if(mine!==choice)nothingSent(CHOSE_ELSE,base);else if(opts.still&&!opts.still()){if(unchanged(base))nothingSent(TYPED_ON,base);else if(!newerHere(base))toast(SCREEN_CHANGED);}return false;}}
+ if(guarded(hit)&&!seen){toast(CHECK_FIRST);return false;}
+ const sending=sendScreen(currentSnapshot(),base,sendInfo(previewDraft()));
+ // Pressed again before the answer to this send, it is the same press.
+ if(songAsked?.hit===hit)Object.assign(songAsked,{goes:true,at:{...songAsked.at,turn}});
+ return !!(await sending);
 }
-// Enter in the search box looks at the highlighted (or top) match; Ctrl+Enter adds it as a new item.
+// Songs added one after another all go in, in that order: the second is not a newer choice that drops the first. slot is
+// the place taken for a song that had to be searched for first (see startAdding).
+async function keepSong(hit,slot=null){
+ const others=addingSongs()?[...songAdding.songs].filter(x=>x!==slot&&x.still()):[],looked=songScratch?.song.id===hit.id?{...clone(songScratch.song),arrangementId:songScratch.arrangementId}:null;
+ // The mark of another song goes at the press. One made while this song loads is newer, and stays.
+ if(!slot)dropMark(hit.id);
+ if(looked&&!others.length){clearSongScratch();addSongEntry(looked,false,hit);markSongUsed(hit.id);return;}
+ const inItem=!looked&&(draft.songs||[]).length===1&&draft.songs[0].song.id===hit.id;
+ if(inItem){for(const x of draft.songs||[])if(x.song.id===hit.id)givesWay.delete(x.entryId);songState.peekEntryId='';markSongUsed(hit.id);toast(hit.name+' is in this item.');return;}
+ if(others.some(x=>x.id===hit.id)){toast(STILL_ADDING);return;}
+ const mine=slot||startAdding(),{run}=mine;mine.id=hit.id;
+ try{
+  const [loaded]=await Promise.all([looked||fetchSongCached(hit.id),mine.before]);
+  if(run.choice!==choice){toast(hit.name+' was not added: '+CHOSE_ELSE);return false;}
+  if(activeShow(library).id!==mine.showId)return false;
+  addSongEntry(clone(loaded),false,hit);run.choice=choice;markSongUsed(hit.id);
+ }finally{mine.end();}
+}
+// A place in the row of songs being added, taken at the press. before: every song in front of it is in, or given up. A
+// place given up early (the same song again, or one that is missing) does not let the next one past those in front.
+function startAdding(still=()=>true){
+ if(!addingSongs()){newChoice({keepMark:true});songAdding={choice,songs:new Set(),last:null};}
+ const run=songAdding,mine={id:'',still,run,before:run.last,showId:activeShow(library).id};
+ run.last=new Promise(done=>{mine.end=()=>{run.songs.delete(mine);done(mine.before);};});run.songs.add(mine);return mine;
+}
+// Enter in the search box always previews the marked song, Shift+Enter sends it and Ctrl+Enter adds it as a new item. The
+// song is the one marked when the key was pressed: if a newer search no longer has it, nothing takes its place.
 async function topResult(keep,send=false){
- if(!songState.query.trim()){if(send)sendPreview();return;}
- const base=live.updated,startedIn=deckKey(),asked=songSearchKey();
+ const inBox=document.activeElement===$('#songQuery');
+ // With nothing typed, a marked song that is in the preview goes as it stands there, at the section picked since.
+ if(markedSong()<0||send&&!songState.query.trim()&&!songState.peekBusy&&songInPreview()===songState.highlightId){if(send)sendFromKeys($('#songQuery'));else if(keep)toast('Mark a song first: type its name, or press ↓.');return;}
+ // The same press again while the first still waits: it goes, or is added, once. On its way to the screen it is the same only
+ // while nothing has been asked for since and the screen is the one it goes to, or was asked for on.
+ const goesOn=({at,goes})=>!goes||movesTurn<=at.turn&&hiddenAt<=at.pressed&&(sameScreen(live,screenFor(at).screen)||!!sendingScreen&&sameScreen(live,sendingScreen));
+ const ask={keep,send,marked:songState.highlightMoved?songState.highlightId:'',edits:songState.edits,at:send?screenNow():null},same=k=>k==='at'&&send&&songAsked.send?unchanged(songAsked.at)&&goesOn(songAsked):songAsked[k]===ask[k];
+ if((keep||send)&&songAsked?.choice===choice&&Object.keys(ask).every(same)){if(send){sendAsked=performance.now();songAsked.goes?songAsked.at.pressed=ask.at.pressed:Object.assign(songAsked.at,ask.at);}toast(keep?STILL_ADDING:!songAsked.hit?'Still finding that song.':!songAsked.goes&&guarded(songAsked.hit)?STILL_UNREAD:STILL_LOADING);return;}
+ let typedOn=()=>false;const slot=keep?startAdding(()=>!!ask.hit||!typedOn()):null;if(!keep)newChoice({keepMark:true});
+ const mine=choice,movedOn=()=>(slot?slot.run.choice:mine)!==choice,base=ask.at||screenNow(),startedIn=deckKey(),asked=songSearchKey(),edits=songState.edits,wantId=songState.highlightMoved||songState.shownFor===asked?songState.highlightId:'';
  // The catalog can take seconds. If the show, the item, the search or (for a send) the screen has changed meanwhile, this
  // Enter was for something else: it does nothing, so it never replaces or sends from the item opened since.
- const still=()=>deckKey()===startedIn&&songSearchKey()===asked&&(!send||live.updated===base);
+ typedOn=()=>songState.edits!==edits||songSearchKey()!==asked;const still=()=>(keep||deckKey()===startedIn)&&!typedOn()&&(!send||unchanged(base));let sent=false,over;
+ if(send)holdMoves(new Promise(done=>{over=done;}),base.pressed);
+ const dropped=()=>movedOn()?CHOSE_ELSE:typedOn()?TYPED_ON:'';
+ if(!keep)songSearch=mine;songAsked=Object.assign(ask,{choice});
  try{
-  // A catalog song marked with the arrow keys is used as it is: searching again would start with local songs only. With
-  // no local match, Enter asks the catalog at once instead of waiting for the typing to pause.
-  const marked=songState.items[songState.highlight];
-  if(marked?.source!=='catalog'||songState.shownFor!==songSearchKey()){
-   if(!await searchSongLibrary(false))return;
-   if(!songState.items.length&&!await searchCatalogSongs())return;
-   if(!still())return;
-  }
-  const hit=songState.items[songState.highlight]||songState.items[0];if(!hit)return;
-  const activeSongId=songScratch?.song?.id||(draft.songs||[]).find(x=>x.entryId===songState.peekEntryId)?.song?.id||'';
-  if(send&&activeSongId===hit.id){
-   const active=previewDraft(),eid=songScratch?songScratch.entryId:songState.peekEntryId;
-   showMatch(active,eid,hit);if(!songScratch)remember();renderPreview();renderDeck();
-   const qVal=$('#songQuery')?.value,sent=await sendPreview(base),q=$('#songQuery');if(sent&&q&&document.activeElement===q&&q.value===qVal)armSearchArrows(q);return;
-  }
-  const qVal=$('#songQuery')?.value;let sent=false;
-  if(keep){if(await keepSong(hit,still)===false)return;}
-  else if(await peekSong(hit,{still})&&(send||settings().resultClick==='send')&&still())sent=await sendPeeked(hit,base);
-  const q=$('#songQuery');if(q){q.focus();if(sent&&q.value===qVal)armSearchArrows(q);}
+  // The list is searched again only if it is for something else than what is typed now. With no local match, Enter asks
+  // the catalog at once instead of waiting for the typing to pause.
+  if(songState.shownFor!==asked&&!await searchSongLibrary(false)&&!dropped())return;
+  const find=()=>wantId?songState.items.find(s=>s.id===wantId):songState.items[0];
+  if(!dropped()&&!find()&&!await searchCatalogSongs()&&!dropped())return;
+  // The last wait before it is looked at whether this Enter still counts.
+  if(send)await hideBefore(base.pressed);
+  const why=dropped();if(why){if(send)nothingSent(why,base);else if(keep)toast('The song was not added: '+why);return;}
+  if(!still()){if(send&&!unchanged(base))toast(SCREEN_CHANGED);return;}
+  const hit=find();
+  if(!hit){if(wantId)toast('That song is no longer in the results, so nothing was '+(send?'sent':keep?'added':'opened')+'. Pick it again.');return;}
+  // Found: a song being added goes in, whatever is typed next. One being sent or opened does not.
+  ask.hit=hit;const val=$('#songQuery')?.value;
+  const work=keep?keepSong(hit,slot):send?sendSong(hit,{still},base):peekSong(hit,{still});ask.choice=choice;
+  if(keep){if(await work===false)return;}
+  else if(send)sent=await work;
+  else await work;
+  // Ready for the next search, unless the box was left meanwhile (Esc): the keys are then shortcuts, and stay so.
+  const q=$('#songQuery'),now=document.activeElement;if(!q||now!==q&&(inBox||now&&now!==document.body))return;
+  q.focus();if(sent&&q.value===val){armSearchArrows(q);songState.justSent=true;}
  }catch(err){toast(err.message);}
+ finally{over?.();slot?.end();if(songSearch===mine)songSearch=0;if(songAsked===ask)songAsked=null;}
 }
 function captureTools(){
  const lines=capturedSong()?.sections||[];
@@ -3753,7 +4734,7 @@ function bindCaptureTools(){
 async function captureSend(text){
  if(!text.trim())return;
  try{
-  const show=activeShow(library),entry=capturedEntry();
+  newChoice();leaveSong();const show=activeShow(library),entry=capturedEntry();
   if(entry){entry.song=addCapturedLine(entry.song,text);cleanDraft(draft);}
   else{
    const song=captureSong(text),added={entryId:crypto.randomUUID(),song};
@@ -3764,12 +4745,12 @@ async function captureSend(text){
   remember();
   if(entry){renderPreview();renderDeck();paintCapture();}else{render();$('#captureLine')?.focus();}
   const where={showId:show.id,sceneId:show.activeSceneId,entryId:capture.entryId};
-  await publish(currentSnapshot(),live.updated);saveCapture(where);
+  await putUp(currentSnapshot());saveCapture(where);
  }catch(err){toast(err.message);}
 }
 async function captureAgain(index){
  const slide=deckFor(draft).find(x=>x.song?.entryId===capture.entryId&&x.song.position===index);if(!slide)return;
- draft.previewId=slide.id;remember();renderPreview();renderDeck();await publish(currentSnapshot(),live.updated);
+ newChoice();leaveSong();draft.previewId=slide.id;remember();renderPreview();renderDeck();await putUp(currentSnapshot());
 }
 // The song is safe in the show at once. The library copy follows, one save at a time, and the first save gives it its id.
 function saveCapture(where){
@@ -3841,7 +4822,7 @@ async function markSongChecked(id){
 async function handleSongAction(action,t,ev){
  try{
   if(action==='song-fix-live'){await openLyricFix();return;}
-  if(action==='song-fix-close'){$('#lyricDialog')?.close();return;}
+  if(action==='song-fix-close'){closeEditor($('#lyricDialog'),ev?.detail<2);return;}
   if(action==='song-fix-save'){await saveLyricFix();return;}
   if(action==='song-review-open'){await openSongReview();return;}
   if(action==='song-review-close'){$('#reviewDialog')?.close();return;}
@@ -3855,43 +4836,46 @@ async function handleSongAction(action,t,ev){
    songState.view=next;try{localStorage.setItem('wordlight-song-view',next);}catch{}
    const vb=$('#songViewBar');if(vb)vb.innerHTML=songViewControlsMarkup(next);
    paintSongResults();paintSongSplit();
-   if(next==='split'&&!songState.selected&&songState.items[0])peekSong(songState.items[0],{scratchOnly:true});
+   if(next==='split'&&!songState.selected&&songState.items[0]&&!lookupBusy&&!wordSearch)peekSong(songState.items[0],{scratchOnly:true});
    return;
   }
-  if(action==='song-scratch-close'){clearSongScratch();renderPreview();renderDeck();syncSongResultsSelection();paintSongSplit();return;}
+  if(action==='song-scratch-close'){newChoice();clearSongScratch();renderPreview();renderDeck();syncSongResultsSelection();paintSongSplit();return;}
   if(action==='song-scratch-keep'){if(songScratch)await keepSong(songScratch.hit||{id:songScratch.song.id,name:songScratch.song.title});return;}
   if(action==='song-jump-position'){
    const pos=Number(t.dataset.position),active=previewDraft();
    const slide=deckFor(active).find(x=>x.song?.position===pos);if(!slide)return;
    const double=dblIntent('song-pos:'+pos,ev);
    if(double){sendSlideToScreen(slide.id);return;}
-   active.previewId=slide.id;if(!songScratch)remember();renderPreview();renderDeck();return;
+   active.previewId=slide.id;pickedSlide(slide.id);if(!songScratch)remember();renderPreview();renderDeck();return;
   }
   if(action==='song-peek-section'){
    const hit=songHit(t),sec=t.dataset.section||'';if(!hit)return;
-   const double=dblIntent('song-sec:'+hit.id+':'+sec,ev),base=live.updated;
-   if(double){if(await songState.peeking.catch(()=>false)!==false)await sendPeeked(hit,base);return;}
-   if(await peekSong(hit,{section:sec})&&settings().resultClick==='send')await sendPeeked(hit,base);
+   const double=dblIntent('song-sec:'+hit.id+':'+sec,ev),base=screenNow();
+   if(double){await sendPeeked(hit,base,songState.peeking.catch(()=>false));return;}
+   const peeking=peekSong(hit,{section:sec});if(settings().resultClick==='send'&&ev.detail!==0)await sendPeeked(hit,base,peeking);else await peeking;
    return;
   }
-  if(action==='song-live-jump'){const i=Number(t.dataset.liveIndex);if(live.slides[i]?.song)await publishChange({...live,index:i,blank:false,clearText:false});return;}
+  if(action==='song-live-jump'){const i=Number(t.dataset.liveIndex);if(live.slides[i]?.song)await jumpLive(()=>i,true);return;}
   if(action==='song-more'){await searchSongLibrary(true);return;}
   if(action==='song-retry'){forgetCompanionSongs();renderSongs();return;}
   if(action==='song-peek'){
    const hit=songHit(t);if(!hit)return;
-   songState.highlight=Number(t.dataset.songIndex)||0;
-   const double=dblIntent('song-peek:'+hit.id,ev),base=live.updated;
+   markSong(Number(t.dataset.songIndex)||0);syncSongResultsSelection();
+   const double=dblIntent('song-peek:'+hit.id,ev),base=screenNow();
    if(double){
     if(settings().resultClick==='send')return;
-    if(await songState.peeking.catch(()=>false)!==false)await sendPeeked(hit,base);
+    await sendPeeked(hit,base,songState.peeking.catch(()=>false));
     return;
    }
-   if(await peekSong(hit)&&settings().resultClick==='send')await sendPeeked(hit,base);
+   // One click sends is for the mouse: Enter on a row is a click without one (detail 0), and Enter never sends.
+   const peeking=peekSong(hit);if(settings().resultClick==='send'&&ev.detail!==0)await sendPeeked(hit,base,peeking);else await peeking;
    return;
   }
   if(action==='song-keep'){const hit=songHit(t);if(hit)await keepSong(hit);return;}
   if(action==='song-send'){
-   const hit=songHit(t),base=live.updated;if(hit&&await peekSong(hit))await sendPeeked(hit,base);return;
+   const hit=songHit(t),base=screenNow();if(!hit)return;
+   // Clicked again while it loads: it goes once.
+   await sendPeeked(hit,base,peekingToSend(hit)?null:peekSong(hit));return;
   }
   if(action==='song-capture-query'){const text=songState.query;songState.query='';await captureSend(text);if(tab==='songs')renderSongs();return;}
   if(action==='song-capture-again'){await captureAgain(Number(t.dataset.captureIndex));return;}
@@ -3901,24 +4885,31 @@ async function handleSongAction(action,t,ev){
    return;
   }
   if(action==='song-setlist-find'){
-   songState.setlist=[];
-   for(const line of setlistLines(songState.setlistText)){
+   const text=songState.setlistFor=songState.setlistText;songState.setlist=[];
+   for(const line of setlistLines(text)){
     const d=await songApi('/api/songs?source=wordlight&limit=3&q='+encodeURIComponent(line.slice(0,100)));
     songState.setlist.push({line,hits:d.items,pick:0});
    }
    paintSetlist();return;
   }
   if(action==='song-setlist-add'){
-   let added=0;
+   if(songState.setlistAdding&&songState.setlistAdding===choice){toast(STILL_ADDING);return;}
+   // All are loaded before the first is added: a verse or song chosen meanwhile keeps the preview, and the rows stay.
+   newChoice();const mine=songSearch=songState.setlistAdding=choice,songs=new Map(),failed=[],text=songState.setlistFor;let added=0;
+   try{await Promise.all(songState.setlist.map(async row=>{const hit=row.hits[row.pick];if(hit)try{songs.set(row,clone(await fetchSongCached(hit.id)));}catch{failed.push(row);}}));}
+   finally{if(songSearch===mine)songSearch=0;if(songState.setlistAdding===mine)songState.setlistAdding=0;}
+   if(mine!==choice){toast('The songs were not added: '+CHOSE_ELSE+' Press Add again.');return;}
    // Rows leave the list as they are added, so stopping at a limit never adds the same song twice on a second try.
    try{
     for(const row of [...songState.setlist]){
      const hit=row.hits[row.pick];
-     if(hit){const {song}=await songApi('/api/songs/item?id='+encodeURIComponent(hit.id));addSongEntry(song,false,null,true);markSongUsed(hit.id);added++;}
-     songState.setlist.shift();
+     if(songs.has(row)){addSongEntry(songs.get(row),false,null,true);markSongUsed(hit.id);added++;}
+     songState.setlist=songState.setlist.filter(x=>x!==row||failed.includes(row));
     }
    }catch(err){paintSetlist();throw new Error(added+' added, then stopped: '+err.message);}
-   songState.setlist=[];songState.setlistText='';render();toast(added+' song'+(added===1?'':'s')+' added, each as its own item.');return;
+   if(!failed.length&&songState.setlistText===text){songState.setlistText='';const box=$('#setlistText');if(box)box.value='';}
+   drawArrival(render);paintSetlist();
+   toast(added+' song'+(added===1?'':'s')+' added'+(failed.length?'. Not loaded, and still in the list: '+failed.map(row=>row.hits[row.pick].name).join(', ')+'.':', each as its own item.'));return;
   }
   const entryId=t?.dataset.songEntry,index=(draft.songs||[]).findIndex(x=>x.entryId===entryId);
   if(action==='song-preview'&&index>=0){
@@ -3926,7 +4917,7 @@ async function handleSongAction(action,t,ev){
    const slide=deckFor(draft).find(x=>x.song?.entryId===entryId);
    if(slide){
     if(dblIntent('song-entry:'+entryId,ev)){sendSlideToScreen(slide.id);return;}
-    draft.previewId=slide.id;remember();renderPreview();renderDeck();
+    draft.previewId=slide.id;pickedSlide(slide.id);remember();renderPreview();renderDeck();
    }
    return;
   }
@@ -3956,7 +4947,7 @@ function jumpToSongSection(key){
   // Lyrics with no section names: the number is the part.
   const inPart=s=>s.song?.entryId===current.entryId&&s.song.part===want.number;
   let index=live.slides.findIndex(s=>inPart(s)&&s.text.trim());if(index<0)index=live.slides.findIndex(inPart);
-  if(index<0)toast('This song has no part '+want.number+'.');else publishChange({...live,index,blank:false,clearText:false}).then(showLiveCard);
+  if(index<0)toast('This song has no part '+want.number+'.');else jumpLive(()=>index).then(showLiveCard);
   return true;
  }
  const firstPages=live.slides.map((s,i)=>({s,i})).filter(({s})=>s.song?.entryId===current.entryId&&(s.page??1)===1);
@@ -3964,8 +4955,7 @@ function jumpToSongSection(key){
  // Many songs label their parts "Slide" or a plain "Verse", so the number then means the nth different part.
  if(!matches.length&&want.number){const seen=[];for(const m of firstPages)if(!seen.some(x=>x.s.song.position===m.s.song.position))seen.push(m);if(seen[want.number-1]&&firstPages.every(({s})=>s.song.number===null))matches=[seen[want.number-1]];}
  if(!matches.length){toast('This song has no '+(want.number?'verse '+want.number:want.kind)+'.');return true;}
- const next=matches.find(m=>m.i>live.index)||matches[0];
- publishChange({...live,index:next.i,blank:false,clearText:false}).then(showLiveCard);
+ jumpLive(()=>(matches.find(m=>m.i>live.index)||matches[0]).i).then(showLiveCard);
  return true;
 }
 function showLiveCard(ok){if(ok&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
@@ -3981,7 +4971,7 @@ function renderSettings(){
  '<section class="settings-group"><h3>Songs on screen</h3>'+field('Lines per slide','setLines',LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join(''))+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'<p class="small-note">The saved words never change. A song already on screen changes when it is sent again.</p></section>'+
  '<section class="settings-group settings-wide" id="songCatalogSection"></section>'+
  '<section class="settings-group settings-wide" id="standbySection"></section><section class="settings-group settings-wide" id="quickTextsSection"></section><section class="settings-group settings-wide" id="obsWsSection"></section><section class="settings-group settings-wide" id="backupsSection"></section><section class="settings-group settings-wide" id="diagnosticsSection"></section>'+
- '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Help</h3><p class="small-note">The setup steps for this computer, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section><section class="settings-group settings-wide"><h3>Keys</h3>'+keysTable()+'</section></div><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
+ '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Help</h3><p class="small-note">The setup steps for this computer, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section><section class="settings-group settings-wide"><h3>Keys</h3>'+shortcutsNote()+'</section></div><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
  const send=change=>changeSettings(change);
  $('#setLines').addEventListener('change',ev=>send({linesPerSlide:Number(ev.target.value)}));
  $('#setResultClick').addEventListener('change',ev=>send({resultClick:ev.target.value}));
@@ -4064,20 +5054,26 @@ function paintLiveSongBar(){
 // Fix live lyric: the words of the slide on screen, changed on the screen first, then in the show and the song library.
 let lyricFix=null;
 async function openLyricFix(){
+ // Already open, with words perhaps half typed: Quick jump can ask for it again from inside it.
+ if($('#lyricDialog')?.open){$('#lyricWords').focus();return;}
  const slide=live.slides[live.index],at=slide?.song;if(!at)return toast('No song is on screen.');
  // The show's own copy is what was sent. A song sent from search or the phone has none, so scratch or the library is used.
  const showId=live.showId||'',entry=findSongEntry({showId,sceneId:live.sceneId||MAIN_SCENE,entryId:at.entryId}),scratch=songScratch?.draft.songs?.find(x=>x.entryId===at.entryId)||null;
  const sourceSong=entry?.song||scratch?.song,songId=at.songId||(sourceSong?.source.app==='wordlight'?sourceSong.source.id:'');
  const song=sourceSong||(songId&&companionReady()?(await songApi('/api/songs/item?id='+encodeURIComponent(songId))).song:null),words=song&&storedWords(song,slide);
  if(!words)return toast('The words on screen are different from the saved song. Open the song to edit it, then send it again.');
- lyricFix={showId,songId,song,words,entryId:at.entryId,inShow:!!entry};
+ lyricFix={showId,songId,song,words,entryId:at.entryId,inShow:!!entry,title:at.title,section:at.section};
+ showLyricFix();
+}
+function showLyricFix(){
+ const {title,section,words,songId,inShow}=lyricFix;
  let d=$('#lyricDialog');if(!d){
   d=document.createElement('dialog');d.id='lyricDialog';d.setAttribute('aria-labelledby','lyricTitle');document.body.append(d);
   d.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();d.querySelector('[data-action=song-fix-save]').click();}});
  }
- d.innerHTML=dialogHead('Fix live lyric','lyricTitle','song-fix-close')+'<p class="small-note dialog-context">'+e(at.title+' · '+at.section)+'</p>'+
+ d.innerHTML=dialogHead('Fix live lyric','lyricTitle','song-fix-close')+'<p class="small-note dialog-context">'+e(title+' · '+section)+'</p>'+
   '<textarea id="lyricWords" rows="'+Math.min(12,Math.max(4,words.split('\n').length+1))+'" spellcheck="false" aria-label="Words on screen">'+e(words)+'</textarea>'+
-  '<p class="small-note">Changes the screen at once, on the same slide'+(entry?', then this show':'')+(songId&&companionReady()?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
+  '<p class="small-note">Changes the screen at once, on the same slide'+(inShow?', then this show':'')+(songId&&companionReady()?' and your song library':'')+'. Every place in the song with these same words is changed too.</p><p id="lyricError" class="small-note status-error" aria-live="polite"></p>'+
   '<div class="timer-actions"><button class="button primary" data-action="song-fix-save" title="Ctrl+Enter">Save and update screen</button>'+button('Cancel','song-fix-close')+'</div>';
  if(!d.open)d.showModal();
  $('#lyricWords').focus();
@@ -4153,9 +5149,79 @@ document.addEventListener('input',ev=>{if(ev.target.closest?.('#songDialog'))son
 document.addEventListener('pointerdown',ev=>{pressedOutside=outsideBox(ev);},true);
 document.addEventListener('click',ev=>{
  const d=outsideBox(ev);if(!d||d!==pressedOutside)return;
- if(d.id==='songDialog'&&(songEdited||songSaving)){if(!songSaving)toast('Your changes are not saved yet. Press Save, or × to leave without saving.');return;}
- d.close();
+ if(isEditor(d))closeEditor(d);else d.close();
 });
+// Words typed in the song editor or Fix live lyric are never lost by Esc, × or a click outside: the window asks first,
+// with Keep editing already chosen, and nothing closes it while a save is on its way. What is thrown away on purpose can
+// be opened again from the message, or from Quick jump, until the next one is thrown away.
+let lastDiscardedSongDraft=null;
+const EDITOR_FIELDS=['songTitle','songAuthor','songCopyright','songCcli','songAliases','songStatus','songLyrics','songArrangementText','lyricWords'];
+const isEditor=d=>d?.id==='songDialog'||d?.id==='lyricDialog';
+const editorSave=d=>d.querySelector('[data-action=song-editor-save],[data-action=song-fix-save]');
+const editorSaving=d=>d.id==='songDialog'?songSaving:!!editorSave(d)?.disabled;
+const editorDirty=d=>{if(d.id==='songDialog')return songEdited;const words=d.querySelector('#lyricWords');return !!words&&words.value!==words.defaultValue;};
+// again: a second press of × with the question already showing means it.
+function closeEditor(d,again=false){
+ if(!d?.open)return;
+ if(editorSaving(d)){toast('Still saving. Wait a moment.');return;}
+ if(!editorDirty(d)){d.close();return;}
+ if(again&&d.querySelector('.unsaved-bar'))discardEditor(d);else askUnsaved(d);
+}
+let editorField=null;
+document.addEventListener('focusin',ev=>{if(isEditor(ev.target.closest?.('dialog'))&&ev.target.matches('input,textarea,select'))editorField=ev.target;});
+function askUnsaved(d){
+ let bar=d.querySelector('.unsaved-bar');
+ if(!bar){
+  bar=document.createElement('div');bar.className='unsaved-bar';bar.setAttribute('role','alertdialog');bar.setAttribute('aria-label','Changes not saved');
+  bar.innerHTML='<p class="dialog-feedback">Your changes are not saved yet.</p><button type="button" class="button primary" data-unsaved="keep">Keep editing</button><button type="button" class="button" data-unsaved="save">Save</button><button type="button" class="button danger" data-unsaved="discard">Discard</button>';
+  d.querySelector('.dialog-top').after(bar);
+ }
+ bar.querySelector('[data-unsaved=keep]').focus();
+}
+function keepEditing(d){d.querySelector('.unsaved-bar')?.remove();(d.contains(editorField)?editorField:d.querySelector(DIALOG_FOCUS[d.id]))?.focus();}
+function discardEditor(d){
+ const values={},show=activeShow(library);for(const id of EDITOR_FIELDS){const el=d.querySelector('#'+id);if(el)values[id]=el.value;}
+ lastDiscardedSongDraft=d.id==='lyricDialog'?{fix:lyricFix,values,name:'The fix for '+lyricFix.title}:
+  {values,name:values.songTitle.trim()?'“'+values.songTitle.trim()+'”':'The new song',entryId:editorSave(d).dataset.songEntry,pending:pendingNewSong,library:libraryEdit,showId:show.id,sceneId:show.activeSceneId};
+ songEdited=false;d.close();
+ toast(lastDiscardedSongDraft.name+' was closed without saving.',{ms:12000,action:{label:'Reopen draft',run:reopenDiscarded}});
+}
+function reopenDiscarded(){
+ const was=lastDiscardedSongDraft;if(!was)return;
+ if($('#songDialog').open||$('#lyricDialog')?.open){toast('Finish the words open here first.');return;}
+ lastDiscardedSongDraft=null;let d,note='';
+ if(was.fix){lyricFix=was.fix;showLyricFix();d=$('#lyricDialog');}
+ else{
+  let entryId=was.entryId;
+  if(entryId==='__library__')libraryEdit=was.library;
+  else if(entryId==='__new__')pendingNewSong=was.pending;
+  else{
+   // The song may be in another item, or gone from the show since.
+   const show=activeShow(library),here=()=>(draft.songs||[]).some(x=>x.entryId===entryId);
+   if(!here()&&show.id===was.showId&&show.scenes.some(s=>s.id===was.sceneId))changeScene(was.sceneId,{quiet:true});
+   if(!here()){entryId='__new__';pendingNewSong={song:newSong('New song')};note='That song is no longer in this show, so its words are here as a new song.';}
+  }
+  openSongEditor(entryId);d=$('#songDialog');songEdited=true;
+ }
+ for(const [id,value] of Object.entries(was.values)){const el=d.querySelector('#'+id);if(el)el.value=value;}
+ if(note)toast(note);
+}
+document.addEventListener('click',ev=>{
+ const choice=ev.target.closest?.('[data-unsaved]')?.dataset.unsaved;if(!choice)return;
+ const d=ev.target.closest('dialog');
+ if(choice==='keep')keepEditing(d);else if(choice==='discard')discardEditor(d);
+ else{d.querySelector('.unsaved-bar').remove();editorSave(d).click();}
+});
+// Typing on answers the question too.
+document.addEventListener('input',ev=>{const d=ev.target.closest?.('dialog');if(isEditor(d))d.querySelector('.unsaved-bar')?.remove();});
+document.addEventListener('keydown',ev=>{
+ if(ev.key!=='Escape'||ev.isComposing||ev.keyCode===229)return;
+ const d=ev.target.closest?.('dialog[open]')||openDialogs().at(-1);
+ if(!isEditor(d)||!editorDirty(d)&&!editorSaving(d))return;
+ ev.preventDefault();ev.stopPropagation();if(ev.repeat)return;
+ if(d.querySelector('.unsaved-bar'))keepEditing(d);else closeEditor(d);
+},true);
+document.addEventListener('cancel',ev=>{const d=ev.target;if(isEditor(d)&&(editorDirty(d)||editorSaving(d))){ev.preventDefault();closeEditor(d);}},true);
 // Import songs: where each program keeps its songs, then the file picker. EasyWorship needs two files chosen together.
 function openImportGuide(){
  let d=$('#importDialog');if(!d){d=document.createElement('dialog');d.id='importDialog';d.setAttribute('aria-labelledby','importTitle');document.body.append(d);}
@@ -4171,14 +5237,17 @@ function openImportGuide(){
  if(!d.open)d.showModal();
 }
 // Adds a song snapshot to the show (checked against the show's limits first) and previews it.
+// The songs whose place in an item the next song looked at takes: one put there by looking, or on screen since. Any other was
+// added on purpose, now or before the studio was last opened.
+const givesWay=new Set();
 function addSongEntry(song,edit=false,hit=null,quiet=false){
- clearSongScratch();
+ newChoice({keepMark:!!hit});clearSongScratch();
  // Each song gets its own item (an empty current item is reused). The complete item is checked before anything
  // changes, so a song that cannot be added leaves the show as it was. The screen is unchanged.
  const show=activeShow(library),entry={entryId:crypto.randomUUID(),song};
  draft=addContent(show,song.title,d=>{d.songs=[...(d.songs||[]),entry];});summaryCache=new WeakMap();
  showMatch(draft,entry.entryId,hit);
- remember();render();
+ remember();drawArrival(render);
  if(edit)openSongEditor(entry.entryId);else if(!quiet)toast(song.title+' added as its own item. Send to screen when ready.');
 }
 // Song files: Wordlight and FreeShow files, and other programs' formats (SongSelect, OpenLyrics, ChordPro, plain text;
@@ -4255,7 +5324,7 @@ function openSongEditor(entryId){
 }
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('[data-action^="song-editor-"]');if(!t)return;
- if(t.dataset.action==='song-editor-close'){$('#songDialog').close();return;}
+ if(t.dataset.action==='song-editor-close'){closeEditor($('#songDialog'),ev.detail<2);return;}
  if(songSaving)return;
  const isNew=t.dataset.songEntry==='__new__'&&!!pendingNewSong,isLibrary=t.dataset.songEntry==='__library__'&&!!libraryEdit;
  const entry=isNew||isLibrary?null:(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!isNew&&!isLibrary&&!entry)return;
@@ -4263,7 +5332,7 @@ document.addEventListener('click',async ev=>{
  songSaving=true;
  try{
   if(!$('#songTitle').value.trim()){$('#songEditError').textContent='Type the song’s title first.';$('#songTitle').focus();return;}
-  let song=editSong(baseSong,{title:$('#songTitle').value,meta:{author:$('#songAuthor').value,copyright:$('#songCopyright').value,ccli:$('#songCcli').value,aliases:$('#songAliases').value,status:$('#songStatus').value},lyrics:$('#songLyrics').value,arrangement:$('#songArrangementText').value});
+  let song=editSong(baseSong,{title:$('#songTitle').value,meta:{author:$('#songAuthor').value,copyright:$('#songCopyright').value,ccli:$('#songCcli').value,aliases:$('#songAliases').value,status:$('#songDialog #songStatus').value},lyrics:$('#songLyrics').value,arrangement:$('#songArrangementText').value});
   if(t.dataset.action==='song-editor-library-only'&&isNew){
    const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:{...song,id:undefined},expectedModified:null})});
    const data=await r.json();if(!r.ok)throw new Error(data.error);
@@ -4686,8 +5755,8 @@ async function dispatchQuickText({id,label,heading,body,target}){
  const slide=cleanTextSlide({id:'quick-'+String(id||'text').replace(/[^A-Za-z0-9_-]/g,''),heading:h,body:b,align:'center',fit:true,markdown:true});
  const look=cleanDraft({schema:1,passage:'',reference:'',translation:'',includePassage:false,theme:draft.theme,font:draft.font,fontSize:draft.fontSize,bold:draft.bold,italic:draft.italic,brand:draft.brand,accent:draft.accent,fit:draft.fit,fitPadding:draft.fitPadding,backgroundAssetId:draft.backgroundAssetId,backgroundDim:draft.backgroundDim,referenceSize:draft.referenceSize,lowerReferenceSize:draft.lowerReferenceSize,referenceColor:draft.referenceColor,title:h||label||'Text',textSlides:[slide]});
  const next={...snapshot(look),showTitle:h||label||'Text',timer:cleanTimer(live.timer),lowerThird:cleanLowerThird(live.lowerThird),graphics:cleanGraphics(live.graphics),updated:Math.max(Date.now(),Number(live.updated||0))+1};
- const sent=await publish(next,live.updated);
- if(sent)toast(sentMessage(label||h||'The quick text',sent));
+ const asked=performance.now(),sent=await putUp(next);
+ if(sent&&hiddenAt<=asked)toast(sentMessage(label||h||'The quick text',sent));
  return !!sent;
 }
 function openTemplateDialog(preset,blanks){
@@ -4728,14 +5797,39 @@ async function copyProblemReport(){
 // Quick jump: what it can reach in this studio.
 if(!isOutput)setupPalette({
  toast,
- getShowItems:()=>{const show=activeShow(library);return show.scenes.map(scene=>{const sum=summaryOf(show,scene);return {id:scene.id,title:scene.name,detail:(scene.id===show.activeSceneId?'Open now · ':'')+sum.kind+' · '+sum.count+(sum.count===1?' slide':' slides'),send:sum.count>0,jump:sendNow=>{changeScene(scene.id,{quiet:true});if(sendNow){const first=deckFor(draft)[0];if(first)sendSlideToScreen(first.id);}}};});},
+ getShowItems:()=>{const show=activeShow(library);return show.scenes.map(scene=>{const sum=summaryOf(show,scene);return {id:scene.id,title:scene.name,detail:(scene.id===show.activeSceneId?'Open now · ':'')+sum.kind+' · '+sum.count+(sum.count===1?' slide':' slides'),send:sum.count>0,jump:sendNow=>{if(sendNow)return sendItem(scene.id);setLiveOnly(false,{focus:false});changeScene(scene.id,{quiet:true});previewAsked=true;}};});},
  getStandbyPresets:()=>isLocal?(settings().standbyPresets||[]):[],
  selectStandby,
  getQuickTexts:()=>isLocal?(settings().quickTexts||[]):[],
  sendQuickText,
- lookupReference:(reference,sendNow)=>loadPickedReference(reference,'',sendNow),
- searchSongs:async query=>{const d=await songApi('/api/songs?q='+encodeURIComponent(query)+'&source=all&limit=8&catalog=0');return (d.items||[]).map(s=>({...s,category:s.artist||s.category||''}));},
- openSong:async(hit,sendNow)=>{const base=live.updated;if(tab!=='songs'){tab='songs';render();}try{if(await peekSong(hit)&&sendNow)await sendPeeked(hit,base);}catch(err){toast(err.message);}},
+ // Quick jump works in Live only too. Sending stays there; anything to look at first comes back to the full studio.
+ inLiveOnly:()=>liveOnly,
+ commands:()=>SHORTCUTS.filter(s=>s.command).map(s=>({id:s.id,title:s.label,detail:s.description+' ('+s.keys.join(' or ')+')',aliases:[s.command],run:()=>{if(s.id!=='shortcuts'&&!clearTheWay())toast('Close this window first.');else s.run();}})),
+ // The cursor goes to the Bible box, so the next verse can be typed and no letter lands on the page as a shortcut.
+ // Sending from Live only stays there.
+ lookupReference:async(reference,sendNow)=>{
+  if(sendNow&&liveOnly)return loadPickedReference(reference,'',true);
+  setLiveOnly(false,{focus:false});showTab('passage');focusSearch('referenceLookup');
+  const sent=await loadPickedReference(reference,'',sendNow);
+  // The next reference may already be half typed by now: that is left alone, not selected.
+  const now=document.activeElement,box=$('#referenceLookup'),typing=now===box&&![reference,draft.reference].includes(box?.value);
+  if(!liveOnly&&!openDialogs().length&&now===box&&!typing&&focusSearch('referenceLookup')&&sent)armSearchArrows(box);
+  return {keepFocus:true};
+ },
+ searchSongs:async query=>{const d=await songApi('/api/songs?q='+encodeURIComponent(query)+'&source=all&limit=8&catalog=0');return (d.items||[]).map(s=>({...s,query,category:s.artist||s.category||''}));},
+ // A song marked Check first is not sent from Live only: its words come up in the full studio to be read.
+ openSong:async(hit,sendNow)=>{
+  const base=screenNow(),unseen=liveOnly,sends=sendNow&&!guarded(hit);
+  if(!sends||!liveOnly){setLiveOnly(false,{focus:false});showTab('songs');focusSearch('songQuery');}
+  // Shift+Enter is about a song to look at from now on, not from when it has loaded: anything the operator types or marks
+  // meanwhile is newer and stays what Shift+Enter sends. A song sent straight away leaves nothing to ask for.
+  const mine=sends?null:{hit,ready:false};quickSong=mine;previewAsked=mine?'song':false;
+  try{
+   const done=sendNow?await sendSong(hit,{unseen},base):!await peekSong(hit);
+   if(done&&mine&&quickSong===mine&&previewAsked==='song')previewAsked=false;
+  }catch(err){toast(err.message);}
+  finally{if(mine)mine.ready=true;}
+ },
  getObsStatus:()=>isLocal?getObsStatus():null,
  switchObsScene,
  getActions:()=>[
@@ -4747,7 +5841,8 @@ if(!isOutput)setupPalette({
   ...(isLocal&&(live.standby?.assetId||live.standby?.obsScene)?[{title:'Blackout (solid black)',detail:'Clear to solid black instead of standby (Shift+B)',keywords:'blackout black blank',run:toggleBlackout}]:[]),
   ...(isLocal?[{title:'Mark this moment',detail:'Timestamp the live moment in today’s service log for clips and chapters (M)',keywords:'mark moment clip chapter log timestamp',run:()=>markCurrentMoment('')},
    {title:'Service log',detail:'Songs sung, scriptures shown, clip markers and YouTube chapters',keywords:'service log history songs youtube chapters report',run:openServiceLog}]:[]),
-  {title:'Live only view',detail:'Just the screen, the next slide and the live controls',keywords:'live only simple operator big next',run:()=>setLiveOnly(true)},
+  {title:liveOnly?'Back to full Studio':'Live only view',detail:liveOnly?'The preview, items and tools again':'Just the screen, the next slide and the live controls',keywords:'live only full studio simple operator big next',run:()=>setLiveOnly(!liveOnly)},
+  ...(lastDiscardedSongDraft?[{title:'Reopen draft',detail:lastDiscardedSongDraft.name+', closed without saving',keywords:'undo discard lost lyrics words song',run:reopenDiscarded}]:[]),
   {title:'Start Sunday',detail:'A new dated show from your usual Sunday order',keywords:'sunday service new show',run:startSunday},
   ...(live.slides[live.index]?.song?[{title:'Fix live lyric',detail:'Correct the words on screen now',keywords:'lyric typo edit spelling correct',run:openLyricFix}]:[]),
   {title:'Timer',detail:'Countdown or stopwatch on screen',keywords:'clock countdown',run:()=>handleTimerAction('timer')},

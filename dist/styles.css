@@ -308,6 +308,10 @@ input[type=range]{accent-color:var(--preview);padding:0;width:100%}
 .verse-result{display:block;width:100%;padding:7px 8px;border:0;border-radius:8px;background:none;text-align:left;font:13px/1.4 'Wordlight Sans','Segoe UI',sans-serif;color:var(--ink);cursor:pointer}
 .verse-result:hover,.verse-result.active{background:var(--preview-soft)}
 .verse-result.active{box-shadow:inset 0 0 0 1px var(--preview)}
+/* The row the arrow keys are on, which Enter opens and Shift+Enter sends: a thick bar and outline in the text color, so
+   it is never mistaken for the blue of what is in the preview. A row can be both. */
+.verse-result.kb-active,.song-card.kb-active,.song-compact.kb-active{outline:2px solid var(--ink);outline-offset:-2px;box-shadow:inset 6px 0 0 var(--ink)}
+.verse-result.kb-active{padding-left:14px}
 .verse-result-ref{display:block;font-weight:600}
 .verse-result-version{font-weight:500;color:var(--muted);font-size:12px;margin-left:4px}
 .verse-result-text{display:block;color:var(--ink-2);font-size:13px}
@@ -355,7 +359,9 @@ input[type=range]{accent-color:var(--preview);padding:0;width:100%}
 .song-pill:hover{border-color:var(--preview);color:var(--preview);background:var(--preview-soft)}
 .song-card-actions{display:flex;gap:4px;margin-left:auto}
 
+.song-card.kb-active{padding-left:14px}
 .song-compact{display:flex;align-items:center;gap:4px}
+.song-compact.kb-active{border-radius:8px;padding-left:8px}
 .song-compact .song-row{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:1px 8px;padding:5px 7px;border-radius:8px;background:transparent;text-align:left;font-size:13px}
 .song-compact .song-row>span{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .song-compact .song-row em{flex-basis:100%;color:var(--muted);font-size:13px;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -681,6 +687,10 @@ body[data-air=cleared] .live-pin{background:var(--surface);color:var(--warn);box
 dialog{border:1px solid var(--border-strong);border-radius:12px;padding:0 24px 22px;width:620px;max-width:calc(100vw - 28px);box-shadow:var(--shadow);background:var(--surface);color:var(--ink)}
 dialog::backdrop{background:var(--veil)}
 .dialog-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:56px;margin:0 -24px 14px;padding:0 14px 0 24px;border-bottom:1px solid var(--border-strong);background:var(--surface)}
+dialog [tabindex="-1"]:focus{outline:none}
+/* Asked before words that are not saved go: under the window's name, in view however far it is scrolled. */
+.unsaved-bar{position:sticky;top:56px;z-index:4;display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:-14px -24px 14px;padding:10px 24px;border-bottom:1px solid var(--warn);background:var(--surface-hover)}
+#songDialog .unsaved-bar .dialog-feedback,.unsaved-bar .dialog-feedback{position:static;flex:1 1 200px;margin:0;padding:0;border:0;background:none;box-shadow:none;font-weight:600}
 dialog h2{font-weight:700;font-size:20px;line-height:28px;margin:0;letter-spacing:-.01em}
 .dialog-top>h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dialog-top>.icon-button{margin-left:auto}
@@ -838,6 +848,17 @@ summary>h3{display:inline;margin:0}
 .keys-table{width:100%;border-collapse:collapse;font-size:13px}
 .keys-table td{padding:3px 8px 3px 0;vertical-align:top}
 .keys-table td:first-child{white-space:nowrap;font-weight:600;color:var(--preview)}
+.keys-table kbd{display:inline-block;padding:1px 6px;border:1px solid var(--border-strong);border-radius:4px;background:var(--surface-2);color:var(--ink);font:600 12px/16px 'Wordlight Sans','Segoe UI',sans-serif}
+/* Every shortcut in one view: four short lists, two beside two, without scrolling on a 1366 × 690 laptop screen. */
+.shortcuts-dialog{width:1180px;max-height:96vh;padding-bottom:14px}
+.shortcuts-dialog .dialog-top{height:48px;margin-bottom:8px}
+.shortcuts-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 32px}
+.shortcuts-grid h3{margin:0 0 2px;font-size:13px;font-weight:700}
+.shortcuts-grid .keys-table td{padding:2px 10px 2px 0;line-height:20px;color:var(--muted)}
+.shortcuts-grid .keys-table strong{font-weight:600;color:var(--ink)}
+.shortcuts-grid .keys-table td:first-child{width:158px}
+.shortcuts-dialog>.small-note{margin:10px 0 0}
+@media(max-width:900px){.shortcuts-grid{grid-template-columns:1fr}}
 .keys-note{margin-top:0}
 .quick-text-list,.backup-list,.readiness-list,.remote-phones{list-style:none;margin:6px 0;padding:0;display:flex;flex-direction:column;gap:6px}
 .quick-text-row,.backup-row,.remote-phones li{display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;background:var(--surface)}
@@ -998,32 +1019,36 @@ summary>h3{display:inline;margin:0}
 .saved-form select{width:auto}
 
 /* Toast & Offline Banner */
-/* Top center, over the empty middle of the tool row, so it never covers a slide or a live control. */
-#toast{position:fixed;top:52px;bottom:auto;left:50%;transform:translate(-50%,-10px);background:var(--surface);color:var(--ink);border:1px solid var(--border-strong);padding:5px 12px;border-radius:8px;font-size:13px;box-shadow:var(--shadow);opacity:0;pointer-events:none;z-index:100;transition:.18s;width:max-content;max-width:min(560px,90vw);line-height:1.45}
+/* In the empty middle of the top bar, two lines at most, so it never covers a slide, a button or the Preview and LIVE
+   headers. Pointing at it keeps it. One that stays until closed is a problem to act on, so it is never cut short. */
+#toast{position:fixed;top:52px;bottom:auto;left:50%;transform:translate(-50%,-10px);background:var(--surface);color:var(--ink);border:1px solid var(--border-strong);padding:4px 12px;border-radius:8px;font-size:13px;box-shadow:var(--shadow);opacity:0;pointer-events:none;z-index:100;transition:.18s;width:max-content;max-width:min(560px,90vw);line-height:1.35;white-space:normal;overflow-wrap:anywhere}
 body.studio-offline #toast{top:96px}
 #toast.visible{opacity:1;transform:translate(-50%,0)}
-/* Centered between Quick jump and the Timer, which sit left and right of the window's middle, and narrow enough to cover
-   neither, since it takes the pointer. Below 1080px there is no room between them, so clicks pass through it. */
-@media(min-width:1080px){body:not(.live-only) #toast{left:58.5%;max-width:min(560px,34vw)}body:not(.live-only) #toast.visible{pointer-events:auto}}
-@media(min-width:1080px) and (max-width:1439px){body:not(.live-only) #toast{max-width:27vw}}
-@media(min-width:1080px) and (max-width:1279px){body:not(.live-only) #toast{left:56%;max-width:26vw}}
-/* One line only, so a long message stays in the tool row, above the Preview and LIVE headers. Pointing at it keeps it and
-   shows it in full. One that stays until closed is a problem to act on, so it is never cut short. */
 @media(min-width:761px){
  #toast:not(.sticky){display:flex;align-items:center;gap:8px}
- #toast:not(.sticky) .toast-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #toast .toast-text{min-width:0}
+ #toast:not(.sticky) .toast-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
  #toast button{flex:none}
- #toast:not(.sticky) .toast-action{margin:-3px 0;padding:2px 9px}
+ #toast:not(.sticky) .toast-action{margin:0;padding:2px 9px}
 }
-/* Live only: centered in the open lane over the Live monitor header, clear of both Live and Next titles and OBS controls. */
-@media(min-width:761px){
- body.live-only #toast{top:6px;left:39%;right:auto;transform:translate(-50%,-8px);padding:4px 12px;max-width:min(520px,35vw);display:flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- /* One line only. The words give way, never the buttons beside them. */
- body.live-only #toast .toast-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
- body.live-only #toast button{flex:none}
- /* A long message shows in full on hover. */
- body.live-only #toast.visible{transform:translate(-50%,0);pointer-events:auto}
- body.live-only.studio-offline #toast{top:50px}
+@media(min-width:1080px){
+ #toast{top:2px;max-width:min(560px,68vw,100vw - 760px)}
+ body.studio-offline #toast{top:46px}
+ body:not(.live-only) #toast{left:calc(50% + 8px)}
+ body:not(.live-only) #toast.visible{pointer-events:auto}
+ /* Live only: over the name of the next slide, beside the Live monitor, so it covers neither its caption nor a control. */
+ body.live-only #toast{top:46px;left:auto;right:16px;transform:translate(0,-8px);max-width:min(560px,32vw - 27px)}
+ body.live-only #toast.visible{transform:none;pointer-events:auto}
+ body.live-only.studio-offline #toast{top:90px}
+ body.live-only #toast:not(.sticky) .toast-text{-webkit-line-clamp:3}
+}
+/* On a narrower screen, between Quick jump and the way back, above the Live monitor's caption. */
+@media(min-width:761px) and (max-width:1079px){
+ body.live-only #toast{top:2px;left:calc(50% - 51px);max-width:min(560px,100vw - 380px)}
+ body.live-only.studio-offline #toast{top:46px}
+}
+@media(min-width:1080px) and (max-width:1279px){
+ body:not(.live-only) #toast{left:calc(50% + 28px);max-width:min(480px,86vw)}
 }
 #toast.sticky{pointer-events:auto;display:flex;align-items:center;gap:12px;padding-right:10px}
 #toast.visible:has(.toast-action){pointer-events:auto}
@@ -1316,7 +1341,7 @@ html.lower-page,html.lower-page body.lower-body,.lower-body #app,.lower-body .ou
 @media(max-width:1279px){.quick-jump kbd,#brandTag{display:none}}
 
 /* ---- Live only: the same live controls, with everything used to prepare hidden ---- */
-body.live-only :is(.topbar,.sidebar,.preview-column,.quick-jump,.setup-menu,[data-action=timer],[data-action=graphics-open],.getting-started,[data-action=send],.deck-mode-toggle,.deck-actions,#bulkBar,.status-bar,#verseNav,.footer-tip,.deck-empty-live .button){display:none}
+body.live-only :is(.topbar,.sidebar,.preview-column,.setup-menu,[data-action=timer],[data-action=graphics-open],.getting-started,[data-action=send],.deck-mode-toggle,.deck-actions,#bulkBar,.status-bar,#verseNav,.footer-tip,.deck-empty-live .button){display:none}
 body.live-only .workspace{grid-template-columns:minmax(0,1fr)}
 body.live-only .live-only-title{display:block;font-size:15px}
 body.live-only .main-heading{margin-bottom:8px}
@@ -1340,6 +1365,10 @@ body.live-only .live-song-bar .button,body.live-only .live-obs-bar .button{paddi
 body.live-only .preview-toolbar{padding:7px;flex:none}
 body.live-only .toolbar-actions .button,body.live-only .standby-select{min-height:50px;font-size:15px}
 body.live-only .standby-select{max-width:220px}
+/* The safety buttons keep their room whatever they say, and Blackout keeps its own while it is not offered, so Next never
+   moves under a finger or the pointer. */
+body.live-only .blackout-toggle[hidden]{display:inline-flex!important;visibility:hidden}
+body.live-only .toolbar-actions :is(#clearTextToggle,#screenToggle){min-width:140px;justify-content:center}
 body.live-only .toolbar-actions .slide-step{flex:1 1 160px;font-size:20px;font-weight:700}
 body.live-only #toolbarNext{background:var(--primary);border-color:var(--primary);color:#fff}
 body.live-only #toolbarNext:hover:not(:disabled){background:var(--primary-hover)}
@@ -1352,12 +1381,13 @@ body.live-only .toolbar-sep:not(.before-send){height:34px;margin:0 8px}
  body.live-only .main{position:relative}
  body.live-only .main-heading{position:absolute;top:8px;right:16px;z-index:2;margin:0}
  body.live-only .live-only-title{display:none}
- body.live-only .next-column>.preview-header{padding-right:172px}
+ body.live-only .next-column>.preview-header{padding-right:320px}
  body.live-only .main .preview-column{padding-bottom:0}
  body.live-only .main .stage-column>.stage-frame,body.live-only .main .stage-column>.stage-wrap,body.live-only .main .live-row>.stage-wrap{align-self:flex-start;margin:0}
  body.live-only .next-column{display:flex}
  body.live-only .live-context{flex:0 1 auto;min-height:0;overflow:auto}
 }
+@media(min-width:1080px) and (max-width:1279px){body.live-only .next-column>.preview-header{padding-right:262px}}
 @media(min-width:1080px) and (max-height:900px){body.live-only{--live-width:min(calc((100vh - 337px) * 16 / 9),68vw)}}
 @media(min-width:1080px) and (max-height:720px){
  body.live-only{--live-width:min(calc((100vh - 268px) * 16 / 9),68vw)}
@@ -1441,6 +1471,7 @@ body.live-only .toolbar-sep:not(.before-send){height:34px;margin:0 8px}
  .deck-actions .quiet-danger{margin-left:auto}
  dialog{padding:0 16px 18px}
  .dialog-top{margin:0 -16px 12px;padding:0 10px 0 16px}
+ .unsaved-bar{margin:-12px -16px 12px;padding:10px 16px}
  .picker-body,.timer-live,.timer-row,.graphics-layout{grid-template-columns:minmax(0,1fr)}
  .graphics-side{position:static}
  .graphics-grid,.graphics-grid.five{grid-template-columns:repeat(2,minmax(0,1fr))}

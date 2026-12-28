@@ -3,6 +3,8 @@
 import {qrSvg} from './qr.mjs';
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let dialog,status=null,note='',refreshTimer;
+const DIALOG_HEAD='<div class="dialog-top"><span class="eyebrow">PHONE REMOTE</span><button class="icon-button" data-remote="close" aria-label="Close phone remote">×</button></div>'+
+ '<h2 id="remoteTitle" tabindex="-1">Phone remote</h2>';
 
 async function call(path,body){
  const r=await fetch(path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -22,14 +24,19 @@ function stateText(){
  if(!status.running)return 'Starting…';
  return 'On. '+(status.phones===1?'1 phone connected.':status.phones+' phones connected.');
 }
+// The control that has the focus, in a way that finds it again once the window is drawn again.
+function focusKey(){
+ const at=document.activeElement;if(at===dialog)return '';
+ return at.id?'#'+at.id:at.dataset.remote?'[data-remote="'+at.dataset.remote+'"]'+(at.dataset.id?'[data-id="'+CSS.escape(at.dataset.id)+'"]':''):at.tagName==='SUMMARY'?'summary':'';
+}
 function render(){
  if(!dialog?.open)return;
+ const inside=dialog.contains(document.activeElement),same=inside?focusKey():'';
  // Keep anything typed in the password fields across the periodic refresh.
  const typed=[dialog.querySelector('#remotePassword')?.value||'',dialog.querySelector('#remotePassword2')?.value||''];
  const on=status?.enabled&&status?.running;
  const urls=on?status.urls:[];
- dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">PHONE REMOTE</span><button class="icon-button" data-remote="close" aria-label="Close phone remote">×</button></div>'+
- '<h2 id="remoteTitle">Phone remote</h2>'+
+ dialog.innerHTML=DIALOG_HEAD+
  '<p class="remote-state" role="status">'+e(stateText())+'</p>'+
  '<p class="small-note">A phone on the same Wi-Fi can look up Bible verses and songs, move slides, hide the screen and run the timer. No account is needed. Anyone with the address and the password can control the screen.</p>'+
  (status?'<div class="remote-section"><label class="label" for="remotePassword">'+(status.hasPassword?'New password':'Password')+'</label><div class="field-row"><input class="input" id="remotePassword" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="At least 8 characters"><input class="input" id="remotePassword2" type="password" autocomplete="new-password" maxlength="128" placeholder="Type it again" aria-label="Type the password again"></div>'+
@@ -46,6 +53,8 @@ function render(){
  (note?'<p class="dialog-feedback" role="alert">'+e(note)+'</p>':'');
  const fields=[dialog.querySelector('#remotePassword'),dialog.querySelector('#remotePassword2')];
  if(fields[0]){fields[0].value=typed[0];fields[1].value=typed[1];}
+ // Back on the same control, or on the title if it has gone.
+ if(inside)(same&&dialog.querySelector(same)||dialog.querySelector('h2')).focus({preventScroll:true});
 }
 // "5 min ago", "2 h ago", or the day.
 function when(time){const m=Math.round((Date.now()-time)/60000);return !time?'not yet':m<1?'just now':m<60?m+' min ago':m<24*60?Math.round(m/60)+' h ago':new Date(time).toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'});}
@@ -73,7 +82,8 @@ export function openPhoneRemote(){
   dialog.addEventListener('click',ev=>{const b=ev.target.closest('[data-remote]');if(b)act(b.dataset.remote,b);});
   dialog.addEventListener('close',()=>{clearInterval(refreshTimer);note='';});
  }
- note='';dialog.innerHTML='<p class="small-note">Loading…</p>';
+ // The title is there before the window opens, so the focus starts on it (in a password box the refresh below would wait).
+ note='';dialog.innerHTML=DIALOG_HEAD+'<p class="small-note">Loading…</p>';
  if(!dialog.open)dialog.showModal();
  refresh();
  // While the dialog is open, the connected-phone count and addresses are refreshed every 5 s from this computer.

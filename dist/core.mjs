@@ -215,9 +215,12 @@ const SAME_PART={
 };
 const partTimes=new WeakMap();
 const changedAt=(live,part)=>partTimes.get(live)?.[part]??Number(live?.updated||0);
-// Call for every new live screen, with the one it replaces.
-export function noteLive(prev,next){
- if(next!==prev)partTimes.set(next,Object.fromEntries(Object.entries(SAME_PART).map(([part,same])=>[part,same(prev,next)?changedAt(prev,part):Number(next.updated||0)])));
+export const screenChangedAt=live=>changedAt(live,'screen');
+// Call for every new live screen, with the one it replaces, and the op that made it if there is one. A Hide counts as a change
+// of the screen even when it was hidden already, so a Show pressed before it and only here now is refused.
+export function noteLive(prev,next,op=null){
+ const hides=op?.blank===true||op?.clearText===true;
+ if(next!==prev)partTimes.set(next,Object.fromEntries(Object.entries(SAME_PART).map(([part,same])=>[part,same(prev,next)&&!(hides&&part==='screen')?changedAt(prev,part):Number(next.updated||0)])));
  return next;
 }
 // Whether these parts are still as they were on the copy of the screen numbered `base`.

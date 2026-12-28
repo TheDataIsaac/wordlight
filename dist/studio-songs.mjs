@@ -89,10 +89,13 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
  const rows=state.items.map((s,i)=>{
   const divider=i===possibleFrom?'<div class="song-group-label small-note">Possible matches · check words first</div>':'';
   const sendClass=isApproximate(s)?'button sm ghost-sm':'button sm';
-  const active=selectedId===s.id||(highlightIndex===i&&view==='split');
+  // active is the song in the preview; kb-active is the row the arrow keys are on, which Enter acts on. #songQuery
+  // points at the row's id with aria-activedescendant.
+  const kb=highlightIndex===i,marks=(selectedId===s.id?' active':'')+(kb?' kb-active':'');
+  const row='<button type="button" class="song-row'+marks+'" id="song-opt-'+i+'" role="option" aria-selected="'+kb+'" data-action="song-peek" data-song-index="'+i+'" data-song-id="'+esc(s.id)+'" title="Click to preview. Double-click to send to screen.">';
   if(view==='cards'){
-   return divider+'<div class="song-hit song-card'+(active?' active':'')+'">'+
-    '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
+   return divider+'<div class="song-hit song-card'+marks+'" data-song-id="'+esc(s.id)+'">'+
+    row+
      '<div class="song-card-top"><span class="song-card-title">'+highlightText(s.name,q)+'</span><small class="song-card-meta">'+songMeta(s)+'</small></div>'+
      cardSnippet(s,q)+
     '</button>'+
@@ -102,8 +105,8 @@ export function songResultsMarkup({state,view,selectedId,highlightIndex,button})
    '</div>';
   }
   const snippetHtml=s.line?(matchBadge(s)+(s.section?esc(s.section)+': ':'')+highlightText(s.line,q)):(s.preview?.first?(matchBadge(s)+highlightText(s.preview.first,q)):'');
-  return divider+'<div class="song-hit song-compact'+(active?' active':'')+'">'+
-   '<button type="button" class="song-row'+(active?' active':'')+'" data-action="song-peek" data-song-index="'+i+'" title="Click to preview. Double-click to send to screen.">'+
+  return divider+'<div class="song-hit song-compact'+marks+'" data-song-id="'+esc(s.id)+'">'+
+   row+
     '<span>'+highlightText(s.name,q)+'</span><small>'+songMeta(s)+'</small>'+(snippetHtml?'<em>'+snippetHtml+'</em>':'')+
    '</button>'+
    '<button type="button" class="button sm" data-action="song-keep" data-song-index="'+i+'" title="Add as its own item in this show" aria-label="Add '+esc(s.name)+' to this show">+ Item</button>'+

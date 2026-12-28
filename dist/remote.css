@@ -56,14 +56,13 @@ button.blocked{border-style:dashed;border-color:var(--warn);font-weight:600}
 .connection.ok::before,.connection.bad::before{content:'';display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--ok);vertical-align:1px}
 .connection.bad{color:var(--warn)}
 .connection.bad::before{background:var(--warn)}
-/* Shorter than 44px to sit in the bar; the ::after widens what a thumb can hit. */
-.theme-toggle{position:relative;flex-shrink:0;min-height:36px;min-width:44px;padding:0 8px;font-size:13px;font-weight:500;color:var(--text-2)}
-.theme-toggle::after{content:'';position:absolute;inset:-5px 0}
+/* A full 44px, which still fits inside the 49px bar. */
+.theme-toggle{flex-shrink:0;min-height:44px;min-width:44px;padding:0 8px;font-size:13px;font-weight:500;color:var(--text-2)}
 #signOut{flex-shrink:0;padding:0;font-size:13px}
 @media(max-width:389px){.brand span{display:none}}
 /* While the connection is down its message matters more than the REMOTE tag. */
 @media(max-width:440px){.bar:has(.connection.bad) .brand span{display:none}}
-@media(max-width:340px){.connection{font-size:12px}}
+@media(max-width:340px){.bar{gap:6px}.connection{font-size:12px}.theme-toggle{padding:0 6px}}
 
 main{padding:12px var(--gutter)}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px}
@@ -151,7 +150,7 @@ textarea{padding:10px 12px;resize:vertical}
 .version-row label{margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chips:empty{display:none}
-.chips button{padding:0 12px;font-size:13px;max-width:100%}
+.chips button{min-width:44px;padding:0 12px;font-size:13px;max-width:100%}
 .chips button[aria-pressed="true"]{background:var(--pick-soft);border-color:var(--pick)}
 .preview{margin-top:10px;max-height:34vh;overflow:auto}
 .preview:empty{display:none}
@@ -231,13 +230,12 @@ textarea{padding:10px 12px;resize:vertical}
 
 /* Text on screen: kept short, so Send to live shows above Previous and Next as soon as More opens, even
    with the standby row on the live card. The saved texts wrap, so none is cut off at the edge: the six that come with
-   Wordlight take two rows. They look 36px tall, and each ::after makes the tap area taller without overlapping the next row. */
+   Wordlight take two rows. */
 .text-card{padding:10px 12px}
 .text-card h2{margin-top:0}
 .text-card label{margin:4px 0 2px}
 .text-card .chips{gap:6px;margin:0}
-.text-card .chips button{position:relative;min-height:36px;padding:0 11px;font-size:13px}
-.text-card .chips button::after{content:'';position:absolute;inset:-3px}
+.text-card .chips button{padding:0 11px}
 #textBody{display:block;min-height:54px;padding:4px 12px;line-height:22px}
 .text-hint{margin:4px 0 0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #textForm .wide{margin-top:8px}

@@ -233,6 +233,16 @@ test('Wordlight stops and starts again: the studio says so, and a Hide pressed m
  await until("document.querySelector('#liveTally').textContent==='HIDDEN'&&!document.querySelector('#offlineBanner')",'the studio to be back');
  await until("document.querySelector('#toast').textContent==='The screen is hidden.'",'the good news');
 });
+test('A press that gives up a Hide while Wordlight is stopped takes the retrying message away',{skip},async()=>{
+ await studio();
+ server.kill();await new Promise(r=>server.exitCode!==null||server.signalCode?r():server.once('exit',r));
+ await until("document.querySelector('#liveTally').textContent==='LAST KNOWN'",'LAST KNOWN');
+ await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await until("document.querySelector('#offlineBanner')!==null",'the banner');
+ await hold('ArrowRight');const shown="document.querySelector('#toast.visible')?.textContent||''";await until("!/retrying/.test("+shown+")",'the message to go');
+ await startServer();await until("!document.querySelector('#offlineBanner')",'the studio to be back');await wait(500);
+ assert.doesNotMatch(await run(shown),/retrying/);assert.equal((await live()).blank,false);
+});
 // Changes to the screen that match are lost on the way until window.lose is off; everything else works.
 const lossy=()=>run("window.lose=true;{const f=fetch;window.fetch=async(u,o)=>{if(lose&&o?.body?.includes?.('\"blank\":true'))throw new TypeError('Failed to fetch');return f(u,o);};}");
 test('A Hide that got no answer never covers a slide sent since, or one the operator asked for afterwards',{skip},async()=>{
@@ -363,6 +373,39 @@ test('A timer or lower third changed meanwhile does not stop a Hide that is bein
  await run('lose=false');await until(async()=>(await live()).blank,'the hide to arrive');
  const now=await live();assert.deepEqual([now.index,now.timer.visible],[0,true],'nothing else is touched');
  await until("document.querySelector('#toast').textContent==='The screen is hidden.'",'the good news');
+});
+test('A clicker press on the last slide does not stop a Hide that is being tried again',{skip},async()=>{
+ await studio();const last=(await live()).slides.length-1;await post({liveOp:{index:last},base:(await live()).updated});await until("document.querySelector('#liveStage').innerText.includes('Words "+(last+1)+"')",'the last slide');
+ await lossy();await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await hold('PageDown');await wait(300);await run('lose=false');await until(async()=>(await live()).blank,'the hide to arrive');assert.equal((await live()).index,last);
+});
+test('Nor does it while the answer to the slide before is still on its way',{skip},async()=>{
+ await studio();const last=(await live()).slides.length-1;await post({liveOp:{index:last-1},base:(await live()).updated});await until("document.querySelector('#liveStage').innerText.includes('Words "+last+"')",'the slide before the last');
+ await run("{const f=window.fetch;let n=0;window.fetch=async(u,o)=>{const r=await f(u,o);if(o?.method==='POST'&&/api\\/state/.test(String(u))&&/\"index\"/.test(String(o.body))&&!n++)await new Promise(done=>window.answer=done);return r;};}");
+ await hold('PageDown');await until("window.answer&&document.querySelector('#liveStage').innerText.includes('Words "+(last+1)+"')",'the last slide, not answered yet');
+ await lossy();await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+ await hold('PageDown');await wait(200);await run('answer()');await wait(200);await run('lose=false');await until(async()=>(await live()).blank,'the hide to arrive');assert.equal((await live()).index,last);
+});
+test('A card or a clicker press from before a Hide that is being tried again does not go up after it',{skip},async()=>{
+ const card=n=>run("document.querySelectorAll('#deck [data-live-index]')["+n+"].click()");
+ for(const [name,first,then,left] of [['a card behind a step',()=>hold('PageDown'),()=>card(4),1],['a step behind a card',()=>card(4),()=>hold('PageDown'),4]]){
+  await studio();await run("document.querySelector('#deckModeLive').click();document.activeElement?.blur()");await until("document.querySelectorAll('#deck [data-live-index]').length>5",'the slides on screen');
+  await run("window.answer=null;{const f=window.fetch;let n=0;window.fetch=async(u,o)=>{const r=await f(u,o);if(o?.method==='POST'&&/api\\/state/.test(String(u))&&/\"index\"/.test(String(o.body))&&!n++)await new Promise(done=>window.answer=done);return r;};}");
+  await first();await until("window.answer&&document.querySelector('#liveStage').innerText.includes('Words "+(left+1)+"')",name+': the first, not answered yet');await then();await wait(80);
+  await run("document.activeElement?.blur()");await lossy();await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+  await hold('Tab');await wait(60);await run('answer()');await wait(250);await run('lose=false');await until(async()=>(await live()).blank,name+': the hide to arrive');assert.equal((await live()).index,left,name);
+ }
+});
+test('What is pressed after a Hide that is being tried again does not bring back what was asked for before it',{skip},async()=>{
+ // Slide 2 is up with its answer out, slide 5 waits behind it, and then the Hide.
+ for(const [name,after,index,blank] of [['a lower third',()=>run("document.querySelector('#lowerSwitch').click()"),1,true],['a clicker press',()=>hold('PageDown'),2,false],['a card',()=>run("document.querySelectorAll('#deck [data-live-index]')[7].click()"),7,false]]){
+  await studio();await run("document.querySelector('#deckModeLive').click();document.activeElement?.blur()");await until("document.querySelectorAll('#deck [data-live-index]').length>8",'the slides on screen');
+  await run("window.answer=null;window.shown=[];new MutationObserver(()=>{const t=/Words \\d+/.exec(document.querySelector('#liveStage').innerText)?.[0];if(t&&shown.at(-1)!==t)shown.push(t);}).observe(document.querySelector('#liveStage'),{childList:true,subtree:true,characterData:true});{const f=window.fetch;let n=0;window.fetch=async(u,o)=>{const r=await f(u,o);if(o?.method==='POST'&&/api\\/state/.test(String(u))&&/\"index\"/.test(String(o.body))&&!n++)await new Promise(done=>window.answer=done);return r;};}");
+  await hold('PageDown');await until("window.answer&&document.querySelector('#liveStage').innerText.includes('Words 2')",name+': the step, not answered yet');await run("document.querySelectorAll('#deck [data-live-index]')[4].click();document.activeElement?.blur()");
+  await lossy();await hold('b');await until("/^Hide not confirmed yet/.test(document.querySelector('#toast').textContent)",'the warning');
+  await after();await wait(100);if(blank)assert.match(await run("document.querySelector('#toast.visible')?.textContent||'no message'"),/^Hide not confirmed yet/,'the warning stays');await run('answer()');await wait(400);await run('lose=false');
+  await until(async()=>{const x=await live();return x.blank===blank&&x.index===index;},name+': '+(blank?'the hide':'slide '+(index+1)));await wait(200);const x=await live();assert.deepEqual([name,x.index,x.blank],[name,index,blank]);assert.ok(!(await run('shown')).includes('Words 5'),name+': '+await run('shown.join()'));
+ }
 });
 test('Clear words goes in front of everything that is stuck, and is tried again when it gets no answer',{skip},async()=>{
  await studio();

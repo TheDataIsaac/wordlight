@@ -4,6 +4,7 @@ import {VERSE_COUNTS,verseCount,chapterCount} from './dist/versification.mjs';
 import {BIBLE_BOOKS,parseReference} from './dist/reference.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,sectionOf,readRecent,rememberRecent,RECENT_KEY} from './dist/picker.mjs';
 import {cleanCode,readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,describeViewers,cleanViewers,BRIDGE_KEY} from './dist/bridge.mjs';
+import {oneTypo,matchesWithTypo,commandRows,footerFor,resultKey} from './dist/palette.mjs';
 class MemoryStorage{constructor(){this.v=new Map();}getItem(k){return this.v.get(k)??null;}setItem(k,v){this.v.set(k,String(v));}removeItem(k){this.v.delete(k);}}
 test('The verse table covers the 66-book KJV canon and agrees with the book catalogue',()=>{
  const counts=Object.values(VERSE_COUNTS);
@@ -75,4 +76,27 @@ test('Bridge client: pairing codes, outcomes, and resend only when this screen i
  assert.deepEqual(ok.viewers,{output:1,lower:1,graphics:0},'an older companion without a graphics count still works');
  assert.deepEqual(cleanViewers({output:-1,lower:'3',graphics:1.5,studio:4}),{output:0,lower:0,graphics:0},'bad counts read as 0; studio tabs are not outputs');
  assert.equal(describeViewers(undefined),'no output pages connected');
+});
+test('Quick jump forgives one slip in a longer word, and nothing more',()=>{
+ for(const [typed,word] of [['seromn','sermon'],['welcmoe','welcome'],['timre','timer'],['hdie','hide'],['sermn','sermon'],['sermonn','sermon'],['sarmon','sermon'],['ermon','sermon']])assert.equal(oneTypo(typed,word),true,typed);
+ for(const [typed,word] of [['sermon','sermon'],['hire','hide'],['hid','hide'],['sremno','sermon'],['srmo','sermon'],['black','clock']])assert.equal(oneTypo(typed,word),false,typed);
+ assert.equal(matchesWithTypo(['seromn'],'Sermon: Grace'),true);assert.equal(matchesWithTypo(['seromn','grace'],'Sermon: Grace'),true);
+ assert.equal(matchesWithTypo(['seromn','peace'],'Sermon: Grace'),false);assert.equal(matchesWithTypo(['12345'],'12346'),false,'numbers must be right');assert.equal(matchesWithTypo([],'Sermon'),false);
+});
+test('Quick jump commands: > lists them, a short name gives only its own, and >b is never Blackout',()=>{
+ const ran=[],cmd=title=>({title,detail:'About '+title,run:()=>ran.push(title)});
+ const commands=['Bible','Songs','Next item','Previous item','Next Bible version','Live only','Keyboard shortcuts'].map(cmd),actions=[cmd('Blackout (solid black)'),cmd('Timer'),cmd('Songs')];
+ const titles=(query,c=commands)=>commandRows(query,c,actions).map(r=>r.title);
+ assert.deepEqual(titles('>'),[...commands.map(c=>c.title),'Blackout (solid black)','Timer'],'an action already listed as a command is not listed twice');
+ for(const [query,title] of [['>b','Bible'],['>s','Songs'],['>n','Next item'],['>p','Previous item'],['>v','Next Bible version'],['>l','Live only'],['>?','Keyboard shortcuts'],['> B','Bible']])assert.deepEqual(titles(query),[title],query);
+ assert.deepEqual(titles('>b',null),[],'without that command there is no near miss');assert.deepEqual(titles('>tim'),['Timer']);
+ // A registry entry with label, description and its own alias.
+ const [own]=commandRows('>x',[{id:'x',label:'Example',description:'Its words',alias:'x',run:()=>ran.push('x')}],[]);assert.deepEqual([own.title,own.detail],['Example','Its words']);
+ assert.deepEqual(ran,[],'listing runs nothing');own.run();assert.deepEqual(ran,['x']);
+ assert.equal(commandRows('>blackout',commands,actions)[0].live,'change','a command that changes the screen says so');
+});
+test('Quick jump footer says what Enter does, in Live only and for a close match; the highlight follows the row itself',()=>{
+ assert.match(footerFor({kind:'bible',send:true}),/Enter preview · Shift\+Enter send live/);assert.equal(footerFor({kind:'bible',send:true},true),'↑↓ move · Enter preview in Studio · Shift+Enter send live · Esc close');
+ assert.match(footerFor({kind:'quick',live:'send'},true),/sends live now/);assert.doesNotMatch(footerFor({kind:'item',send:true,fuzzy:true},true),/send live/);assert.match(footerFor({kind:'action',live:'change',fuzzy:true}),/Shift\+Enter does nothing/);
+ assert.notEqual(resultKey({kind:'item',id:'a',title:'Welcome'}),resultKey({kind:'item',id:'b',title:'Welcome'}));assert.equal(resultKey(undefined),'');
 });

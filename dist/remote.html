@@ -64,10 +64,10 @@
  </section>
 
  <section id="panel-songs" class="card" role="tabpanel" aria-labelledby="tab-songs" hidden>
-  <div class="song-search-wrap">
+  <form id="songSearchForm" class="song-search-wrap" role="search">
    <input id="songSearch" type="search" aria-label="Search songs" placeholder="Search title, lyrics, or what you hear" autocomplete="off" enterkeyhint="search" maxlength="100">
    <button id="songClear" class="song-clear" type="button" aria-label="Clear search" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-  </div>
+  </form>
   <div id="recentSongs" class="chips" aria-label="Songs opened recently"></div>
   <ol id="songResults" class="slides"></ol>
   <div id="songDetail" hidden>

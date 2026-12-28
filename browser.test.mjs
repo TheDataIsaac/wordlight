@@ -17,9 +17,11 @@ let dir,server,chrome,socket,nextId=0;const waiting=new Map(),pageErrors=[];
 
 function cdp(method,params={}){const id=++nextId;socket.send(JSON.stringify({id,method,params}));return new Promise((resolve,reject)=>waiting.set(id,{resolve,reject}));}
 async function run(expression){const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;}
-async function until(expression,what){for(let i=0;i<400;i++){if(await run(expression))return;await wait(50);}assert.fail('Timed out waiting for '+what);}
+// What the studio shows when a wait runs out, so a rare failure can be explained from the log alone.
+const SEEN="JSON.stringify({toast:document.querySelector('#toast')?.innerText,box:document.querySelector('#referenceLookup')?.value,status:document.querySelector('#lookupStatus')?.textContent,version:document.querySelector('#lookupTranslation')?.value,preview:document.querySelector('#preview')?.innerText.slice(0,80),focus:document.activeElement?.id||document.activeElement?.tagName,page:location.pathname})";
+async function until(expression,what){for(let i=0;i<400;i++){if(await run(expression))return;await wait(50);}assert.fail('Timed out waiting for '+what+': '+await run(SEEN).catch(err=>err.message));}
 async function key(name,{code=name,text,modifiers=0}={}){
- const keyCode={Enter:13,PageUp:33,PageDown:34,ArrowLeft:37,ArrowRight:39,' ':32,Escape:27,k:75}[name]||0;
+ const keyCode={Enter:13,PageUp:33,PageDown:34,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40,' ':32,Escape:27,F2:113,k:75}[name]||0;
  await cdp('Input.dispatchKeyEvent',{type:text?'keyDown':'rawKeyDown',key:name,code,text,modifiers,windowsVirtualKeyCode:keyCode});
  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,modifiers,windowsVirtualKeyCode:keyCode});
 }
@@ -91,7 +93,7 @@ test('A second tab does not lose shows: the first tab follows it instead of repl
  await clickOn('#setupMenu>summary');await clickOn('[data-action=settings-open]');await run("document.querySelector('#settingsDialog').close()");
  await run("document.querySelector('#sessionTitle').value='Edited in the old tab';document.querySelector('#sessionTitle').dispatchEvent(new Event('input',{bubbles:true}))");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.id==='second-tab-show'))&&(document.querySelector('#toast').textContent.includes('Another Wordlight tab')||true)",'the show to stay');
- await wait(1200);
+ await wait(1200);await until("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.some(x=>x.draft.title==='Edited in the old tab'))",'this tab\u2019s edit to be saved');
  assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.length)"),shows+1,'the other tab\u2019s show was kept, with no copy made');
  assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.library.shows.filter(x=>x.draft.title==='Edited in the old tab').length)"),1,'this tab\u2019s edit is in the show itself');
 });
@@ -188,6 +190,8 @@ test('Timer Start uses the typed minutes and puts the timer on screen; Reset use
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.timer.running)",'the timer running again');
  await run("document.querySelector('[data-action=timer-apply]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.timer.running&&s.live.timer.valueMs===600000)",'Set new time resetting the running timer to paused');
+ // The window is drawn again when that press is answered; the overlay is still on, so the button says Hide.
+ await wait(300);await until("document.querySelector('[data-action=timer-hide]')!==null",'the Hide overlay button');
  await run("document.querySelector('[data-action=timer-hide]')?.click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.timer.visible)",'the timer hidden again');
  await run("document.querySelector('#timerDialog').close()");
@@ -359,7 +363,7 @@ test('A song with no section names shows where each part starts, in the deck, th
  await run("document.querySelector('#songTitle').value='No Names';document.querySelector('#songLyrics').value='A one\\nA two\\nA three\\nA four\\n\\nB one\\nB two\\nB three\\nB four'");
  await run("document.querySelector('[data-action=song-editor-save]').click()");await until("document.querySelectorAll('#deck .slide-card').length===4",'four slides');
  assert.deepEqual(await run("[...document.querySelectorAll('#deck .slide-card')].map(c=>c.querySelector('.group-name')?.textContent||'')"),['Part 1','','Part 2','']);
- await run("document.querySelector('[data-action=send]').click()");await until("document.querySelectorAll('#liveSongBar [data-action=song-live-jump]').length===2",'a live button for each part');
+ await run("document.querySelector('[data-action=send]').click()");await until("document.querySelectorAll('#liveSongBar [data-action=song-live-jump]').length===2&&document.querySelector('#liveSongBar').textContent.includes('A one')",'a live button for each part of this song');
  assert.deepEqual(await run("[...document.querySelectorAll('#liveSongBar [data-action=song-live-jump]')].map(b=>b.textContent)"),['1A one','2B one']);
  await run('document.activeElement.blur()');await key('2',{code:'Digit2',text:'2'});
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index].text==='B one\\nB two')",'the 2 key to reach part 2');
@@ -583,10 +587,13 @@ test('The timer counts down to a time of day, warns the operator in amber, and t
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.timer.mode==='until'&&s.live.timer.targetAt>0&&s.live.timer.overrun&&s.live.timer.warnMs===600000)",'the time-of-day timer on air');
  await until("document.querySelector('#timerReadout')?.classList.contains('warning')",'the amber readout');
  await until("/^0[23]:[0-9][0-9]$/.test(document.querySelector('#timerReadout').textContent)",'about three minutes left');
+ await until("document.querySelector('[data-action=timer-show]')!==null",'the Show overlay button');
  await run("document.querySelector('[data-action=timer-show]').click()");
  await until("document.querySelector('#liveStage .timer-overlay')!==null",'the overlay in the live view');
  assert.equal(await run("document.querySelector('#liveStage .timer-overlay').classList.contains('warning')"),false,'no amber on the audience output');
  assert.match(await run("document.querySelector('#timerStatus').textContent"),/^Counting to \d\d:\d\d/);
+ // The overlay shows as soon as the companion has it; the button follows when this press is answered.
+ await until("document.querySelector('[data-action=timer-hide]')!==null",'the Hide overlay button');
  await run("document.querySelector('[data-action=timer-hide]').click()");await run("document.querySelector('#timerDialog').close()");
  assert.deepEqual(pageErrors,[],'no script error in the page');
 });
@@ -715,7 +722,7 @@ test('Pictures become slides that show the picture, can fill the screen, and can
  await until("document.querySelector('#preview .text-picture')!==null",'the picture in the preview');
  assert.equal(await run("document.querySelector('#preview .text-picture').classList.contains('fit-contain')"),true,'the whole picture by default');
  assert.deepEqual(await run("(()=>{const img=document.querySelector('#preview .text-picture');return {inCanvas:img.parentElement.classList.contains('stage-canvas'),hasClass:img.parentElement.classList.contains('has-picture'),w:img.offsetWidth,h:img.offsetHeight};})()"),{inCanvas:true,hasClass:true,w:1920,h:1080},'picture fills the 1920x1080 canvas, not inset inside stage-inner');
- assert.match(await run("document.querySelector('#toast').textContent"),/Picture added as a slide/);
+ await until("document.querySelector('#toast').textContent.includes('Picture added as a slide')",'the message that it was added');
  await until("document.querySelector('#textImageFit')!==null",'the picture controls');
  await run("{const s=document.querySelector('#textImageFit');s.value='cover';s.dispatchEvent(new Event('change',{bubbles:true}));}");
  await until("document.querySelector('#preview .text-picture.fit-cover')!==null",'fill the screen');
@@ -1051,6 +1058,7 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  // Hiding the screen and pressing → steps the verse while keeping the screen hidden.
  await run("document.querySelector('[data-action=blank]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank===true)",'screen hidden');
+ await until("document.querySelector('#screenToggle').textContent==='Show screen'",'the studio to have the hidden screen too');
  await clickOn('#toolbarNext');
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='Sample verse 19'&&s.live.blank===true)",'verse step stays hidden');
  await run("document.querySelector('[data-action=blank]').click()");
@@ -1070,7 +1078,7 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  assert.equal((await liveState()).text,'Sample verse 19','typing in Bible box lets ArrowLeft edit text instead of stepping Live');
  assert.equal(await run("document.querySelector('#referenceLookup').selectionStart"),2,'ArrowLeft moved the text cursor');
 
- // A mixed deck (text slide + Bible verse) stops at its last slide instead of replacing the whole deck with a new verse.
+ // A mixed deck (text slide + Bible verse) goes on to the next verse from its last slide, whatever comes before the verse.
  await run("document.querySelector('[data-tab=slides]').click()");
  await run("document.querySelector('[data-action=new-text]').click()");
  await until("document.querySelector('#textHeading')!==null",'text slide editor');
@@ -1082,16 +1090,19 @@ test('Left and Right arrows step Live from search boxes, dropdowns and across Bi
  await until("document.querySelector('#preview').innerText.includes('Sample verse 14')",'verse selected in mixed deck');
  await run("document.querySelector('[data-action=send]').click()");
  await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides.length===2&&s.live.index===1&&s.live.slides[1]?.text==='Sample verse 14')",'mixed deck live on its last slide');
- assert.equal(await run("document.querySelector('#toolbarNext').disabled"),true,'mixed deck disables Next at its last slide');
- await key('ArrowRight');await wait(250);
- assert.deepEqual(await run("fetch('/api/state').then(r=>r.json()).then(s=>({len:s.live.slides.length,index:s.live.index,text:s.live.slides[s.live.index]?.text}))"),{len:2,index:1,text:'Sample verse 14'},'ArrowRight at end of mixed deck keeps the mixed deck intact');
+ assert.equal(await run("document.querySelector('#toolbarNext').disabled"),false,'Next goes on from a verse at the end of a mixed deck');
+ const onVerse=text=>until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.text==='"+text+"')",text+' on screen');
+ // Back from the verse is the verse before it, never the text slide in front of it.
+ await key('ArrowLeft');await onVerse('Sample verse 13');
+ await run("document.querySelector('[data-action=send]').click()");await onVerse('Sample verse 14');
+ await key('ArrowRight');await onVerse('Sample verse 15');
 
  // 2. Song search preview-only Enter vs Shift+Enter, dropdowns, empty box, Escape, and Preview vs Live side arrows.
  await searchFor('first unique');
  await key('Enter');
  await until("document.querySelector('#preview').innerText.includes('First unique')",'song previewed');
  await key('ArrowLeft');await wait(250);
- assert.equal((await liveState()).text,'Sample verse 14','preview-only song Enter keeps ArrowLeft for editing');
+ assert.equal((await liveState()).text,'Sample verse 15','preview-only song Enter keeps ArrowLeft for editing');
  await searchFor('first unique');
  await key('Enter',{modifiers:SHIFT});
  await until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes('First unique'))",'song sent to live');
@@ -1209,17 +1220,492 @@ test('The message after a send names what was sent, even when the next item is o
  assert.equal(await run(visible),true,'kept while pointed at');
  await point(5,900);
  await until('!('+visible+')','the message to go');
- // A long message, with or without a button, stays on one line in the tool row and covers nothing that can be clicked.
+ // A long message, with or without a button, takes two lines at most and covers nothing that can be clicked. One of a
+ // hundred letters is shown whole; only an extreme one is cut, and it shows in full when pointed at.
  for(const [width,height] of [[1366,690],[1100,700],[1440,900],[1600,1000]]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});await wait(150);
-  for(const action of [false,true]){
-   const place=await run("(()=>{const box=document.querySelector('#toast'),said=document.createElement('span');said.className='toast-text';said.textContent='A very long song title '.repeat(8)+'is now on screen.';box.replaceChildren(said);if("+action+"){const b=document.createElement('button');b.className='toast-action';b.textContent='Show it now';box.append(b);}box.style.transition='none';box.classList.add('visible');const r=box.getBoundingClientRect(),x=r.x+20,y=r.y+r.height/2;const out={bottom:r.bottom,headers:Math.min(...[...document.querySelectorAll('.preview-header,#previewPrev,#previewNext')].filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect().top)),lines:said.getClientRects().length,cut:said.scrollWidth>said.clientWidth,hit:!!document.elementFromPoint(x,y)?.closest('#toast'),covered:[...document.querySelectorAll('button,summary,.preview-header')].filter(e=>!box.contains(e)&&e.checkVisibility()).filter(e=>{const q=e.getBoundingClientRect();return q.width&&q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top;}).map(e=>e.id||e.dataset.action||e.className)};box.classList.remove('visible');box.style.transition='';return out;})()");
-   const where=width+'x'+height+(action?' with a button':'');
+  for(const [action,times] of [[false,4],[true,4],[false,8],[true,8]]){
+   const place=await run("(()=>{const box=document.querySelector('#toast'),said=document.createElement('span');said.className='toast-text';said.textContent='A very long song title '.repeat("+times+")+'is now on screen.';box.replaceChildren(said);if("+action+"){const b=document.createElement('button');b.className='toast-action';b.textContent='Show it now';box.append(b);}box.style.transition='none';box.classList.add('visible');const r=box.getBoundingClientRect(),x=r.x+20,y=r.y+r.height/2;const out={bottom:r.bottom,headers:Math.min(...[...document.querySelectorAll('.preview-header,#previewPrev,#previewNext')].filter(e=>e.checkVisibility()).map(e=>e.getBoundingClientRect().top)),lines:Math.round(said.clientHeight/parseFloat(getComputedStyle(said).lineHeight)),cut:said.scrollWidth>said.clientWidth||said.scrollHeight>said.clientHeight,hit:!!document.elementFromPoint(x,y)?.closest('#toast'),covered:[...document.querySelectorAll('button,summary,.preview-header')].filter(e=>!box.contains(e)&&e.checkVisibility()).filter(e=>{const q=e.getBoundingClientRect();return q.width&&q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top;}).map(e=>e.id||e.dataset.action||e.className)};box.classList.remove('visible');box.style.transition='';return out;})()");
+   const where=width+'x'+height+', '+times+' titles long'+(action?' with a button':'');
    assert.ok(place.bottom<=place.headers,where+': ends at '+place.bottom+', above the Preview and LIVE headers at '+place.headers);
-   assert.deepEqual([place.lines,place.cut,place.hit,place.covered],[1,true,true,[]],where);
+   assert.ok(place.lines<=2,where+': '+place.lines+' lines');
+   if(times===4)assert.equal(place.cut,false,where+': shown whole');
+   assert.deepEqual([place.hit,place.covered],[true,[]],where);
   }
  }
  await cdp('Emulation.clearDeviceMetricsOverride');
  await run(restoreFetch);await run('window.testOutput.close()');
  assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+// Working from the keyboard. A second song and a Check first song sit beside Test Hymn, and an online version answers when
+// told to, so nothing here needs the internet.
+const onScreen=async()=>(await liveState()).text;
+const screenShows=text=>until("fetch('/api/state').then(r=>r.json()).then(s=>(s.live.slides[s.live.index]?.text||'').includes("+JSON.stringify(text)+"))",text+' on screen').catch(async err=>{
+ // What the app itself said and showed, which the wait alone does not tell.
+ const seen=await run("(async()=>({live:(await fetch('/api/state').then(r=>r.json())).live.slides.map(s=>s.text?.slice(0,40)),toast:document.querySelector('#toast .toast-text')?.textContent,preview:document.querySelector('#preview')?.innerText.slice(0,60),box:document.querySelector('#referenceLookup')?.value,version:document.querySelector('#lookupTranslation')?.value,focus:document.activeElement?.id||document.activeElement?.tagName,dialog:document.querySelector('dialog[open]')?.id,tally:document.querySelector('#liveTally')?.textContent,items:document.querySelectorAll('.item-row').length}))()").catch(()=>null);
+ throw new Error(err.message+' '+JSON.stringify(seen));
+});
+const previewShows=text=>until("document.querySelector('#preview').innerText.includes("+JSON.stringify(text)+")",text+' in the preview');
+const toastText=()=>run("document.querySelector('#toast.visible .toast-text')?.textContent||''");
+const toastSays=text=>until("(document.querySelector('#toast.visible .toast-text')?.textContent||'').includes("+JSON.stringify(text)+")",'the message “'+text+'”');
+const focusOn=selector=>run('{const el=document.querySelector('+JSON.stringify(selector)+');el.focus();if(document.activeElement!==el)throw new Error("not focused");}');
+const press=selector=>run('document.querySelector('+JSON.stringify(selector)+').click()');
+async function addSong(title,lyrics,arrangement,status='checked'){
+ const song=editSong(newSong(title),{meta:{artist:'Test Choir',status},lyrics,arrangement});
+ await fetch(site+'api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song})});
+}
+async function outputOpen(){await run("window.testOutput=new EventSource('/api/events?view=output')");await until("document.body.dataset.outputs==='open'",'the studio to know an output is open');}
+// Takes out the items a long test has added, so the tests after it have room. The studio is closed meanwhile.
+async function keepItems(count){
+ await cdp('Page.navigate',{url:site+'?view=output'});await until("location.search==='?view=output'",'the projector page');await wait(300);
+ const {library}=await fetch(site+'api/state').then(r=>r.json()),show=library.shows.find(s=>s.id===library.activeShowId);
+ show.scenes=show.scenes.slice(0,count);show.activeSceneId=show.scenes[0].id;
+ const saved=await fetch(site+'api/state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({library:{...library,savedAt:Date.now()},baseSavedAt:library.savedAt,writeId:'trim-'+Date.now()})});
+ assert.equal(saved.ok,true,'the shorter show was saved');await open();
+}
+async function newBibleItem(reference,text){
+ // A full show adds nothing, and the rest of the test would then run on an older item.
+ const items=await run("document.querySelectorAll('.item-row').length");assert.ok(items<60,'the show is full ('+items+' items)');
+ await press('[data-action=item-new]');await press('[data-tab=passage]');
+ await until("[...(document.querySelector('#lookupTranslation')?.options||[])].some(o=>o.value==='kjv')",'KJV option');
+ await run("{const s=document.querySelector('#lookupTranslation');s.value='kjv';s.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('#referenceLookup').select();}");
+ await cdp('Input.insertText',{text:reference});await key('Enter');await previewShows(text);
+}
+async function searchSongs(words,count){
+ await press('[data-tab=songs]');await until("document.activeElement?.id==='songQuery'",'the song box');
+ await cdp('Input.insertText',{text:words});await until("(()=>{const hits=[...document.querySelectorAll('.song-hit')];return hits.length==="+count+"&&hits.every(h=>h.innerText.toLowerCase().includes('"+words.split(' ')[0]+"'));})()",count+' songs');
+}
+const marked="[...document.querySelectorAll('.song-hit.kb-active')].map(e=>e.dataset.songId).join()";
+
+test('Song search: the arrows mark a song, Enter only looks at it, Shift+Enter sends that very song, and Esc then C is the chorus',{skip},async()=>{
+ await addSong('Harvest Morning','[Verse 1]\nOpening harvest line\n\n[Chorus]\nHarvest morning we sing','Verse 1, Chorus');
+ await addSong('Harvest Evening','[Verse 1]\nEvening opening line\n\n[Chorus]\nHarvest evening we sing','Verse 1, Chorus');
+ await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');
+ // With One click sends on, Enter in the box still only looks.
+ const click=value=>run("fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({resultClick:'"+value+"'})}).then(r=>r.ok)");
+ for(const view of ['cards','compact','split']){
+  await run("localStorage.setItem('wordlight-song-view','"+view+"')");await click('send');await open();await outputOpen();const before=await onScreen();
+  await searchSongs('harvest',2);
+  const second=await run("document.querySelectorAll('.song-hit')[1].dataset.songId");
+  await key('ArrowDown');
+  assert.equal(await run(marked),second,view+': the second song is marked');
+  assert.equal(await run("document.querySelector('#songQuery').getAttribute('aria-activedescendant')"),'song-opt-1');
+  assert.equal(await run("document.activeElement.id"),'songQuery','typing can go on');
+  assert.equal(await run("(()=>{const list=document.querySelector('#songResults').getBoundingClientRect(),row=document.querySelector('.song-hit.kb-active').getBoundingClientRect();return row.top>=list.top-1&&row.bottom<=list.bottom+1;})()"),true,view+': the marked song is in view');
+  assert.notEqual(await run("(()=>{const s=getComputedStyle(document.querySelector('.song-hit.kb-active'));return s.outlineStyle+s.outlineWidth;})()"),await run("(()=>{const s=getComputedStyle(document.querySelector('.song-hit:not(.kb-active)'));return s.outlineStyle+s.outlineWidth;})()"),view+': it looks different');
+  // The search is not run again for Shift+Enter, so the answer cannot put another song first.
+  await run("window.searches=0;window.realFetch??=window.fetch;window.fetch=(u,o)=>{if(String(u).startsWith('/api/songs?'))window.searches++;return window.realFetch(u,o);}");
+  const title=await run("document.querySelector('.song-hit.kb-active').innerText.includes('Morning')?'Morning':'Evening'"),opening=title==='Morning'?'Opening harvest line':'Evening opening line';
+  await key('Enter');await previewShows(opening);await wait(200);
+  assert.equal(await onScreen(),before,view+': Enter never sends, even with One click sends on');
+  await key('Enter',{modifiers:SHIFT});await screenShows(opening);
+  await toastSays('Harvest '+title+' is now on screen.');
+  assert.equal(await run('window.searches'),0,view+': the marked song is sent as it is');
+  // One Esc leaves the box with its words kept, and C goes to the chorus.
+  await key('Escape');assert.deepEqual(await run("[document.activeElement===document.body,document.querySelector('#songQuery').value]"),[true,'harvest']);
+  await key('c');await screenShows('Harvest '+title.toLowerCase()+' we sing');
+  await click('preview');
+ }
+ await run("localStorage.setItem('wordlight-song-view','cards')");
+ // Words that are only in the chorus still open there.
+ await open();await searchSongs('evening we sing',1);await key('Enter');await previewShows('Harvest evening we sing');
+});
+
+test('A marked song that is no longer in the results is never replaced by another one',{skip},async()=>{
+ await open();await searchSongs('harvest',2);await key('ArrowDown');const before=await onScreen(),gone=await run(marked);
+ // The list is out of date, and the new answer does not have that song.
+ await run("window.realFetch=window.fetch;window.fetch=async(u,o)=>{const r=await window.realFetch(u,o);if(!String(u).startsWith('/api/songs?'))return r;const d=await r.json();d.items=d.items.filter(s=>s.id!=='"+gone+"');return new Response(JSON.stringify(d),{headers:{'Content-Type':'application/json'}});};document.querySelector('#songSource').value='wordlight';");
+ await run("{const q=document.querySelector('#songQuery');window.press=()=>q.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true,cancelable:true}));q.value='harvest ';q.dispatchEvent(new Event('input',{bubbles:true}));q.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));window.press();}");
+ await toastSays('no longer in the results');await wait(200);
+ assert.equal(await onScreen(),before,'nothing was sent');
+ await run('window.fetch=window.realFetch');
+});
+
+test('Shift+Enter sends the row it is on: an item, a slide, a section, an earlier passage and a verse found by its words',{skip},async()=>{
+ await open();await outputOpen();
+ await newBibleItem('John 3:1-3','Sample verse 1');await newBibleItem('John 3:9','Sample verse 9');
+ // An item, sent from its first slide and named by its words, not by the name of the item.
+ await run("[...document.querySelectorAll('#rundown .item-row')].findLast(r=>r.innerText.includes('John 3:1-3')).focus()");
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 1');await toastSays('John 3:1–3 is now on screen.');
+ await run("document.querySelectorAll('#deck [data-slide]')[2].focus()");
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 3');await toastSays('John 3:3 is now on screen.');
+ // Up and Down go through the items.
+ await run("[...document.querySelectorAll('#rundown .item-row')].findLast(r=>r.innerText.includes('John 3:1-3')).focus()");
+ await key('ArrowDown');assert.match(await run('document.activeElement.innerText'),/John 3:9/);
+ // A verse found by its words: the arrows mark it while the cursor stays in the box.
+ await press('[data-tab=passage]');await cdp('Input.insertText',{text:'sample verse'});await key('Enter');
+ await until("document.querySelectorAll('[data-action=verse-result]').length>3",'verses with those words');
+ await key('ArrowDown');await key('ArrowDown');await key('ArrowDown');
+ const ref=await run("document.querySelector('.verse-result.kb-active .verse-result-ref').firstChild.textContent.trim()"),verse='Sample verse '+ref.split(':')[1];
+ assert.equal(await run('document.activeElement.id'),'referenceLookup');assert.equal(await run("document.querySelector('#referenceLookup').getAttribute('aria-activedescendant')"),await run("document.querySelector('.verse-result.kb-active').id"));
+ const before=await onScreen();await key('Enter');await previewShows(verse);assert.equal(await onScreen(),before,'Enter only looks');
+ await key('Enter',{modifiers:SHIFT});await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.slides[s.live.index]?.reference==='"+ref+"')",ref+' on screen');
+ // The passage that item had before, from its Recent chips.
+ await until("document.querySelector('[data-action=bible-history-open]')!==null",'an earlier passage');
+ const chip=await run("(()=>{const c=[...document.querySelectorAll('[data-action=bible-history-open]')].find(c=>c.innerText.includes('John 3:1–3'));c.focus();return c.innerText;})()");
+ assert.match(chip,/John 3:1–3/);await key('Enter',{modifiers:SHIFT});await toastSays('John 3:1–3 is now on screen.');assert.equal(await onScreen(),'Sample verse 1');
+ await searchSongs('harvest evening',1);
+ await run("[...document.querySelectorAll('[data-action=song-peek-section]')].find(p=>p.innerText.includes('Chorus')).focus()");
+ await key('Enter',{modifiers:SHIFT});await screenShows('Harvest evening we sing');await toastSays('Harvest Evening is now on screen.');
+ // A row whose song has gone from the list sends nothing.
+ await run("{const h=document.querySelector('.song-hit');h.dataset.songId='wl-gone';h.querySelector('.song-row').dataset.songId='wl-gone';h.querySelector('.song-row').focus();}");
+ const last=(await liveState()).text;await key('Enter',{modifiers:SHIFT});await toastSays('nothing was sent');assert.equal((await liveState()).text,last);
+});
+
+test('Another Bible version changes the preview only; Shift+Enter waits for it, and sends nothing if it cannot be loaded',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ // WEB answers when told to, ASV never.
+ await run("window.realFetch=window.fetch;window.webAnswer=new Promise(r=>{window.letWeb=r;});window.fetch=async(u,o)=>{const url=String(u);if(/translation=asv/.test(url))return new Response('{}',{status:500});if(!/translation=web/.test(url))return window.realFetch(u,o);await window.webAnswer;return new Response(JSON.stringify({reference:'John 3:5',verses:[{book_id:'JHN',book_name:'John',chapter:3,verse:5,text:'Other words 5'}],text:'Other words 5',translation_id:'web',translation_name:'World English Bible'}),{headers:{'Content-Type':'application/json'}});}");
+ const choose=v=>run("{const s=document.querySelector('#lookupTranslation');s.focus();if(![...s.options].some(o=>o.value==='"+v+"'))s.add(new Option('"+v+"','"+v+"'));s.value='"+v+"';s.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await choose('web');await key('Enter',{modifiers:SHIFT});await wait(300);
+ assert.equal(await onScreen(),'Sample verse 5','the old version is not sent again, and the new one is still on its way');
+ await run('window.letWeb()');await screenShows('Other words 5');await previewShows('Other words 5');
+ const before=(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)"));
+ await choose('asv');await key('Enter',{modifiers:SHIFT});await toastSays('Nothing was sent');await wait(200);
+ assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)"),before,'nothing goes up in its place');
+ // The key: from anywhere, preview only, and the message says what the screen still has.
+ await choose('kjv');await previewShows('Sample verse 5');await toastSays('Preview · KJV (Live stays WEB)');
+ await run("document.querySelector('#referenceLookup').focus()");
+ // No online version answers now: the key says so, and the first Shift+Enter sends nothing.
+ await run("Object.keys(localStorage).filter(k=>k.startsWith('wordlight-bible-v2-')).forEach(k=>localStorage.removeItem(k));window.fetch=(f=>async(u,o)=>/^https?:/.test(String(u))?new Response('{}',{status:500}):f(u,o))(window.realFetch)");
+ const kept=await run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)");
+ await key('v',{code:'KeyV',modifiers:ALT});await toastSays('could not be loaded, so the preview stays KJV');
+ assert.equal(await run('document.activeElement.id'),'referenceLookup');
+ await key('Enter',{modifiers:SHIFT});await toastSays('Nothing was sent');await wait(150);
+ assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)"),kept,'the audience keeps its version');
+ // Pressed again, the box tries the chosen version again. The Send button sends what can be read in the preview.
+ await key('Enter',{modifiers:SHIFT});await wait(300);assert.equal(await run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)"),kept,'still nothing');
+ await press('[data-action=send]');await screenShows('Sample verse 5');
+ await run('window.fetch=window.realFetch');
+});
+
+test('Check first: the short warning is never cut off or over a control, on small laptops and in Live only, where Next stays still',{skip},async()=>{
+ await addSong('Harvest Unread','[Verse 1]\nUnread opening line\n\n[Chorus]\nUnread chorus line','Verse 1, Chorus','reserve');
+ await open();await outputOpen();
+ // No standby screen, so Blackout pressed again brings the slide back (with one it goes to the standby).
+ await run("{const s=document.querySelector('#standbySelect');s.value='';s.dispatchEvent(new Event('change',{bubbles:true}));}");await until("fetch('/api/state').then(r=>r.json()).then(s=>!s.live.standby?.assetId&&!s.live.standby?.obsScene)",'no standby screen');
+ const place="(()=>{const box=document.querySelector('#toast'),said=box.querySelector('.toast-text'),r=box.getBoundingClientRect();return {cut:Math.max(said.scrollHeight-said.clientHeight,said.scrollWidth-said.clientWidth),covered:[...document.querySelectorAll('button,summary,select,.preview-header,#liveCaption')].filter(e=>!box.contains(e)&&e.checkVisibility({visibilityProperty:true})).filter(e=>{const q=e.getBoundingClientRect();return q.width&&q.left<r.right&&q.right>r.left&&q.top<r.bottom&&q.bottom>r.top;}).map(e=>e.id||e.dataset.action||e.className)};})()";
+ for(const [width,height] of [[1366,690],[1100,720]]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+  await newBibleItem('John 3:7','Sample verse 7');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 7');
+  await searchSongs('harvest unread',1);await key('Enter',{modifiers:SHIFT});
+  await toastSays('Check words first — press Shift+Enter again to send');await wait(250);
+  assert.deepEqual(await run(place),{cut:0,covered:[]},width+'x'+height);assert.equal(await onScreen(),'Sample verse 7','not sent yet');
+  await run("document.querySelector('#songQuery').blur()");await key('o',{code:'KeyO',modifiers:CTRL});await until("document.body.classList.contains('live-only')",'Live only');
+  // Live only: Quick jump works, and a Check first song comes back to the full studio to be read.
+  await run("{const t=document.querySelector('#toast');t.classList.add('visible');}");await wait(250);
+  assert.deepEqual(await run(place),{cut:0,covered:[]},width+'x'+height+' in Live only');
+  const next="document.querySelector('#toolbarNext').getBoundingClientRect().left",left=await run(next);
+  for(const what of ['black','back'])for(const press of [{key:'B',code:'KeyB',modifiers:SHIFT}]){await key(press.key,press);await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank==="+(what==='black')+")",what);await until("document.querySelector('#blackoutToggle').classList.contains('active')==="+(what==='black'),what+' in the studio');await wait(150);assert.equal(await run(next),left,width+'x'+height+': Next does not move with '+what);}
+  await key('k',{code:'KeyK',modifiers:CTRL});await until("document.querySelector('#paletteDialog').open",'Quick jump in Live only');
+  await cdp('Input.insertText',{text:'harvest unread'});await until("document.querySelector('#paletteList').innerText.includes('Harvest Unread')",'the song');
+  await key('Enter',{modifiers:SHIFT});await toastSays('Check words first');
+  assert.deepEqual(await run("[document.body.classList.contains('live-only'),document.querySelector('#preview').innerText.includes('Unread opening line')]"),[false,true]);assert.equal(await onScreen(),'Sample verse 7');
+  await key('Enter',{modifiers:SHIFT});await screenShows('Unread opening line');
+ }
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('With KJV and the Yoruba Bible installed and no internet, Alt+V goes straight from one to the other in the preview, and Shift+Enter sends it',{skip},async()=>{
+ const folder=path.join(dir,'data','bibles','oycb');await mkdir(folder,{recursive:true});
+ await writeFile(path.join(folder,'manifest.json'),JSON.stringify({id:'oycb',abbreviation:'OYCB',name:'Open Yoruba Contemporary Bible',credit:'Test',verses:20}));
+ await writeFile(path.join(folder,'JHN.json'),JSON.stringify([['Yoruba in the beginning'],[],Array.from({length:20},(_,i)=>'Yoruba verse '+(i+1))]));
+ await open();await outputOpen();
+ await run("window.asked=[];window.fetch=(f=>async(u,o)=>{if(!/^https?:/.test(String(u)))return f(u,o);window.asked.push(String(u));throw new TypeError('offline');})(window.fetch)");
+ await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ const updated=()=>run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)"),before=await updated();
+ await key('v',{code:'KeyV',modifiers:ALT});await previewShows('Yoruba verse 5');await toastSays('Preview · OYCB (Live stays KJV)');
+ assert.equal(await onScreen(),'Sample verse 5');assert.equal(await updated(),before,'the screen was not touched');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Yoruba verse 5');
+ // And back the other way.
+ await key('v',{code:'KeyV',modifiers:ALT|SHIFT});await previewShows('Sample verse 5');assert.equal(await onScreen(),'Yoruba verse 5');
+ assert.deepEqual(await run('window.asked'),[],'nothing was looked up online');
+});
+
+// Everything that goes live from here on, so a wrong verse that is up only for a moment counts too.
+const watch=()=>run("window.wentLive=[];window.liveWatch=new EventSource('/api/events?view=stage');window.liveWatch.onmessage=()=>{};window.liveTimer=setInterval(()=>fetch('/api/state').then(r=>r.json()).then(s=>{const t=s.live.slides[s.live.index]?.text||'';if(window.wentLive.at(-1)!==t)window.wentLive.push(t);}),20)");
+const onlySent=async(was,text)=>{await screenShows(text);await wait(300);assert.deepEqual(await run("clearInterval(window.liveTimer),window.liveWatch.close(),window.wentLive"),[was,text]);};
+const slowLookups="window.realFetch=window.fetch;window.gate=new Promise(r=>{window.openGate=r;});window.held=0;window.fetch=async(u,o)=>{if(/\\/api\\/bibles\\/(passage|search)/.test(String(u))){window.held++;await window.gate;}return window.realFetch(u,o);}";
+const chooseYoruba="{const s=document.querySelector('#lookupTranslation');s.focus();s.value='oycb';s.dispatchEvent(new Event('change',{bubbles:true}));}";
+test('Alt+V is for the reference typed or still loading in the Bible box: Shift+Enter sends that one, never the passage before it',{skip},async()=>{
+ const altV=()=>key('v',{code:'KeyV',modifiers:ALT}),send=()=>key('Enter',{modifiers:SHIFT});
+ const start=async()=>{await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await send();await screenShows('Sample verse 5');await run("document.querySelector('#referenceLookup').select()");await watch();await until("window.wentLive.length===1",'the watch');};
+ // Typed, not looked up yet: the preview keeps its verse, and the version is for the typed one.
+ await start();await cdp('Input.insertText',{text:'John 3:9'});await altV();await toastSays('Next lookup · John 3:9 · OYCB');
+ assert.equal(await run("document.querySelector('#preview').innerText.includes('Sample verse 5')"),true);
+ await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ // Looked up in KJV and still on its way: the key, and the version list, ask for the same passage in the other version.
+ const slow="window.realFetch=window.fetch;window.gate=new Promise(r=>{window.openGate=r;});window.held=0;window.fetch=async(u,o)=>{if(String(u).includes('/api/bibles/passage')){window.held++;await window.gate;}return window.realFetch(u,o);}";
+ const choose="{const s=document.querySelector('#lookupTranslation');s.focus();s.value='oycb';s.dispatchEvent(new Event('change',{bubbles:true}));}";
+ for(const change of [altV,()=>run(choose)]){
+  await start();await run(slow);await cdp('Input.insertText',{text:'John 3:9'});await key('Enter');await until('window.held===1','the slow lookup');
+  await change();await until('window.held===2','the lookup in the other version');await send();await wait(150);assert.equal(await onScreen(),'Sample verse 5','nothing goes up while it loads');
+  await run('window.openGate()');await onlySent('Sample verse 5','Yoruba verse 9');await run(restoreFetch);
+ }
+ // It fails: nothing goes up, and the next change of version is still for that passage.
+ await start();await run(slow);await cdp('Input.insertText',{text:'John 3:9'});await key('Enter');await until('window.held===1','the slow lookup');
+ await run("window.fetch=async(u,o)=>String(u).includes('/api/bibles/passage')?new Response('{\"error\":\"No answer\"}',{status:500}):window.realFetch(u,o)");
+ await run(choose);await send();await toastSays('Nothing was sent');assert.equal(await onScreen(),'Sample verse 5');
+ await run('window.openGate()');await run(restoreFetch);await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ // Typed, not looked up yet, and the version is chosen in the list, or with the key and then the list has the cursor.
+ for(const change of [()=>run(choose),async()=>{await altV();await toastSays('Next lookup · John 3:9 · OYCB');await focusOn('#lookupTranslation');},async()=>{await focusOn('#lookupTranslation');await altV();}]){
+  await start();await cdp('Input.insertText',{text:'John 3:9'});await change();await toastSays('Next lookup · John 3:9 · OYCB');
+  assert.equal(await run("document.querySelector('#preview').innerText.includes('Sample verse 5')"),true,'the preview keeps its verse');
+  assert.deepEqual(await run("[document.activeElement.id,document.querySelector('#referenceLookup').value]"),['lookupTranslation','John 3:9']);
+  await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ }
+ // Looked up in the old version without an answer: choosing the other version is still for that one.
+ await start();await run("window.realFetch=window.fetch;window.fetch=async(u,o)=>String(u).includes('/api/bibles/passage')?new Response('{\"error\":\"No answer\"}',{status:500}):window.realFetch(u,o)");
+ await cdp('Input.insertText',{text:'John 3:9'});await key('Enter');await toastSays('No answer');await run(restoreFetch);
+ await run(choose);await toastSays('Next lookup · John 3:9 · OYCB');await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ // Use in the versions window: the cursor goes to the box, ready to look up what is typed there.
+ await start();await run("localStorage.setItem('wordlight-version-catalog',JSON.stringify({at:Date.now(),rows:[{key:'ao:TST',label:'TST',name:'Test Bible',language:'English',books:66,publicDomain:true}]}));window.realFetch=window.fetch;window.fetch=async(u,o)=>String(u).includes('bible.helloao.org/api/TST/JHN/3')?new Response(JSON.stringify({chapter:{number:3,content:Array.from({length:20},(_,i)=>({type:'verse',number:i+1,text:'Catalogue verse '+(i+1)}))}}),{headers:{'Content-Type':'application/json'}}):window.realFetch(u,o)");
+ const useTST=async()=>{await run("document.querySelector('[data-action=versions-open]').click()");await until("document.querySelector('[data-action=version-use]')",'the version list');await run("document.querySelector('[data-action=version-use]').click()");};
+ await cdp('Input.insertText',{text:'John 3:9'});await useTST();await toastSays('Next lookup · John 3:9 · TST');
+ await until("document.activeElement.id==='referenceLookup'",'the cursor in the Bible box');await send();await onlySent('Sample verse 5','Catalogue verse 9');
+ // With nothing typed it is for the open passage, and Shift+Enter straight after waits for it.
+ await start();await run("window.realFetch||=window.fetch");await useTST();await send();await onlySent('Sample verse 5','Catalogue verse 5');
+ await run(restoreFetch);await run("localStorage.removeItem('wordlight-version-catalog')");
+ // No passage open at all.
+ await open();await outputOpen();await press('[data-action=item-new]');await run('document.activeElement?.blur()');
+ await key('f',{code:'KeyF',modifiers:CTRL});await cdp('Input.insertText',{text:'John 1:1'});
+ for(let i=0;i<4&&await run("document.querySelector('#lookupTranslation').value")!=='oycb';i++)await altV();
+ assert.equal(await run("document.querySelector('#lookupTranslation').value"),'oycb');
+ await send();await screenShows('Yoruba in the beginning');
+ // A new item takes the version used last, so the tests after this one get KJV again.
+ await newBibleItem('John 3:5','Sample verse 5');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+const altVersion=()=>key('v',{code:'KeyV',modifiers:ALT}),sendKey=()=>key('Enter',{modifiers:SHIFT}),verseCard=n=>"#deck [data-slide=passage-JHN-3-"+n+"]";
+const boxHas=()=>run("document.querySelector('#referenceLookup').value"),typeOver=async text=>{await run("{const b=document.querySelector('#referenceLookup');b.focus();b.select();}");await cdp('Input.insertText',{text});};
+const startThree=async()=>{await run(restoreFetch);await open();await outputOpen();await newBibleItem('John 3:5-7','Sample verse 5');await sendKey();await screenShows('Sample verse 5');await watch();await until("window.wentLive.length===1",'the watch');};
+test('What the operator did last is what goes: a verse picked, a reference typed or a version changed since then is never overruled',{skip},async()=>{
+ const altV=altVersion,send=sendKey,verse=verseCard,start=startThree;
+ await open();const had=await run("document.querySelectorAll('.item-row').length");
+ // The next reference is typed early, then a verse of the open passage is picked: the version is for that verse.
+ await start();await typeOver('John 3:9');await press(verse(6));await previewShows('Sample verse 6');await run(chooseYoruba);await previewShows('Yoruba verse 6');await send();await onlySent('Sample verse 5','Yoruba verse 6');
+ // The same after a lookup that failed, and with the preview's own arrow.
+ await start();await run("window.realFetch=window.fetch;window.fetch=async(u,o)=>String(u).includes('/api/bibles/passage')?new Response('{\"error\":\"No answer\"}',{status:500}):window.realFetch(u,o)");
+ await typeOver('John 3:9');await key('Enter');await toastSays('No answer');await run(restoreFetch);await press('#previewNext');await previewShows('Sample verse 6');await run(chooseYoruba);await send();await onlySent('Sample verse 5','Yoruba verse 6');
+ // Sent with a double-click instead.
+ await start();await typeOver('John 3:9');await run("for(const detail of [1,2])document.querySelector('"+verse(6)+"').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail}))");await screenShows('Sample verse 6');await run(chooseYoruba);await previewShows('Yoruba verse 6');await send();await screenShows('Yoruba verse 6');await wait(300);
+ assert.deepEqual(await run("clearInterval(window.liveTimer),window.liveWatch.close(),window.wentLive"),['Sample verse 5','Sample verse 6','Yoruba verse 6']);
+ // Alt+V away from the box is for the preview, and the version list goes on from there.
+ await start();await typeOver('John 3:9');await run('document.activeElement.blur()');await altV();await previewShows('Yoruba verse 5');await focusOn('#lookupTranslation');await send();await onlySent('Sample verse 5','Yoruba verse 5');
+ // Typing again after picking a verse makes it the typed one again.
+ await start();await typeOver('John 3:8');await press(verse(6));await typeOver('John 3:9');await run(chooseYoruba);await toastSays('Next lookup · John 3:9 · OYCB');await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ // A send waiting for a version does not go once another reference and version are chosen, or another verse is picked.
+ for(const change of [async()=>{await typeOver('John 3:12');await altV();await toastSays('Next lookup · John 3:12');},()=>press(verse(7))]){
+  await start();await run(slowLookups);await run(chooseYoruba);await until('window.held===1','the version loading');await send();await change();
+  await run('window.openGate()');await toastSays('Nothing was sent');await wait(400);assert.deepEqual(await run("clearInterval(window.liveTimer),window.liveWatch.close(),window.wentLive"),['Sample verse 5']);
+ }
+ // Also from Alt+V on a reference that was still being looked up.
+ await start();await run(slowLookups);await typeOver('John 3:9');await key('Enter');await until('window.held===1','the lookup');await altV();await until('window.held===2','the other version');await send();
+ await typeOver('John 3:12');await altV();await run('window.openGate()');await toastSays('Nothing was sent');await wait(400);assert.equal(await onScreen(),'Sample verse 5');assert.equal(await boxHas(),'John 3:12');
+ await run("clearInterval(window.liveTimer),window.liveWatch.close()");
+ await run(restoreFetch);await keepItems(had);await newBibleItem('John 3:5','Sample verse 5');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('What is typed in the Bible box while a search or lookup is on its way stays there, and a version chosen from a notice is for the passage',{skip},async()=>{
+ const altV=altVersion,send=sendKey,verse=verseCard,start=startThree;
+ await open();const had=await run("document.querySelectorAll('.item-row').length");
+ // Words being searched for do not come back over a reference typed since, and a send that waited for them says so.
+ for(const early of [()=>key('Enter'),send]){
+  await start();await run(slowLookups);await typeOver('in the beginning');await early();await until('window.held===1','the word search');await typeOver('John 3:9');await run('window.openGate()');
+  if(early===send)await toastSays('Nothing was sent');
+  await wait(400);assert.equal(await boxHas(),'John 3:9');await run(restoreFetch);await run(chooseYoruba);await send();await onlySent('Sample verse 5','Yoruba verse 9');
+ }
+ // Typed while a lookup is on its way: it stays, with the cursor at its end, and the first one still arrives.
+ await start();await run(slowLookups);await typeOver('John 3:9');await key('Enter');await until('window.held===1','the lookup');await typeOver('John 3:1');await run('window.openGate()');await previewShows('Sample verse 9');await wait(100);
+ await cdp('Input.insertText',{text:'2'});assert.equal(await boxHas(),'John 3:12');await send();await onlySent('Sample verse 5','Sample verse 12');
+ // Pressed twice, it is looked up once and sent once.
+ await start();await run(slowLookups);await typeOver('John 3:9');await run(chooseYoruba);await send();await until('window.held===1','the lookup');await send();await toastSays('Still finding');
+ await run('window.openGate()');await onlySent('Sample verse 5','Yoruba verse 9');assert.equal(await run('window.held'),1);
+ // With a notice of the same item in the preview, another version shows and sends the passage, not the notice.
+ for(const change of [altV,()=>run(chooseYoruba)]){
+  await start();await run("document.querySelector('[data-tab=slides]').click()");await press('[data-action=new-text]');await until("document.querySelector('#deck [data-slide^=text-]')",'the notice');
+  await press('#deck [data-slide^=text-]');await run("document.querySelector('[data-tab=passage]').click()");await until("document.querySelector('#referenceLookup')",'the Bible tab');
+  assert.equal(await run("document.querySelector('#preview').innerText.includes('verse')"),false);
+  await change();await previewShows('Yoruba verse 5');await send();await onlySent('Sample verse 5','Yoruba verse 5');
+ }
+ await run(restoreFetch);await keepItems(had);await newBibleItem('John 3:5','Sample verse 5');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Quick jump sends a verse with Shift+Enter and leaves the Bible box ready for the next one, wherever the cursor was',{skip},async()=>{
+ await open();await outputOpen();await press('[data-action=item-new]');
+ const jumpAndSend=async(from,verse)=>{
+  await focusOn(from);await openQuickJump();await cdp('Input.insertText',{text:'John 3:'+verse});
+  await until("document.querySelector('.palette-item.active .palette-title')?.textContent==='John 3:"+verse+"'",'the verse as the top result');
+  await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse '+verse);await toastSays('John 3:'+verse+' is now on screen.');
+  assert.equal(await run('document.activeElement.id'),'referenceLookup','from '+from);
+  assert.deepEqual(await run("(()=>{const b=document.activeElement;return [b.value,b.value.slice(b.selectionStart,b.selectionEnd)];})()"),['John 3:'+verse,'John 3:'+verse],'all of it selected');
+ };
+ for(const [i,from] of ['#sessionTitle','#textHeading','#textBody','.item-row.selected'].entries()){
+  await press('[data-tab=slides]');if(!await run("!!document.querySelector('#textHeading')"))await press('[data-action=slide-preset]');
+  await until("document.querySelector('#textHeading')",'the slide editor');await jumpAndSend(from,11+i);
+ }
+ // In an item with only the verse, Right goes to the next verse, and typing replaces the reference.
+ await press('[data-action=item-new]');await press('[data-tab=slides]');await jumpAndSend('#sessionTitle',16);
+ await key('ArrowRight');await screenShows('Sample verse 17');
+ await cdp('Input.insertText',{text:'John 3:2'});assert.equal(await run("document.querySelector('#referenceLookup').value"),'John 3:2');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 2');
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+// What Shift+Enter sends after the preview was filled from somewhere else than the row or box the cursor is in.
+const liveUpdated=()=>run("fetch('/api/state').then(r=>r.json()).then(s=>s.live.updated)");
+const nothingSent=async(work,what)=>{const before=await liveUpdated();await work();await wait(250);assert.equal(await liveUpdated(),before,what);};
+const songOnly=async words=>{await searchSongs(words,1);return run("document.querySelector('.song-hit').innerText.split('\\n')[0]");};
+
+test('A verse heard (L) is what Shift+Enter sends, never the song under the cursor, also while it loads or when it fails',{skip},async()=>{
+ // Listening has already heard John 3:9. The real stream would say that nothing has been heard.
+ const {identifier}=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:"{const real=window.fetch;window.fetch=(u,o)=>u==='/api/listen'?Promise.resolve(new Response(JSON.stringify({listening:false,suggestions:[{id:'a',reference:'John 3:9',heard:'nine',source:'said',confidence:90}]}),{headers:{'Content-Type':'application/json'}})):real(u,o);const Stream=window.EventSource;window.EventSource=class extends Stream{constructor(u){super(u==='/api/listen/events'?'/api/events?view=stage':u);if(u==='/api/listen/events')this.close();}};}"});
+ await open();await outputOpen();await until("document.querySelector('[data-listen=pick]')!==null",'the verse heard');
+ await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ const row='.song-hit [data-action=song-peek]';
+ await songOnly('harvest evening');await focusOn(row);
+ await key('l',{code:'KeyL'});await previewShows('Sample verse 9');await focusOn(row);
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 9');
+ // That was the one press the verse was for: the next is about the row again.
+ await focusOn(row);await key('Enter',{modifiers:SHIFT});await screenShows('Evening opening line');await previewShows('Evening opening line');
+ // The same with the song in the preview and a slow Bible.
+ await newBibleItem('John 3:5','Sample verse 5');await songOnly('harvest evening');await focusOn(row);await key('Enter',{text:'\r'});await previewShows('Evening opening line');
+ await run("window.realFetch=window.fetch;window.gate=new Promise(r=>{window.openGate=r;});window.fetch=async(u,o)=>{if(String(u).includes('/api/bibles/passage'))await window.gate;return window.realFetch(u,o);}");
+ await nothingSent(async()=>{
+  await key('l',{code:'KeyL'});await until("!document.querySelector('#preview').innerText.includes('Evening opening line')",'the song to leave the preview');
+  for(const press of [1,2]){await key('Enter',{modifiers:SHIFT});await toastSays('Still finding that passage');}
+ },'nothing goes up while the verse loads');
+ await run('window.openGate()');await previewShows('Sample verse 9');await focusOn(row);
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 9');
+ // It cannot be loaded: the first press says so, and only then is the row meant again.
+ await run("window.fetch=async(u,o)=>String(u).includes('/api/bibles/passage')?new Response('{\"error\":\"No answer\"}',{status:500}):window.realFetch(u,o)");
+ await focusOn(row);await nothingSent(async()=>{
+  await key('l',{code:'KeyL'});await until("document.querySelector('#toast .toast-text')?.textContent.includes('No answer')",'the lookup to fail');
+  await key('Enter',{modifiers:SHIFT});await toastSays('Nothing was sent: John 3:9');
+ },'the song is not sent in its place');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Evening opening line');
+ await run(restoreFetch);await cdp('Page.removeScriptToEvaluateOnNewDocument',{identifier});
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Going to a search box after Alt+↑, or Alt+V with no passage open, leaves Shift+Enter to the marked song',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await newBibleItem('John 3:7','Sample verse 7');
+ await songOnly('harvest evening');
+ await key('ArrowUp',{modifiers:ALT});await previewShows('Sample verse 5');
+ await key('s',{code:'KeyS',modifiers:CTRL});assert.equal(await run('document.activeElement.id'),'songQuery');assert.notEqual(await run(marked),'','a song is marked');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Evening opening line');
+ // The song is in the preview, so there is no version to change; the song marked since is the one that goes.
+ await songOnly('harvest morning');await key('v',{code:'KeyV',modifiers:ALT});await toastSays('Open a Bible passage first');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Opening harvest line');
+ // Without going to a box, the item opened with Alt and an arrow is still what goes, once.
+ await key('ArrowDown',{modifiers:ALT});await previewShows('Sample verse 7');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 7');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Opening harvest line');
+});
+
+test('A song from Quick jump that loads late never takes Shift+Enter back from the song marked since, and is what goes if nothing was',{skip},async()=>{
+ const holdSong="window.realFetch=window.fetch;window.gate=new Promise(r=>{window.openGate=r;});window.held=0;window.let=0;window.fetch=async(u,o)=>{if(!String(u).includes('/api/songs/item?'))return window.realFetch(u,o);window.held++;await window.gate;const r=await window.realFetch(u,o);window.let++;return r;}";
+ const jump=async()=>{
+  await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+  await run(holdSong);await openQuickJump();await cdp('Input.insertText',{text:'harvest morning'});await until("document.querySelector('.palette-item.active .palette-title')?.textContent==='Harvest Morning'",'the song as the top result');
+  await key('Enter');await until("window.held===1&&document.activeElement?.id==='songQuery'",'the song on its way');
+ };
+ // Another song is typed and marked meanwhile: that one goes, and the late one does not even reach the preview.
+ await jump();await cdp('Input.insertText',{text:'harvest evening'});await until("document.querySelectorAll('.song-hit').length===1&&document.querySelector('.song-hit').innerText.includes('Harvest Evening')",'the other song');
+ await run('window.openGate()');await until('window.let===1','the late answer');await wait(200);
+ assert.equal(await run("document.querySelector('#preview').innerText.includes('Sample verse 5')"),true,'the late song is dropped');assert.equal(await onScreen(),'Sample verse 5');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Evening opening line');await wait(200);assert.equal(await onScreen(),'Evening opening line');
+ await run(restoreFetch);
+ // Nothing typed since: Shift+Enter waits for the song asked for, and never sends the older preview.
+ await jump();await nothingSent(()=>key('Enter',{modifiers:SHIFT}),'nothing goes up while the song loads');
+ await run('window.openGate()');await screenShows('Opening harvest line');
+ await run(restoreFetch);assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Shift+Enter in the Bible box sends its passage, not a song or notice in the preview, and arrows edit a reference already there',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:16-18','Sample verse 16');
+ await songOnly('harvest evening');await key('Enter');await previewShows('Evening opening line');
+ await key('f',{code:'KeyF',modifiers:CTRL});assert.match(await run("document.querySelector('#referenceLookup').value"),/^John 3:16.18$/);
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 16');assert.equal((await liveState()).count,3);
+ // Just sent: the arrows step the screen. Opened again with the text there: they move the cursor in it.
+ await key('ArrowRight');await screenShows('Sample verse 17');
+ await key('f',{code:'KeyF',modifiers:CTRL});
+ await nothingSent(()=>key('ArrowRight'),'Right only takes the cursor to the end of the reference');
+ assert.deepEqual(await run("(()=>{const b=document.querySelector('#referenceLookup');return [b.selectionStart===b.value.length,b.selectionEnd===b.value.length];})()"),[true,true]);
+ // An emptied box sends the preview.
+ await run("{const b=document.querySelector('#referenceLookup');b.value='';b.dispatchEvent(new Event('input',{bubbles:true}));}");
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 16');
+ // A notice in the same item.
+ await press('[data-tab=slides]');await press('[data-action=new-text]');await until("document.querySelector('#textHeading')!==null",'the slide editor');
+ await run("{const h=document.querySelector('#textHeading');h.value='Please be seated';h.dispatchEvent(new Event('input',{bubbles:true}));}");await previewShows('Please be seated');
+ await press('[data-action=send]');await until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.index===3)",'the notice on screen');
+ await key('f',{code:'KeyF',modifiers:CTRL});await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 16');
+ // Esc still leaves a song box that was only opened, with its words kept.
+ await key('s',{code:'KeyS',modifiers:CTRL});await key('Escape');
+ assert.deepEqual(await run("[document.activeElement===document.body,document.querySelector('#songQuery').value]"),[true,'harvest evening']);
+ assert.deepEqual(pageErrors,[],'no script error in the page');
+});
+
+test('Holding Shift+Enter on a song marked Check first only looks at it: a fresh press sends it',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ await songOnly('harvest unread');
+ const down=autoRepeat=>cdp('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'Enter',code:'Enter',modifiers:SHIFT,windowsVirtualKeyCode:13,autoRepeat});
+ await nothingSent(async()=>{
+  await down(false);await previewShows('Unread opening line');await toastSays('Check words first');
+  for(let i=0;i<6;i++){await down(true);await wait(40);}
+ },'a held key never sends');
+ await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',modifiers:SHIFT,windowsVirtualKeyCode:13});
+ await key('Enter',{modifiers:SHIFT});await screenShows('Unread opening line');
+ // The Bible box too: one press, one send.
+ await press('[data-tab=passage]');await run("document.querySelector('#referenceLookup').select()");await cdp('Input.insertText',{text:'John 3:8'});
+ await nothingSent(()=>down(true),'a repeat on its own does nothing');
+ await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 8');
+});
+
+test('Shift+Enter on the version list keeps the verse in the preview, and Left goes back through a point between two verses',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:16-18','Sample verse 16');
+ const verse=n=>"#deck [data-slide=passage-JHN-3-"+n+"]";
+ await press(verse(17));await previewShows('Sample verse 17');
+ await run("{const s=document.querySelector('#lookupTranslation');s.focus();s.value='oycb';s.dispatchEvent(new Event('change',{bubbles:true}));}");
+ await key('Enter',{modifiers:SHIFT});await screenShows('Yoruba verse 17');
+ const now=await liveState();assert.deepEqual([now.index,now.count],[1,3]);
+ // Verse 16, a point, verse 17, verse 18.
+ await newBibleItem('John 3:16-18','Sample verse 16');
+ await press('[data-tab=slides]');await press('[data-action=new-text]');await until("document.querySelector('#textHeading')!==null",'the slide editor');
+ await run("{const h=document.querySelector('#textHeading');h.value='Point one';h.dispatchEvent(new Event('input',{bubbles:true}));}");
+ for(const place of [3,2]){await press('[data-action=slide-earlier]');await until("document.querySelector('#deck .slide-card:nth-child("+place+")')?.innerText.includes('Point one')",'the point as slide '+place);}
+ await press(verse(17));await previewShows('Sample verse 17');await press('[data-action=send]');await screenShows('Sample verse 17');
+ await run('document.activeElement?.blur()');
+ const at=(index,count)=>until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.index==="+index+"&&s.live.slides.length==="+count+")",'slide '+(index+1)+' of '+count);
+ await at(2,4);await key('ArrowLeft');await at(1,4);await key('ArrowLeft');await at(0,4);
+ // Before the first verse of the item is the verse before it.
+ await key('ArrowLeft');await screenShows('Sample verse 15');
+});
+
+test('With One click sends on, a mouse click on a song sends it and Enter on its row only looks',{skip},async()=>{
+ const click=value=>run("fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({resultClick:'"+value+"'})}).then(r=>r.ok)");
+ await click('send');await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ await songOnly('harvest evening');
+ await nothingSent(async()=>{
+  await focusOn('.song-hit [data-action=song-peek]');await key('Enter',{text:'\r'});await previewShows('Evening opening line');
+  await run("[...document.querySelectorAll('[data-action=song-peek-section]')].find(p=>p.innerText.includes('Chorus')).focus()");
+  await key('Enter',{text:'\r'});await previewShows('Harvest evening we sing');
+ },'Enter never sends');
+ await clickOn('.song-hit [data-action=song-peek]');await screenShows('Evening opening line');
+ await click('preview');
+});
+
+test('B and Shift+B hide and black out the screen, from the studio and from the projector window',{skip},async()=>{
+ await open();await outputOpen();await newBibleItem('John 3:5','Sample verse 5');await key('Enter',{modifiers:SHIFT});await screenShows('Sample verse 5');
+ const hidden=(blank,black)=>until("fetch('/api/state').then(r=>r.json()).then(s=>s.live.blank==="+blank+"&&!!s.live.blankBlack==="+black+")",'blank '+blank+', black '+black);
+ const both=async()=>{await key('b',{code:'KeyB'});await hidden(true,false);await wait(150);await key('b',{code:'KeyB'});await hidden(false,false);await wait(150);await key('B',{code:'KeyB',modifiers:SHIFT});await hidden(true,true);await wait(150);await key('b',{code:'KeyB'});await hidden(false,false);};
+ await run('document.activeElement?.blur()');await both();
+ await cdp('Page.navigate',{url:site+'?view=output'});await until("location.search==='?view=output'&&document.body?.innerText.includes('Sample verse 5')",'the projector page');await both();
+ await open();
 });

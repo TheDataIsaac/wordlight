@@ -697,6 +697,8 @@ function paintRecentSongs(){
 }
 function songQueryChanged(){$('songClear').hidden=!$('songSearch').value;paintRecentSongs();clearTimeout(songTimer);songTimer=setTimeout(searchSongs,40);}
 $('songSearch').addEventListener('input',songQueryChanged);
+// Search on the phone keyboard searches at once and puts the keyboard away, so the results can be seen. It never sends a song.
+$('songSearchForm').addEventListener('submit',ev=>{ev.preventDefault();clearTimeout(songTimer);$('songSearch').blur();searchSongs();});
 $('songClear').addEventListener('click',()=>{$('songSearch').value='';clearPicked();songQueryChanged();$('songSearch').focus();});
 $('songBack').addEventListener('click',()=>{clearPicked();stopOpeningSong();$('songDetail').hidden=true;$('songResults').hidden=false;$('recentSongs').hidden=false;paintRecentSongs();if(songsShownFor!==$('songSearch').value.trim())searchSongs();});
 

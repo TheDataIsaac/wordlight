@@ -1293,7 +1293,7 @@ async function runPage(first){
  const byId=new Map(),el=id=>{if(!byId.has(id))byId.set(id,new El());return byId.get(id);},card=new El();
  const heard={},listen=(name,fn)=>(heard[name]??=[]).push(fn);
  const document={documentElement:new El(),activeElement:null,hidden:false,getElementById:el,createElement:()=>new El(),createTextNode:text=>text,addEventListener:(name,fn)=>listen(name,fn),querySelector:q=>q==='.live'?card:null,querySelectorAll:()=>[]};
- const page={el,card,stream:null,replies:[],sent:[],probes:0,live:first,liveReplies:null,skew:0,mono:0,waits:[],intervals:[],document,fire:name=>(heard[name]||[]).forEach(fn=>fn())};
+ const page={el,card,stream:null,replies:[],sent:[],asked:[],probes:0,live:first,liveReplies:null,skew:0,mono:0,waits:[],intervals:[],document,fire:name=>(heard[name]||[]).forEach(fn=>fn())};
  class EventSource{static CLOSED=2;constructor(){this.readyState=1;this.on={};page.stream=this;}addEventListener(name,fn){this.on[name]=fn;}close(){this.readyState=2;}}
  const answer=(status,data)=>({status,json:async()=>data});
  const fetch=async(url,options)=>{
@@ -1302,7 +1302,7 @@ async function runPage(first){
    // With liveReplies set, the test holds these answers too.
    return new Promise((done,fail)=>{options.signal.addEventListener('abort',()=>fail(options.signal.reason));page.liveReplies.push(data=>done(answer(200,data)));});
   }
-  if(url!=='/remote/api/command')return answer(503,{});
+  if(url!=='/remote/api/command'){page.asked.push(url);return answer(503,{});}
   page.sent.push(JSON.parse(options.body));
   return new Promise((done,fail)=>{
    options.signal.addEventListener('abort',()=>fail(options.signal.reason));
@@ -1386,6 +1386,23 @@ test('On the page, a control with no answer for 3.5 seconds ends LIVE at once, a
  // An answer that does not say what is on leaves the doubt. Nothing is waiting then, so the next ping settles it.
  page.el('blank').click();await page.expire(3500);assert.ok(await until(()=>page.sent.length===8));page.replies[7](429,{error:'Sample refusal'});await wait(10);
  assert.equal(page.label(),'LAST KNOWN');page.ping(at);assert.equal(page.label(),'LIVE');
+});
+
+test('Search on the phone keyboard searches the songs at once, puts the keyboard away and never sends a song',async()=>{
+ // The search box is the only field of a form with no submit button, so Search or Enter submits that form and presses nothing.
+ const html=await readFile(path.join(cwd,'dist','remote.html'),'utf8'),form=html.match(/<form id="songSearchForm"[\s\S]*?<\/form>/)?.[0]||'';
+ assert.match(form,/<input id="songSearch"[^>]*enterkeyhint="search"/);assert.equal(form.match(/<input/g).length,1);
+ assert.ok([...form.matchAll(/<button[^>]*>/g)].every(([b])=>b.includes('type="button"')),'no submit button');
+ const cookie=await login(),page=await runPage((await remote('GET','/remote/api/live',{cookie})).body),box=page.el('songSearch');
+ let blurred=0,prevented=0;box.blur=()=>{blurred++;};
+ const searches=()=>page.asked.filter(u=>u.startsWith('/remote/api/songs?')),before=searches().length;
+ box.value='sample river';box.handlers.input({target:box});
+ page.el('songSearchForm').handlers.submit({preventDefault(){prevented++;}});
+ assert.deepEqual(searches().slice(before),['/remote/api/songs?q=sample%20river&catalog=0'],'searched without waiting for the pause in typing');
+ assert.equal(prevented,1,'the page is not reloaded');assert.equal(blurred,1);
+ await wait(120);
+ assert.equal(searches().length,before+1,'the search waiting for the pause was dropped');
+ assert.deepEqual(page.sent,[],'nothing was sent to the screen');
 });
 
 test('On the page, a ping that names another screen ends LIVE until the laptop has been asked what is on',async()=>{

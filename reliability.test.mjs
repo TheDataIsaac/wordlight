@@ -135,6 +135,9 @@ test('The parts of a screen are told apart: a timer leaves the slides fresh, a s
  const first={...snapshot(DEFAULT),slides,index:0,timer:cleanTimer({}),updated:100},timed=noteLive(first,{...first,timer:cleanTimer({visible:true}),updated:200}),moved=noteLive(timed,{...timed,index:1,updated:300});
  assert.equal(freshSince(timed,100),true);assert.equal(freshSince(timed,100,['timer']),false);
  assert.equal(freshSince(moved,200),false);assert.equal(freshSince(moved,200,['timer']),true);
+ // A Hide on a screen that is hidden already still counts, so a Show pressed before it is refused.
+ const hidden={...first,blank:true,updated:400},again=noteLive(hidden,{...hidden,updated:500},{blank:true,blankBlack:false});assert.equal(freshSince(again,400),false);assert.equal(freshSince(again,500),true);
+ assert.equal(freshSince(noteLive(hidden,{...hidden,updated:500},{timer:{}}),400),true);
  assert.equal(freshSince(moved,301),false,'a screen that has not happened yet');assert.equal(freshSince(moved,undefined),false);
  assert.equal(freshSince({...moved},299,['timer']),false,'with nothing noted, every part counts as changed');
  assert.deepEqual(liveOpParts({index:2}),['screen']);assert.deepEqual(liveOpParts({timer:{},graphics:{}}),['timer','graphics']);assert.deepEqual(liveOpParts({highlights:{}}),['look','screen']);

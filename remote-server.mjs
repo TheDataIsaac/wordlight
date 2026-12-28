@@ -450,7 +450,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(body.action==='mark'||body.action==='camera-only'){const answer=body.action==='mark'?markCommand(body,stillSignedIn):cameraOnlyCommand(body,stillSignedIn);return {finish:()=>answer,saved:answer};}
   let answer,committed;const before=[...screensBefore];
   // Checked inside the line for the screen, so signing out wins over a command that was still waiting its turn.
-  try{committed=await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;},{deferSave:true});}
+  try{committed=await commitLive(state=>{answer=stillSignedIn()?decide(body,state,ready):{status:401,body:{error:'Sign in first.'}};return answer.next;},{deferSave:true,hides:hides(body)||body.action==='standby'&&body.hideNow===true});}
   catch{screensBefore.splice(0,Infinity,...before);return {finish:()=>({status:500,body:{error:'The companion could not save the screen. Nothing changed.'}})};}
   if(!answer.next)return {finish:()=>answer};
   // The screen has changed whatever the disk does, so a failed save is not a failed command: the companion keeps trying
@@ -543,6 +543,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  // Hiding a screen that is blacked out leaves it black. A late Hide must not swap the Blackout for the standby picture or
  // OBS scene; only Show screen, turning Blackout off, or new content ends it.
  const hidden=live=>({blank:true,blankBlack:!!(live.blank&&live.blankBlack)});
+ const hides=body=>body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true||body.action==='clear-text'&&body.clear===true;
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
  function decide(body,state,ready){
   const live=state.live,now=Date.now();let next,remember=false;
@@ -551,8 +552,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   if(ready.screen!==undefined&&screenNow(live)!==ready.screen)return conflict('The screen changed while that was loading. Check it and send again.',live);
   // A send says which screen the phone saw at the tap. If other slides or a Hide have come since, the late send is
   // refused rather than put over them. Hiding the screen is never refused, whatever the phone saw.
-  const hiding=body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true||body.action==='clear-text'&&body.clear===true;
-  if(body.seen!==undefined&&!hiding&&!freshSince(live,body.seen))return conflict('The screen changed first, perhaps while the phone was reconnecting. Check it and send again.',live);
+  if(body.seen!==undefined&&!hides(body)&&!freshSince(live,body.seen))return conflict('The screen changed first, perhaps while the phone was reconnecting. Check it and send again.',live);
   if(body.action==='next'||body.action==='previous'||body.action==='verse'){
    const delta=stepOf(body);if(!delta)return {status:400,body:{error:'Choose the next or the previous verse.'}};
    // The phone sends the screen it saw, so a repeated or late tap never moves past a change made elsewhere. A timer or

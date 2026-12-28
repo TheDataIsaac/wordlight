@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseConnectionCode,createSongCatalog,catalogId} from './song-catalog.mjs';
-import {songBadge,songDetailMarkup} from './dist/studio-songs.mjs';
+import {songBadge,songDetailMarkup,songResultsMarkup} from './dist/studio-songs.mjs';
 import {newSong,editSong,cleanSong} from './dist/songs.mjs';
 import {redactSecrets} from './diagnostics.mjs';
 
@@ -195,6 +195,28 @@ test('Song list badges and details: Catalog, Check first, and no Remove',()=>{
  assert.match(songBadge({source:'catalog',status:'reserve'}),/Catalog<\/b> <b class="song-badge warn">Check first/);
  assert.equal(songBadge({source:'freeshow'}),'');
  assert.doesNotMatch(songDetailMarkup({song:SONGS[RIVER],arrangementId:'main',isLocal:true,creditLine:'',tip:()=>''}),/song-library-remove/);
+});
+test('Song results mark the keyboard row, apart from the song in the preview, in Cards, Compact and Split',()=>{
+ const items=['one','two','three'].map(n=>({id:'wl-"'+n,name:'Sample '+n,source:'wordlight',preview:{first:'Sample line',order:['Verse 1','Chorus']}}));
+ const state={items,total:3,native:3,query:'sample',error:''},button=(text,action)=>'<button data-action="'+action+'">'+text+'</button>';
+ for(const view of ['cards','compact','split']){
+  const draw=(selectedId,highlightIndex)=>songResultsMarkup({state,view,selectedId,highlightIndex,button}),html=draw(items[0].id,1);
+  const wrappers=html.match(/<div class="song-hit[^>]*>/g),rows=html.match(/<button[^>]*class="song-row[^>]*>/g);
+  assert.equal(rows.length,3,view);
+  // The arrow keys are on the second song while the first is still in the preview.
+  assert.deepEqual(wrappers.map(w=>/ kb-active"/.test(w)),[false,true,false],view);
+  assert.deepEqual(rows.map(r=>/ kb-active"/.test(r)),[false,true,false],view);
+  assert.deepEqual(wrappers.map(w=>/ active["]/.test(w)),[true,false,false],view+': the highlight alone is not the preview');
+  assert.deepEqual(rows.map(r=>r.match(/aria-selected="(\w+)"/)[1]),['false','true','false'],view);
+  rows.forEach((r,i)=>{
+   assert.ok(r.includes('id="song-opt-'+i+'"')&&r.includes('role="option"')&&r.includes('data-action="song-peek"')&&r.includes('data-song-index="'+i+'"'),view);
+   assert.ok(r.includes('data-song-id="wl-&quot;'+['one','two','three'][i]+'"')&&wrappers[i].includes('data-song-id="wl-&quot;'),view+': the id is escaped');
+  });
+  for(const action of ['song-keep','song-send'])assert.deepEqual([...html.matchAll(new RegExp('data-action="'+action+'" data-song-index="(\\d)"','g'))].map(m=>m[1]),['0','1','2'],view+' '+action);
+  if(view==='cards')assert.equal(html.match(/data-action="song-peek-section" data-song-index="1"/g).length,2);
+  // One song can be both, and no row is marked when nothing is highlighted.
+  assert.match(draw(items[1].id,1),/class="song-row active kb-active"/);assert.doesNotMatch(draw('',-1),/kb-active|aria-selected="true"/);
+ }
 });
 test('Keys and connection codes are hidden in logs and problem reports',()=>{
  const text=redactSecrets('failed for '+KEY+' with '+codeFor(mockUrl,KEY)+' today');

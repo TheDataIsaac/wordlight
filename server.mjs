@@ -14,7 +14,7 @@ import {randomBytes,timingSafeEqual} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
-import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,noteLive,freshSince,liveOpParts,lateHide,sameDeck} from './dist/core.mjs';
+import {DEFAULT,cleanDraft,snapshot,validLive,applyLiveOp,diffLiveOp,cleanStandby,noteLive,screenChangedAt,freshSince,liveOpParts,lateHide,sameDeck} from './dist/core.mjs';
 import {cleanLibrary,activeShow,backgroundAssetIds} from './dist/library.mjs';
 import {createApiBible} from './apibible.mjs';
 import {createSongCatalog,catalogId} from './song-catalog.mjs';
@@ -784,7 +784,7 @@ async function handleBridge(req,res,url){
     const kept=based?Object.fromEntries(['timer','lowerThird'].filter(part=>!freshSince(prev,update.base,[part])).map(part=>[part,prev[part]])):{};
     incoming=prepareLive(prev,{...next,...kept,updated:stamp,graphics:prev.graphics,standby:cleanStandby(prev.standby),blankBlack:!!(next.blank&&next.blankBlack),clearText:!!(!next.blank&&next.clearText)},false);
    }
-   state={...state,live:noteLive(prev,incoming)};
+   state={...state,live:noteLive(prev,incoming,hideOnly?next:null)};
    if(!based&&!hideOnly)bridgeSaw=Number(state.live.updated||0);
    // The screen goes up at once. Its save is waited for after the queue, so a slow disk never holds up a Hide.
    broadcast(hideOnly?diffLiveOp(prev,incoming):null,prev);
@@ -1455,17 +1455,34 @@ function liveFromUpdate(update){
  const live=prepareLive(state.live,applied,clean.lowerThird!==undefined);
  return {live,liveOp:live!==applied?{...clean,lowerThird:live.lowerThird}:clean,base};
 }
+// Which studio page made each of the last changes of the screen, and the change before it. Anything else (the phone, the web
+// studio, a saved show) is not in here, so it counts as somebody else.
+const screenBy=new Map();
+// When the newest slide or Show (shown), Hide (hidden) and step (stepped) that have gone up from each studio page were pressed, on that
+// page's own clock. A step leaves a hidden screen hidden but brings cleared words back, so it is newer only than Clear words.
+const shownBy=new Map();
+function othersSince(live,base,studio){
+ for(let at=screenChangedAt(live);at>Number(base);at=screenBy.get(at).before)if(!studio||screenBy.get(at)?.studio!==studio)return true;
+ return false;
+}
 // A studio's change to the screen. It goes out first and is saved after: a locked or full disk must never stop the projector.
 async function changeScreen(update){
  let answer={ok:true},saved=null,guard=null;
  if(!update.live&&!update.liveOp)return answer;
  await inStateQueue(()=>{
-  const change=liveFromUpdate(update),prev=state.live;
+  // asked: the screen as it was when a slide or a Show was pressed. It may have waited since, and whatever anyone else has made of the
+  // screen meanwhile is newer.
+  // hidden, shown: when a Hide, or what shows the screen again, was pressed. A Hide that the studio has given up for something newer
+  // may still get here after it, and must not cover it.
+  const prev=state.live,studio=String(update.studio||'').slice(0,64),up=shownBy.get(studio)||{shown:0,stepped:0,hidden:0},late=update.asked!==undefined&&othersSince(prev,update.asked,studio),change=late||Number(update.hidden)<Math.max(up.shown,up.hidden,(update.liveOp||update.live).blank?0:up.stepped)?{superseded:true}:liveFromUpdate(update);
   if(change.superseded){answer={ok:true,superseded:true};return;}
-  state={...state,live:noteLive(prev,change.live)};
+  state={...state,live:noteLive(prev,change.live,change.liveOp)};
   broadcast(change.liveOp,prev);
+  if(studio&&(update.shown>0||update.stepped>0||update.hidden>0)){shownBy.delete(studio);shownBy.set(studio,{shown:Number(update.shown)||up.shown,stepped:Number(update.stepped)||up.stepped,hidden:Number(update.hidden)||up.hidden});if(shownBy.size>100)shownBy.delete(shownBy.keys().next().value);}
+  const before=screenChangedAt(prev),at=screenChangedAt(state.live);
+  if(at!==before){screenBy.set(at,{studio,before});if(screenBy.size>100)screenBy.delete(screenBy.keys().next().value);}
   // base, and the change as it was made here, let the sender see whether another change went in just before its own.
-  answer={ok:true,updated:change.live.updated,base:change.base,...(change.liveOp?{liveOp:change.liveOp}:{timer:change.live.timer})};
+  answer={ok:true,updated:change.live.updated,base:change.base,...(change.liveOp?{liveOp:change.liveOp}:{timer:change.live.timer,lowerThird:change.live.lowerThird})};
   // The save is waited for outside the queue, so a Hide or Blackout pressed meanwhile is never held up by it.
   guard=guardHide(prev,change.live);saved=keepScreen();
  });
@@ -1496,7 +1513,7 @@ async function saveShows(update){
    // The screen may have moved on while the shows were written; a change that no longer fits it is left out.
    if(withScreen)try{change=liveFromUpdate(update);}catch{}
    const live=change?.live||wordsOnLive(prev,state.library,library);
-   state={...state,library,draft,live:noteLive(prev,live)};
+   state={...state,library,draft,live:noteLive(prev,live,change?.liveOp)};
    if(update.library)lastWriteId=String(update.writeId||'').slice(0,64);
    remote.showsChanged?.();announceShowsSaved();
    if(live!==prev){broadcast(change?.liveOp||diffLiveOp(prev,live),prev);guard=guardHide(prev,live);saved=keepScreen();}
@@ -1511,7 +1528,8 @@ async function saveShows(update){
 // to leave it alone). The save is waited for outside the queue, so a Hide or Blackout from a studio is never held up by it.
 // commitLive(change) answers with the screen once it is saved. commitLive(change,{deferSave:true}) answers as soon as the
 // outputs have it (and a Hide cannot be undone by a crash), with {live,saved}; saved is the promise of its save ({saved:true}, or {saved:false} and why).
-async function commitLive(change,{deferSave=false}={}){
+// {hides:true} says that this is a Hide, Blackout or Clear words, which counts as a change even if the screen was hidden already.
+async function commitLive(change,{deferSave=false,hides=false}={}){
  let live=state.live,saved=SAVED,guard=null;
  await inStateQueue(()=>{
   const prev=state.live,raw=change(state);live=prev;
@@ -1519,7 +1537,7 @@ async function commitLive(change,{deferSave=false}={}){
   const prevLt=cleanLowerThird(prev.lowerThird),rawLt=cleanLowerThird(raw.lowerThird);
   const explicitLt=prevLt.visible!==rawLt.visible||prevLt.autoHideSeconds!==rawLt.autoHideSeconds;
   live=prepareLive(prev,{...raw,clearText:!!(!raw.blank&&raw.clearText)},explicitLt);
-  state={...state,live:noteLive(prev,live)};
+  state={...state,live:noteLive(prev,live,hides?{blank:true}:null)};
   broadcast(diffLiveOp(prev,live),prev);guard=guardHide(prev,live);saved=keepScreen();
  });
  await guard;

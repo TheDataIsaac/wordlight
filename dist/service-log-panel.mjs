@@ -66,6 +66,9 @@ export async function markCurrentMoment(label=''){
 
 function render(){
  if(!dialog?.open)return;
+ // Every load redraws the dialog: keep the focus, and a note being typed, where they were.
+ const focused=dialog.contains(document.activeElement)&&document.activeElement!==dialog?document.activeElement:null,caret=[focused?.selectionStart,focused?.selectionEnd];
+ const focusKey=focused?.id?'#'+focused.id:focused?.dataset.slog?'[data-slog="'+focused.dataset.slog+'"]':'',typed=dialog.querySelector('#slogMarkLabel')?.value||'';
  const dateOpts=[...(days.length?days:selectedDate?[selectedDate]:[])];
  if(selectedDate&&!dateOpts.includes(selectedDate))dateOpts.unshift(selectedDate);
  const yt=data?.youtubeChapters;
@@ -73,7 +76,7 @@ function render(){
   '<p class="small-note">Every song, verse, slide and marked moment that went live, by date.</p>'+
   '<div class="slog-date-row"><label class="label" for="slogDate">Service date</label><select id="slogDate" class="input">'+(dateOpts.length?dateOpts.map(d=>'<option value="'+e(d)+'"'+(d===selectedDate?' selected':'')+'>'+e(formatDate(d))+'</option>').join(''):'<option value="">Today</option>')+'</select><button class="button" type="button" data-slog="refresh">Refresh</button></div>'+
   '<div class="remote-section"><label class="label" for="slogMarkLabel">Mark this moment (for sermon clips &amp; chapters)</label>'+
-  '<div class="lookup-row"><input id="slogMarkLabel" class="input" maxlength="160" placeholder="Optional note, e.g. Strong quote on grace"><button class="button primary" type="button" data-slog="mark">Mark moment</button></div></div>'+
+  '<div class="lookup-row"><input id="slogMarkLabel" class="input" maxlength="160" placeholder="Optional note, e.g. Strong quote on grace" value="'+e(typed)+'"><button class="button primary" type="button" data-slog="mark">Mark moment</button></div></div>'+
   (note?'<p class="small-note status-error">'+e(note)+'</p>':'')+
   (loading&&!data?'<p class="small-note">Loading…</p>':!data||!data.totalEvents?'<p class="small-note">Nothing has been logged for '+e(formatDate(selectedDate)||'today')+' yet. Send a song, verse or slide to start recording.</p>':
   '<div class="slog-stats small-note">'+[count(data.songs.length,'song'),count(data.scriptures.length,'scripture'),count(data.markers.length,'marker'),data.spanMinutes?'~'+data.spanMinutes+' min span':''].filter(Boolean).map(text=>'<span>'+text+'</span>').join(' · ')+'</div>'+
@@ -83,6 +86,9 @@ function render(){
   (data.songs.length?'<div class="remote-section"><h3 class="section-title">Songs sung ('+data.songs.length+')</h3><ul class="slog-list">'+data.songs.map(s=>'<li><code>'+e(stampOf(s))+'</code> <strong>'+e(s.title)+'</strong>'+(s.times>1?' <span class="small-note">(×'+s.times+')</span>':'')+'</li>').join('')+'</ul></div>':'')+
   (data.scriptures.length?'<div class="remote-section"><h3 class="section-title">Scriptures shown ('+data.scriptures.length+')</h3><ul class="slog-list">'+data.scriptures.map(v=>'<li><code>'+e(stampOf(v))+'</code> <strong>'+e(refText(v.reference))+'</strong>'+(v.translation?' <span class="small-note">'+e(v.translation+(v.secondTranslation?' · '+v.secondTranslation:''))+'</span>':'')+'</li>').join('')+'</ul></div>':'')+
   (data.timeline.length?'<details class="diag-details"><summary>Full service timeline ('+(data.timeline.length===1?'1 item':data.timeline.length+' items')+')</summary><ul class="slog-list">'+data.timeline.map(t=>'<li><code>'+e(stampOf(t))+'</code> <span class="slog-kind">'+e(t.kind)+'</span> '+e(refText(t.label))+(t.durationSec?' <span class="small-note">('+e(formatDuration(t.durationSec))+')</span>':'')+'</li>').join('')+'</ul></details>':''));
+ const again=focusKey&&dialog.querySelector(focusKey);
+ if(again){again.focus();if(typeof caret[0]==='number')again.setSelectionRange(caret[0],caret[1]);}
+ if(focused&&!dialog.contains(document.activeElement))dialog.querySelector('#slogDate').focus();
 }
 
 export function setupServiceLog(studioHooks){hooks=studioHooks;}
@@ -104,6 +110,9 @@ export function openServiceLog(){
    if(ev.key==='Enter'&&ev.target.id==='slogMarkLabel'){ev.preventDefault();const val=ev.target.value;ev.target.value='';await markCurrentMoment(val);}
   });
  }
- if(!dialog.open)dialog.showModal();
+ const opening=!dialog.open,label=dialog.querySelector('#slogMarkLabel');
+ if(opening){if(label)label.value='';dialog.showModal();}
  refresh('');
+ // On the service date, not on the close button.
+ if(opening)dialog.querySelector('#slogDate').focus();
 }

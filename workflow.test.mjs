@@ -74,7 +74,7 @@ async function clickOn(selector){
  for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:at.x,y:at.y,button:'left',clickCount:1});
 }
 async function key(name,code=name,modifiers=0){
- const windowsVirtualKeyCode={Escape:27,' ':32,Enter:13,ArrowLeft:37,k:75}[name];
+ const windowsVirtualKeyCode={Escape:27,' ':32,Enter:13,ArrowLeft:37,ArrowUp:38,ArrowDown:40,Home:36,End:35,F2:113,Tab:9,k:75}[name];
  await cdp('Input.dispatchKeyEvent',{type:name===' '?'keyDown':'rawKeyDown',key:name,code,modifiers,windowsVirtualKeyCode,...(name===' '?{text:' '}:{})});
  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,modifiers,windowsVirtualKeyCode});
 }
@@ -178,9 +178,12 @@ test('Live only shows the live slide large with the next one, steps and jumps, a
  await until("document.querySelector('#nextStage').dataset.empty==='This is the last slide'&&document.querySelector('#toolbarNext').disabled",'the end of the deck');
  await clickOn('#screenToggle');await settled(async()=>(await live()).blank,'Hide');await until("document.querySelector('#screenToggle').textContent==='Show screen'",'the way back');
  await clickOn('#screenToggle');await settled(async()=>!(await live()).blank,'Show');await until("document.querySelector('#screenToggle').textContent==='Hide screen'",'the screen back in the studio');
- // The preview cannot be seen here, so nothing in it can be sent by a key.
- const before=(await live()).updated;await key('Enter','Enter',8);await key('k','KeyK',2);await wait(200);
- assert.equal((await live()).updated,before);assert.notEqual(await run("document.querySelector('#paletteDialog')?.open"),true);
+ // The preview cannot be seen here, so nothing in it can be sent by a key. Quick jump works here too.
+ const before=(await live()).updated;await key('Enter','Enter',8);await wait(200);
+ assert.equal((await live()).updated,before);
+ await key('k','KeyK',2);await until("document.querySelector('#paletteDialog').open",'Quick jump');
+ await key('Escape');await until("!document.querySelector('#paletteDialog').open",'Quick jump closed');
+ assert.equal(await run("document.body.classList.contains('live-only')"),true,'Esc closed Quick jump, not Live only');assert.equal((await live()).updated,before);
  // A reload comes back to the same view.
  await open();assert.equal(await shown('.topbar'),false);await until("document.querySelector('#liveStage').innerText.includes('Sing it out')",'the screen after a reload');
  await clickOn('#liveOnlyToggle');
@@ -260,6 +263,180 @@ test('Start Sunday keeps the last show and opens a new dated one with the same i
  // Pressed again, it opens the same show instead of making another.
  await press('[data-action=shows]');await press('[data-action=start-sunday]');await wait(300);
  assert.equal((await state()).library.shows.length,now.shows.length);
+});
+
+// The keyboard, in this order: Ctrl is 2, Alt 1 and Shift 8 (see key).
+const focused=()=>run("document.activeElement?.id||document.activeElement?.dataset?.action||document.activeElement?.tagName");
+const type=text=>cdp('Input.insertText',{text});
+const dialogOpen=id=>run("!!document.querySelector('#"+id+"')?.open");
+const screenOf=async()=>{const l=await live();return [l.blank,!!l.clearText];};
+
+test('Opening the Bible or Songs tab, or pressing its key, puts the cursor in the search box, so typed words never reach the screen',async()=>{
+ await open();await sing('Test Hymn','First line');const before=(await live()).updated;
+ for(const [tab,box,letter] of [['songs','songQuery','s'],['passage','referenceLookup','f']]){
+  for(const times of [1,2]){await clickOn('[data-tab='+tab+']');assert.equal(await focused(),box,tab+' tab, press '+times);}
+  // B, L, E and the rest of the word are typed, not read as Hide screen and song sections.
+  for(const c of 'blessed')await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:c,code:'Key'+c.toUpperCase(),text:c,windowsVirtualKeyCode:c.toUpperCase().charCodeAt(0)});
+  assert.equal(await run("document.querySelector('#"+box+"').value"),'blessed');
+  await press('[data-tab=design]');await key(letter,'Key'+letter.toUpperCase(),2);
+  assert.equal(await focused(),box,'Ctrl+'+letter.toUpperCase());assert.equal(await run("document.querySelector('.steps .step.active').dataset.tab"),tab);
+  await run("{const q=document.activeElement;q.value='';q.dispatchEvent(new Event('input',{bubbles:true}));}");
+ }
+ assert.equal((await live()).updated,before,'the screen never changed');
+ // The same from Live only and from a long text box.
+ await key('o','KeyO',2);assert.equal(await shown('.topbar'),false);await key('s','KeyS',2);assert.equal(await shown('.topbar'),true);assert.equal(await focused(),'songQuery');
+ await run('document.activeElement.blur()');await key('j','KeyJ');assert.equal(await focused(),'referenceLookup');
+});
+
+test('F2 clears the words and Shift+F2 hides the screen from inside a text box, and the cursor stays where it was',async()=>{
+ await sing('Test Hymn','First line');await clickOn('[data-tab=songs]');await type('some words');
+ await run("document.querySelector('#songQuery').setSelectionRange(2,6)");
+ const cursor=()=>run("(()=>{const q=document.querySelector('#songQuery');return [document.activeElement===q,q.value,q.selectionStart,q.selectionEnd];})()"),kept=[true,'some words',2,6];
+ // The studio has its answer too, so the next press starts from the right screen.
+ const inStudio=(blank,clear)=>until("document.querySelector('#screenToggle').textContent==='"+(blank?'Show':'Hide')+" screen'&&document.querySelector('#clearTextToggle').classList.contains('active')==="+clear,'the studio to show it');
+ for(const [modifiers,want] of [[0,[false,true]],[0,[false,false]],[8,[true,false]],[8,[false,false]]]){
+  await key('F2','F2',modifiers);await settled(async()=>JSON.stringify(await screenOf())===JSON.stringify(want),'the screen to be '+want);await inStudio(...want);assert.deepEqual(await cursor(),kept);
+ }
+ // Also with a window open.
+ await press('[data-action=timer]');await key('F2');await settled(async()=>(await screenOf())[1],'the words cleared');await inStudio(false,true);await key('F2');await settled(async()=>!(await screenOf())[1],'the words back');
+ await key('Escape');await until("!document.querySelector('#timerDialog').open",'the timer closed');
+});
+
+test('Alt with an arrow opens the next item in the preview from anywhere, and Shift+Enter then sends it',async()=>{
+ await open();await sing('Test Hymn','First line');await until("document.querySelector('#toast.visible')!==null",'the message about the send');await press('[data-action=item-new]');await press('[data-tab=songs]');
+ await key('ArrowUp','ArrowUp',1);await until("document.querySelector('#toast').textContent==='Previewing: Test Hymn'",'the name of the item');
+ await clickOn('[data-tab=songs]');const before=(await live()).updated;
+ await key('ArrowDown','ArrowDown',1);await until("document.querySelector('#toast').textContent.startsWith('Previewing: ')",'the next item');
+ await key('ArrowUp','ArrowUp',1);await until("document.querySelector('#preview').innerText.includes('First line')",'back again');
+ assert.equal(await focused(),'songQuery');assert.equal((await live()).updated,before,'it never sends');
+ await key('Enter','Enter',8);await settled(async()=>(await live()).updated>before,'Shift+Enter to send that preview');assert.match(await onScreen(),/First line/);
+});
+
+test('? and Ctrl+/ open one window with every shortcut, which fits a small laptop, and buttons and Quick jump say the same keys',async()=>{
+ await open();await size(1366,690);
+ await key('?','Slash',8);assert.equal(await dialogOpen('shortcutsDialog'),true);
+ assert.equal(await run("document.activeElement.id"),'shortcutsTitle','not on the × button');
+ assert.deepEqual(await run("[...document.querySelectorAll('#shortcutsDialog h3')].map(h=>h.textContent)"),['Search & Navigation','Preview & Send','Live Controls & Safety','Show & Tools']);
+ assert.equal(await run("(()=>{const d=document.querySelector('#shortcutsDialog');return d.scrollHeight<=d.clientHeight&&d.getBoundingClientRect().bottom<=innerHeight;})()"),true,'nothing to scroll');
+ const keys=await run("[...document.querySelectorAll('#shortcutsDialog .keys-table kbd')].map(k=>k.textContent)");
+ for(const k of ['Ctrl+F','Ctrl+S','Ctrl+K','Alt+↓','Alt+↑','Alt+V','Ctrl+O','F2','Shift+F2','B','Shift+B','Space','Ctrl+/','?'])assert.ok(keys.includes(k),k);
+ await key('Escape');await until("!document.querySelector('#shortcutsDialog').open",'closed');
+ await clickOn('[data-tab=songs]');await key('/','Slash',2);assert.equal(await dialogOpen('shortcutsDialog'),true,'from a text box');
+ await key('/','Slash',2);await until("!document.querySelector('#shortcutsDialog').open&&document.activeElement.id==='songQuery'",'closed again, with the cursor back in the box');
+ assert.match(await run("document.querySelector('#liveOnlyToggle').title"),/Ctrl\+O/);
+ // The short names after > in Quick jump.
+ await key('k','KeyK',2);await type('>b');await key('Enter');await until("document.activeElement.id==='referenceLookup'",'>b to open the Bible box');
+ // Ctrl with Page Down belongs to the browser.
+ const before=(await live()).updated;await cdp('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'PageDown',code:'PageDown',modifiers:2,windowsVirtualKeyCode:34});await wait(200);assert.equal((await live()).updated,before);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+});
+
+test('Esc in a new song, an edited song or Fix live lyric asks before typed words go, and thrown-away words can be opened again',async()=>{
+ await open();await clickOn('[data-tab=songs]');await press('[data-action=song-new]');assert.equal(await focused(),'songTitle');
+ // Nothing typed yet: it just closes.
+ await key('Escape');await until("!document.querySelector('#songDialog').open",'an empty new song closed');
+ await press('[data-action=song-new]');await type('Rescued Song');await run("document.querySelector('#songLyrics').focus()");await type('[Verse 1]\nWords worth keeping');
+ const bar="document.querySelector('#songDialog .unsaved-bar')",choice=()=>run('document.activeElement?.dataset?.unsaved');
+ for(const ask of [()=>key('Escape'),()=>clickOn('#songDialog .dialog-top [data-action=song-editor-close]')]){
+  await ask();assert.equal(await dialogOpen('songDialog'),true);assert.equal(await run(bar+'!==null'),true);assert.equal(await choice(),'keep','Keep editing is chosen');
+  await run('document.activeElement.click()');assert.equal(await run(bar+'===null'),true);assert.equal(await focused(),'songLyrics');
+ }
+ // A second Esc is Keep editing too, so two quick presses lose nothing.
+ await key('Escape');await key('Escape');assert.equal(await dialogOpen('songDialog'),true);assert.equal(await run(bar+'===null'),true);
+ await key('Escape');await press('[data-unsaved=discard]');await until("!document.querySelector('#songDialog').open",'closed');
+ await press('#toast .toast-action');
+ assert.deepEqual(await run("[document.querySelector('#songDialog').open,document.querySelector('#songTitle').value,document.querySelector('#songLyrics').value]"),[true,'Rescued Song','[Verse 1]\nWords worth keeping']);
+ // Ctrl+S saves the open editor. While it is on its way nothing closes the window.
+ await run("window.realFetch=window.fetch;window.saveGate=new Promise(r=>{window.letSave=r;});window.fetch=async(u,o)=>{if(u==='/api/songs/library'&&o?.method==='POST')await window.saveGate;return window.realFetch(u,o);}");
+ await key('s','KeyS',2);await key('Escape');await press('#songDialog .dialog-top [data-action=song-editor-close]');assert.equal(await dialogOpen('songDialog'),true,'kept open while saving');
+ await run('window.letSave()');await until("!document.querySelector('#songDialog').open",'saved');await run('window.fetch=window.realFetch');
+ await settled(async()=>(await (await fetch(site+'api/songs?q=worth%20keeping')).json()).items.some(s=>s.name==='Rescued Song'),'the song in the library');
+ // The words on screen, the same way.
+ await until("document.querySelector('#preview').innerText.includes('Words worth keeping')",'the song in the preview');await press('[data-action=send]');await settled(async()=>await onScreen()==='Words worth keeping','the song on screen');
+ await until("document.querySelector('[data-action=song-fix-live]')!==null",'Fix live lyric');await press('[data-action=song-fix-live]');await until("document.activeElement?.id==='lyricWords'",'the words');
+ await run("document.querySelector('#lyricWords').select()");await type('Words saved from the bar');await key('Escape');
+ assert.equal(await dialogOpen('lyricDialog'),true);assert.equal(await choice(),'keep');assert.equal(await onScreen(),'Words worth keeping');
+ await press('[data-unsaved=save]');await settled(async()=>await onScreen()==='Words saved from the bar','Save to change the screen');await until("!document.querySelector('#lyricDialog').open",'closed');
+});
+
+test('>s in Quick jump over Fix live lyric saves nothing: it says to close the window first, and the typed words stay',async()=>{
+ await open();await sing('Test Hymn','First line');await until("document.querySelector('[data-action=song-fix-live]')!==null",'Fix live lyric');
+ await press('[data-action=song-fix-live]');await until("document.activeElement?.id==='lyricWords'",'the words');
+ await run("document.querySelector('#lyricWords').select()");await type('Half typed');
+ const before=await live(),song=JSON.stringify(await songNow(ids['Test Hymn']));
+ for(const command of ['>s','>b']){
+  await key('k','KeyK',2);await until("document.activeElement?.id==='paletteQuery'",'Quick jump');await type(command);await key('Enter');
+  await until("!document.querySelector('#paletteDialog').open&&document.querySelector('#lyricDialog .dialog-feedback')?.textContent==='Close this window first.'",command+' to say why nothing happened');
+  await run("document.querySelector('#lyricDialog .dialog-feedback').textContent=''");
+ }
+ await wait(250);const now=await live();
+ assert.deepEqual([now.updated,now.slides[now.index].text],[before.updated,before.slides[before.index].text],'the screen is as it was');
+ assert.equal(JSON.stringify(await songNow(ids['Test Hymn'])),song,'so is the library');
+ assert.deepEqual([await dialogOpen('lyricDialog'),await run("document.querySelector('#lyricWords').value")],[true,'Half typed']);
+ await key('Escape');await press('[data-unsaved=discard]');await until("!document.querySelector('#lyricDialog').open",'closed');
+});
+
+test('Windows open on their first box and give the focus back, and the Setup menu goes by arrow keys',async()=>{
+ await open();
+ for(const [opener,dialog,first] of [['[data-action=timer]','timerDialog','timerMinutes'],['[data-action=shows]','showsDialog','showsTitle']]){
+  await run("document.querySelector('"+opener+"').focus()");await press(opener);await until("document.querySelector('#"+dialog+"').open",dialog);
+  assert.equal(await focused(),first,dialog);assert.notEqual(await run("document.activeElement.getAttribute('aria-label')?.startsWith('Close')||false"),true);
+  await key('Escape');await until("!document.querySelector('#"+dialog+"').open&&document.activeElement===document.querySelector('"+opener+"')",'the focus back on '+opener);
+ }
+ await run("document.querySelector('#setupMenu>summary').focus();document.querySelector('#setupMenu>summary').click()");
+ const items="[...document.querySelectorAll('#setupMenu .setup-list button')].filter(b=>b.checkVisibility())",at=()=>run(items+'.indexOf(document.activeElement)'),last=await run(items+'.length-1');
+ await key('ArrowDown');assert.equal(await at(),0);await key('ArrowDown');assert.equal(await at(),1);await key('End');assert.equal(await at(),last);await key('Home');assert.equal(await at(),0);
+ await key('Escape');assert.deepEqual(await run("[document.querySelector('#setupMenu').open,document.activeElement===document.querySelector('#setupMenu>summary')]"),[false,true]);
+ // A window opened from the menu gives the focus back to the menu, which has closed.
+ await press('#setupMenu>summary');await press('#setupMenu [data-action=settings-open]');await until("document.querySelector('#settingsDialog').open",'Settings');
+ await key('Escape');await until("document.activeElement===document.querySelector('#setupMenu>summary')",'the focus back on Setup');
+});
+
+// Enter and Space as a real keyboard sends them, so the button or menu with the focus is pressed.
+async function keyPress(name){
+ const [code,text,windowsVirtualKeyCode]={Enter:['Enter','\r',13],' ':['Space',' ',32]}[name];
+ await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,text,windowsVirtualKeyCode});
+ await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode});
+}
+test('Every window in the Setup menu gives the focus back to Setup, however it was opened and closed, and starts on something useful',async()=>{
+ await open();await sing('Test Hymn','First line');const before=(await live()).updated;
+ const summary='#setupMenu > summary',onSummary="document.activeElement===document.querySelector('"+summary+"')";
+ const windows=[['stage-open','stageDialog'],['settings-open','settingsDialog'],['help','helpDialog'],['listen-open','listenDialog'],['phone-remote','remoteDialog'],['lower-open-settings','lowerDialog']];
+ for(const how of ['Enter',' ','mouse'])for(const [action,dialog] of windows){
+  const what=dialog+' opened with '+(how===' '?'Space':how),item='#setupMenu .setup-item[data-action='+action+']';
+  await run('document.activeElement?.blur()');
+  if(how==='mouse'){await clickOn(summary);await clickOn(item);}
+  else{
+   await run("document.querySelector('"+summary+"').focus()");await keyPress(how);await until("document.querySelector('#setupMenu').open",'the menu');
+   await run("document.querySelector('"+item+"').focus()");await keyPress(how);
+  }
+  await until("document.querySelector('#"+dialog+"')?.open",what);
+  // On the title or a control of the window: never the window itself, and never its × button. Still so once it has loaded.
+  const inside="(()=>{const a=document.activeElement,d=document.querySelector('#"+dialog+"');return a!==d&&d.contains(a)&&!a.matches('.dialog-top .icon-button');})()";
+  assert.equal(await run(inside),true,what+' starts on '+await focused());
+  if(dialog==='listenDialog')await until("document.querySelector('#listenDialog [data-listen=install]')",'the Listen window to load');
+  if(dialog==='remoteDialog')await until("document.querySelector('#remotePassword')",'the Phone remote window to load');
+  assert.equal(await run(inside),true,what+' is on '+await focused()+' once loaded');
+  await key('Tab');
+  if(how==='Enter')await key('Escape');
+  else if(how==='mouse')await clickOn('#'+dialog+' .dialog-top .icon-button');
+  else{await run("document.querySelector('#"+dialog+" .dialog-top .icon-button').focus()");await keyPress('Enter');}
+  await until("!document.querySelector('#"+dialog+"').open",dialog+' to close');
+  await until(onSummary,'the focus back on Setup from '+what);
+  assert.equal(await run("document.querySelector('#setupMenu').open"),false);
+ }
+ assert.equal((await live()).updated,before,'Space in the menu never moved the screen');
+});
+
+test('Leaving Live only puts the focus back where it was, or on something in view when nothing had it',async()=>{
+ await open();await clickOn('[data-tab=songs]');assert.equal(await focused(),'songQuery');
+ await key('o','KeyO',2);assert.equal(await shown('.topbar'),false);
+ await key('Escape');assert.equal(await shown('.topbar'),true);assert.equal(await focused(),'songQuery');
+ for(const tab of ['songs','passage','slides','design']){
+  await clickOn('[data-tab='+tab+']');await run('document.activeElement.blur()');assert.equal(await focused(),'BODY');
+  await key('o','KeyO',2);assert.equal(await shown('.topbar'),false);await key('Escape');assert.equal(await shown('.topbar'),true);
+  assert.equal(await run("document.activeElement!==document.body&&document.activeElement.checkVisibility()"),true,tab+' tab: '+await focused());
+ }
 });
 
 test('The phone: a card opens its parts at once, Send puts the song up, and Check first still asks for a read',async()=>{

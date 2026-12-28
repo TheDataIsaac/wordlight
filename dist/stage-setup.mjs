@@ -43,7 +43,9 @@ function render(){
  if(!dialog?.open)return;
  const typed=dialog.querySelector('#stageMessageText')?.value;
  // The refresh redraws the dialog every few seconds: keep the cursor in the box the operator is typing in.
- const focused=dialog.contains(document.activeElement)?document.activeElement:null,focusId=focused?.id,caret=[focused?.selectionStart,focused?.selectionEnd];
+ // A button keeps the focus too, found again by what it does.
+ const focused=dialog.contains(document.activeElement)?document.activeElement:null,caret=[focused?.selectionStart,focused?.selectionEnd];
+ const focusKey=focused?.id&&focused!==dialog?'#'+focused.id:focused?.dataset.stage?'[data-stage="'+focused.dataset.stage+'"]':'';
  const current=stage?.message?.text||'',hidden=!!stage?.message?.hidden;
  const lines=settings?.stageNextLines??2;
  const screens=stage?stage.screens:0;
@@ -65,8 +67,10 @@ function render(){
  addresses().map(([name,url])=>'<p class="small-note"><strong>'+e(name)+'</strong><br><a href="'+e(url)+'" target="_blank" rel="noopener">'+e(url)+'</a></p>').join('')+
  (remote?.enabled&&remote?.running?'<p class="small-note">On a tablet, sign in with the phone remote password first.</p>':'<p class="small-note">For a tablet on the Wi-Fi, turn on the Phone remote; its address then appears here.</p>')+
  '</div>';
- const again=focusId&&dialog.querySelector('#'+focusId);
+ const again=focusKey&&dialog.querySelector(focusKey);
  if(again){again.focus();if(typeof caret[0]==='number'&&again.setSelectionRange)try{again.setSelectionRange(caret[0],caret[1]);}catch{}}
+ // That button is gone or switched off now (Hide became Show again): the message box is the place to carry on from.
+ if(focusKey&&!dialog.contains(document.activeElement))dialog.querySelector('#stageMessageText').focus();
 }
 
 async function setMessage(message){
@@ -104,7 +108,11 @@ export function openStageDisplay(){
   dialog.addEventListener('keydown',ev=>{if(ev.key==='Enter'&&ev.target.id==='stageMessageText'){ev.preventDefault();setMessage(ev.target.value);}});
   dialog.addEventListener('close',()=>clearInterval(refreshTimer));
  }
- if(!dialog.open)dialog.showModal();
- render();refresh();
+ const opening=!dialog.open;
+ if(opening)dialog.showModal();
+ render();
+ // Ready to type the message, not on the close button.
+ if(opening)dialog.querySelector('#stageMessageText').select();
+ refresh();
  clearInterval(refreshTimer);refreshTimer=setInterval(refresh,5000);
 }

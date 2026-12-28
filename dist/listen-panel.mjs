@@ -109,6 +109,15 @@ export function paintBar(){
 function paintLevel(){const dot=document.getElementById('listenLevel');if(dot)dot.style.setProperty('--level',String(Math.min(1,level*8)));}
 
 // ---- The Listen dialog: download once, choose the input, start and stop ----
+const DIALOG_HEAD='<div class="dialog-top"><span class="eyebrow">VERSE LISTENING</span><button class="icon-button" data-listen="close" aria-label="Close">×</button></div>'+
+ '<h2 id="listenTitle" tabindex="-1">Listen for verses</h2>';
+// Drawing the window again leaves the focus on the same control, or on the title if that control has gone.
+function redraw(dialog,html){
+ const at=document.activeElement,inside=dialog.contains(at);
+ const same=!inside||at===dialog?'':at.id?'#'+at.id:at.dataset.listen?'[data-listen="'+at.dataset.listen+'"]':at.tagName==='SUMMARY'?'summary':'';
+ dialog.innerHTML=html;
+ if(inside)(same&&dialog.querySelector(same)||dialog.querySelector('h2')).focus({preventScroll:true});
+}
 async function inputs(){
  try{return (await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');}catch{return [];}
 }
@@ -124,8 +133,7 @@ async function paintDialog(force=false){
  if(mine!==dialogRenderId||!dialog.open)return;
  const chosen=localStorage.getItem(DEVICE_KEY)||'';
  dialogLook=look;
- dialog.innerHTML='<div class="dialog-top"><span class="eyebrow">VERSE LISTENING</span><button class="icon-button" data-listen="close" aria-label="Close">×</button></div>'+
- '<h2 id="listenTitle">Listen for verses</h2>'+
+ redraw(dialog,DIALOG_HEAD+
  '<p class="small-note">Wordlight listens to the sermon and suggests the verse the preacher calls ("John chapter three, verse sixteen") or reads aloud. Suggestions appear under the preview: click one to preview it, double-click to send it. Nothing goes on screen by itself. English speech only.</p>'+
  '<p class="small-note">It all runs on this computer. No sound and no words are sent anywhere. While it listens it uses about 0.8 GB of memory and half of one processor core, freed again when you stop.</p>'+
  (!s?'<p class="small-note">Connecting…</p>':
@@ -136,12 +144,13 @@ async function paintDialog(force=false){
   '<div class="remote-actions">'+(s.listening?'<button class="button" data-listen="stop">Stop listening</button>':'<button class="button primary" data-listen="start">Start listening</button>')+'</div>'+
   '<details class="source-note"><summary>Remove the download</summary><p class="small-note">Frees about '+s.downloadMB+' MB. Download it again to listen.</p><button class="button danger" data-listen="remove">Remove verse listening</button></details>')+
  (s?.listening&&s?.health&&s.health.status!=='ok'?'<p class="small-note status-error">'+e(s.health.message)+'</p>':'')+
- (s?.error?'<p class="small-note status-error">'+e(s.error)+'</p>':'')+(dialogNote?'<p class="small-note status-error">'+e(dialogNote)+'</p>':'');
+ (s?.error?'<p class="small-note status-error">'+e(s.error)+'</p>':'')+(dialogNote?'<p class="small-note status-error">'+e(dialogNote)+'</p>':''));
 }
 export async function openListening(){
  follow();
  const dialog=document.getElementById('listenDialog');if(!dialog)return;
- if(!dialog.open)dialog.showModal();
+ // The title is there before the window opens, so the focus starts on it.
+ if(!dialog.open){dialog.innerHTML=DIALOG_HEAD+'<p class="small-note">Connecting…</p>';dialog.showModal();}
  try{state=await call('/api/listen');}catch(err){dialogNote=err.message;}
  paintDialog(true);
 }
