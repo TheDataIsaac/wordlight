@@ -14,7 +14,8 @@ import {findSpokenReferences,speechTokens} from './dist/spoken-reference.mjs';
 import {createListener,sharedWords,QUOTE_SCORE,QUOTE_MARGIN} from './listen.mjs';
 
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-async function until(check,ms=4000){for(let i=0;i<ms/20;i++){if(await check())return true;await wait(20);}return false;}
+// Starting the speech process took ten seconds on a laptop also running the browser tests, so there is plenty of time.
+async function until(check,ms=30000){for(let i=0;i<ms/20;i++){if(await check())return true;await wait(20);}return false;}
 function refs(lines){let context={};const out=[];for(const line of lines){const r=findSpokenReferences(line,context);context=r.context;out.push(r.references.map(x=>x.reference).join(', '));}return out;}
 
 test('Spoken numbers become numbers: tens and units join, hundreds join, two units stay apart',()=>{
@@ -182,7 +183,7 @@ test('A speech process that dies is started again, a few times; one that never s
   assert.equal(listener.state().waitingForMemory,true,'and says so');
   free=8e9;
   // It keeps dying: after three restarts listening is left off, with the reason.
-  assert.ok(await until(()=>!listener.state().listening,8000),'listening ends');
+  assert.ok(await until(()=>!listener.state().listening),'listening ends');
   assert.match(listener.state().error,/stopped 4 times.*short of memory/);
   assert.throws(()=>listener.audio(Buffer.alloc(8000)),/Listening is off/);
  }finally{listener.stop();}
@@ -220,33 +221,33 @@ test('Listening lifecycle: Stop during a restart, the quiet stop, a quick Stop a
  try{
   // Stop while waiting to start again: nothing starts afterwards.
   let l=use(make(dies,{restartDelays:[1500]}));
-  l.start();assert.ok(await until(()=>l.state().restarting,10000),'it died and waits to start again');
+  l.start();assert.ok(await until(()=>l.state().restarting),'it died and waits to start again');
   l.stop();
   assert.deepEqual([l.state().listening,l.state().restarting],[false,false]);
   await wait(1700);assert.equal(l.state().listening,false,'and nothing started later');
   // The quiet stop: audio keeps listening on; when the studio stops sending, listening ends, without an error. Audio
   // comes from the start, as the studio sends it, so a slow start on a busy computer is not mistaken for silence.
   l=use(make(steady,{quietMs:1000}));
-  l.start();assert.ok(await until(()=>{l.audio(Buffer.alloc(8000));return l.state().ready;},10000));
+  l.start();assert.ok(await until(()=>{l.audio(Buffer.alloc(8000));return l.state().ready;}));
   for(let i=0;i<6;i++){l.audio(Buffer.alloc(8000));await wait(100);}
   assert.equal(l.state().listening,true,'audio keeps it on');
   assert.ok(await until(()=>!l.state().listening,5000),'silence stops it');
   assert.equal(l.state().error,'');
   // The quiet stop also ends a pending restart. Audio keeps coming until the process has died, then stops.
   l=use(make(dies,{restartDelays:[2000],quietMs:400}));
-  l.start();assert.ok(await until(()=>{l.audio(Buffer.alloc(8000));return l.state().restarting;},8000));
+  l.start();assert.ok(await until(()=>{l.audio(Buffer.alloc(8000));return l.state().restarting;}));
   assert.ok(await until(()=>!l.state().listening,5000),'the studio is gone, so it stops');
   await wait(2200);assert.equal(l.state().listening,false,'and the restart never happens');
   // A quick Stop and Start: the old process ending does not touch the new one.
   l=use(make(steady));
-  l.start();assert.ok(await until(()=>l.state().ready,10000));
+  l.start();assert.ok(await until(()=>l.state().ready));
   l.stop();l.start();
-  assert.ok(await until(()=>l.state().ready,10000),'the new one runs');
+  assert.ok(await until(()=>l.state().ready),'the new one runs');
   await wait(300);assert.deepEqual([l.state().listening,l.state().ready,l.state().error],[true,true,'']);
   l.stop();
   // Remove while waiting to start again: everything stops and listening needs downloading again.
   l=use(make(dies,{restartDelays:[1500]}));
-  l.start();assert.ok(await until(()=>l.state().restarting,10000));
+  l.start();assert.ok(await until(()=>l.state().restarting));
   await l.remove();
   assert.deepEqual([l.state().listening,l.state().restarting,l.state().installed],[false,false,false]);
   await wait(400);assert.equal(l.state().listening,false);
@@ -272,7 +273,7 @@ test('Remove while listening waits for the speech process to end, so the whole f
  await writeFile(holder,"import {openSync} from 'node:fs';openSync(process.argv[2]);process.send({type:'ready'});setInterval(()=>{},1000);");
  const listener=createListener({dataDir,search:null,workerFile:holder,workerArgs:[path.join(folder,'model','tokens.txt')],freeMemory:()=>8e9});
  try{
-  listener.start();assert.ok(await until(()=>listener.state().ready,10000),'the speech process runs');
+  listener.start();assert.ok(await until(()=>listener.state().ready),'the speech process runs');
   await listener.remove();
   assert.equal(existsSync(folder),false,'the folder is gone');
   assert.deepEqual([listener.state().listening,listener.state().installed],[false,false]);

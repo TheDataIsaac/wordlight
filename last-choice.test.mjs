@@ -906,7 +906,7 @@ const OTHERS={
  },
  'a step pressed after a card of the On screen strip goes on from it, and the card on screen counts while steps are on their way':async s=>{
   const start=async n=>{await s.fresh();await s.press(card(n),2);await s.screenShows(verse(n));await s.press('[data-action=deck-mode-live]');await s.run('window.only=/api\\/state/');await slow(s,'step');await leave(s);};
-  const strip=n=>s.press('#deck [data-live-slide-id=passage-JHN-3-'+n+']').then(()=>wait(60)),ends=async n=>{await s.run("window.slow='';window.openGate('step')");await wait(900);assert.equal(await s.run('window.wentLive.at(-1)'),verse(n),js([await s.run('window.wentLive'),await s.seen()]));};
+  const strip=n=>s.press('#deck [data-live-slide-id=passage-JHN-3-'+n+']').then(()=>wait(60)),ends=async n=>{await s.run("window.slow='';window.openGate('step')");await s.until('window.wentLive.at(-1)==='+js(verse(n)),verse(n)).catch(()=>{});await wait(900);assert.equal(await s.run('window.wentLive.at(-1)'),verse(n),js([await s.run('window.wentLive'),await s.seen()]));};
   await start(6);await s.key('PageUp');await held(s);await s.press('[data-action=verse-next]');await wait(60);await strip(7);await leave(s);await s.key('PageUp');await ends(6);
   await start(6);await s.key('PageDown');await held(s);await s.press('[data-action=verse-prev]');await wait(60);await strip(6);await leave(s);await s.key('PageUp');await ends(5);
   // A verse step and a slide step, both pressed while the card is still on its way.
@@ -1134,7 +1134,7 @@ const OTHERS={
   for(const [name,[first,ask,goes,blank]] of Object.entries(cases)){
    await s.fresh();await first?.();await s.run("{const f=window.fetch;window.lose=true;window.fetch=async(u,o)=>{if(window.lose&&String(o?.body).includes('\"blank\":true'))throw new TypeError('Failed to fetch');return f(u,o);};}");
    await leave(s);await s.key('b');await says(s,'Hide not confirmed yet');await ask();await held(s);await s.run('window.lose=false');await liveIs(s,x=>x.blank,name+': the Hide');await wait(150);
-   await release(s);await wait(500);const live=await liveNow(s);assert.deepEqual([name,live.blank,live.slides[live.index].text.trim()],[name,blank,goes]);
+   await release(s);await liveIs(s,x=>x.blank===blank&&x.slides[x.index].text.trim()===goes,name).catch(()=>{});await wait(500);const live=await liveNow(s);assert.deepEqual([name,live.blank,live.slides[live.index].text.trim()],[name,blank,goes]);
   }
  },
  'a passage asked for on a hidden screen goes up after Show, though the lower third was changed in between':async s=>{

@@ -34,7 +34,7 @@ before(async()=>{
  await startServer();
  assert.match(code,/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
 });
-after(async()=>{server.kill();await new Promise(r=>setTimeout(r,200));await rm(dataDir,{recursive:true,force:true});});
+after(async()=>{server.kill();await new Promise(r=>setTimeout(r,200));await rm(dataDir,{recursive:true,force:true,maxRetries:20,retryDelay:250});});
 test('Only the local studio can read the pairing code; it is saved in the data folder',async()=>{
  assert.equal((await request('GET','/api/bridge/code',{headers:{Origin:hosted}})).status,403);
  assert.equal((await request('GET','/api/bridge/code',{headers:{Origin:'https://evil.example'}})).status,403);
