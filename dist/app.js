@@ -3,19 +3,18 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,clockDifference} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,activeShow,mergeShows,removeGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,renameScene,copyShow,itemSummary,isEmptyDraft,backgroundAssetIds,placePassageLast,addContent,showMarks,mergeShow,autoItemName as autoName} from './library.mjs';
+import {applyBiblePassage,applySecondVersion,cleanLibrary,activeShow,mergeShows,removeGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,renameScene,copyShow,itemSummary,isEmptyDraft,backgroundAssetIds,placePassageLast,addContent,showMarks,mergeShow,autoItemName as autoName} from './library.mjs';
 import {parseReference,filterSelectedVerses} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,startTickers,liftedLowerThird,tickerEndsAt,GRAPHICS_LIMITS} from './graphics.mjs';
 import {KIND_NAMES,savedIsOn,hasWords} from './saved-graphics.mjs';
-import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {readRecent,rememberRecent} from './picker.mjs';
 import {editSong,settings,applySettings,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
-import {AO_KEY,AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
+import {AO_KEY,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
 import {openPhoneRemote} from './remote-setup.mjs';
 import {openStageDisplay} from './stage-setup.mjs';
 import {setupListening,openListening,paintBar as paintListenBar} from './listen-panel.mjs';
@@ -36,6 +35,7 @@ import {DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sam
 import {deckSelection,switchShow,drawnNavs,liveVerseIsHere,renderVerseNavigation,startSunday,renderShows,handleShowAction,toggleDeckSelection,forgetPages,sendSlideToScreen,renderBulkBar,lastSlidesItem,openItemForSlides,forgetItemEdits,summaryOf,updatePreviewCaption,renderSceneBar,revealCurrentItem,handleItemAction,changeScene,handleDeckAction} from './shows-panel.mjs';
 import {graphicsDraft,readGraphicsForm,graphicsForm,loadGraphicsAssets,openGraphics,renderGraphicsPanel,paintSavedGraphics,paintSavedGraphicStates,savedWithWords,switchSavedGraphic,setSavedEdits,savedEdits,storeImage,handleGraphicsAction} from './graphics-panel.mjs';
 import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
+import {appInfo,nkjvState,setNkjvState,nkjvReady,lookupRequests,nkjvRequest,refreshNKJV,lookupNKJV,nkjvChapter,bibleStatusText,paintBibleInstall,paintNKJV,installedBibles,setInstalledBibles,installedBible,ONLINE_VERSIONS,refreshInstalledBibles,lookupInstalled,showAppInfo,BUILT_IN,catalogCache,setCatalogShown,catalogShown,usedVersions,currentKey,versionInfo,translationOptions,quietChange,setTranslationSelect,paintVersions,openVersions} from './bible-versions.mjs';
 import {renderWords,paintLiveWords,clearLiveWords,addWord,toggleLiveWord,setWordColor,renderDesign} from './design-panel.mjs';
 import {restoreBibleHistory,applySlidePreset,renderSlides,addTextSlide,duplicateTextSlide,duplicatePreviewSlide,deleteFromItem,undoAction,deleteTextSlide,undoDeleted,movePreparedSlide,markSelectedText} from './slides-panel.mjs';
 import {timerFormAppearance,applyTimerAppearance,timerOnCanvas,timerOnlyTag,timerPlaces,clockNote,paintClockNote,handleTimerAction} from './timer-panel.mjs';
@@ -226,7 +226,7 @@ const publishing=new Set();
 let clockOffset=0,clockWarned=false;
 const serverNow=()=>Date.now()+clockOffset;
 // The app's name, and the companion's version and build (from /api/health); a review copy is labelled in every render.
-const APP_NAME='Wordlight · Church Media';let appInfo=null;
+const APP_NAME='Wordlight · Church Media';
 // Slide strip scroll per item (keyed by show and item, since the first item's id repeats between shows): kept while
 // working in one item, restored when coming back to it.
 let deckScrollItem='';const deckScrolls=new Map();
@@ -1551,10 +1551,6 @@ function mountStage(frame,html){
  if(!observed.has(frame)){observer.observe(frame);observed.add(frame);}
  queueLayout(frame);
 }
-// NKJV: the local companion holds the API.Bible key and returns whole chapters or the requested verses.
-// Nothing from it is kept in browser storage.
-let nkjvState=null;
-const nkjvReady=()=>companionReady()&&!!nkjvState?.ready;
 // The local studio calls its own companion. The paired web studio calls the same routes through the companion's bridge
 // (only song and installed-Bible reads, song saves and image uploads pass). An unreachable companion gives an error
 // marked offline, so lookups can fall back to the online copy of the same version.
@@ -1580,69 +1576,13 @@ async function localFetch(path,options={},ms){
  try{return await bgFetch(COMPANION_URL+'/api/bridge'+path.slice(4),{...options,mode:'cors',credentials:'omit',headers:{...(options.headers||{}),Authorization:'Bearer '+pairing.code}},ms);}
  catch(err){if(err.stopped)throw err;const error=new Error('The Wordlight companion on this computer is not reachable.');error.offline=true;throw error;}
 }
-// Reads still on their way (verses, chapters), so a Hide can take the place of a stuck one (see freeConnections).
-const lookupRequests=new Set();
-async function nkjvRequest(pathname,options={}){
- const request={ctrl:new AbortController(),at:performance.now()};if(!options.method)lookupRequests.add(request);
- let response,data;
- try{
-  response=await localFetch(pathname,{cache:'no-store',signal:AbortSignal.any([AbortSignal.timeout(30000),request.ctrl.signal]),...options});
-  data=await response.json().catch(()=>({}));
- }catch(err){if(request.ctrl.signal.aborted)throw new Error(STOPPED);throw err;}
- finally{lookupRequests.delete(request);}
- if(!response.ok)throw new Error(data.error||'The NKJV lookup failed.');return data;
-}
-async function refreshNKJV(){if(!companionReady())return;try{nkjvState=await nkjvRequest('/api/bible/status');}catch{nkjvState=null;}paintNKJV();}
-// NKJV without your own file: your API.Bible key when it is connected, otherwise (or when the companion holding the
-// key is away) the public online NKJV. A failed lookup is reported; another version is never used instead.
-async function lookupNKJV(query){
- const p=parseReference(query);let data=null;
- if(nkjvReady()){
-  const params=new URLSearchParams({book:p.book.id,chapter:p.chapter,verse:p.verse??'',endChapter:p.endChapter,endVerse:p.endVerse??''});
-  if(p.verses?.length)params.set('verses',p.verses.join(','));
-  try{data=await nkjvRequest('/api/bible/nkjv?'+params);}catch(err){if(!err.offline)throw err;}
- }
- data||=await bollsPassage(p);
- return {...data,reference:p.reference,text:data.verses.map(v=>v.text).join('\n'),translation_id:'nkjv'};
-}
-function nkjvChapter(bookId,chapter){
- const online=()=>bollsChapter(bookId,Number(chapter));
- return nkjvReady()?nkjvRequest('/api/bible/nkjv?'+new URLSearchParams({book:bookId,chapter})).catch(err=>{if(!err.offline)throw err;return online();}):online();
-}
-function bibleStatusText(tr){
- if(String(tr).startsWith('ao:'))return 'Online lookup from bible.helloao.org, one chapter at a time.';
- const b=installedBibles?.find(x=>x.id===tr);
- if(!b||(!isLocal&&!b.installed))return 'Online lookup. Your own pasted text works offline.';
- if(!isLocal)return companion.state==='connected'?b.abbreviation+' is installed on this computer. Lookups use the companion.':b.abbreviation+' is installed on this computer, but the companion is not reachable'+(ONLINE_VERSIONS.has(tr)?', so lookups go online.':'.');
- if(b.installed)return b.abbreviation+' is installed on this computer. Lookups work offline.';
- if(b.job?.state==='running')return b.job.message;
- if(b.job?.state==='failed')return b.job.message;
- return 'Online lookup ('+b.abbreviation+' is not installed).';
-}
-function paintBibleInstall(tr){
- const el=$('#bibleInstall');if(!el)return;
- const b=isLocal&&installedBibles?.find(x=>x.id===tr);
- el.innerHTML=!b||b.job?.state==='running'||(b.importOnly&&!b.installed)?'':b.installed?'<details class="bible-installed"><summary>Installed copy</summary><p class="small-note">From <a href="'+e(b.details)+'" target="_blank" rel="noopener">eBible.org</a>.</p>'+button('Remove '+e(b.abbreviation)+' from this computer','bible-remove')+'</details>':button('Install '+e(b.abbreviation)+' for offline use','bible-install');
- el.querySelectorAll('button').forEach(x=>x.dataset.bible=b?.id||'');
-}
-function paintNKJV(){
- const panel=$('#nkjvPastePanel');if(!panel)return;
- const paste='<details class="nkjv-paste"><summary>Use pasted NKJV text instead</summary>'+label('NKJV passage to load','nkjvPasteText')+'<textarea id="nkjvPasteText" rows="6" maxlength="500000" placeholder="Paste NKJV text here..."></textarea><p class="small-note">Uses the reference above. Leave a blank line to start a new slide.</p><button class="button" id="loadNKJV">Load pasted NKJV</button></details>';
- // Your own NKJV file (FreeShow .fsb or VPL) makes NKJV work offline; it is never downloaded or shared.
- const importNote=isLocal&&!installedBible('nkjv')?'<p class="small-note">Have your own NKJV Bible file (FreeShow .fsb or VPL)? Import it to look up NKJV offline. Import only a file you are licensed to use; it stays on this computer.</p>'+button('Import NKJV file','nkjv-import'):'';
- const key=nkjvReady()?'<p class="small-note">API.Bible key connected'+(nkjvState.key==='environment'?' (from WORDLIGHT_API_BIBLE_KEY)':'')+'.</p>'+button('Disconnect NKJV','nkjv-disconnect')
-  :'<p class="hint">Or paste the API key from your API.Bible account. Wordlight checks that it can read NKJV, then keeps the key in the companion on this computer only.</p>'+label('API.Bible key','nkjvKey')+'<input id="nkjvKey" type="password" autocomplete="off" spellcheck="false" maxlength="200">'+button('Connect NKJV','nkjv-connect')+'<p id="nkjvSetupStatus" class="small-note" aria-live="polite"></p>';
- panel.innerHTML=(isLocal&&!installedBible('nkjv')?'<details class="nkjv-own"><summary>Use your own NKJV (optional)</summary>'+importNote+key+'</details>':'')+paste;
- $('#loadNKJV').addEventListener('click',()=>{try{const text=$('#nkjvPasteText').value,ref=$('#referenceLookup').value,show=activeShow(library);const checkDraft=clone(draft);applyPastedNKJV(checkDraft,text,ref);openItemForSlides('Scripture');const scene=activeScene(show),prevRef=draft.reference,prevText=draft.passage;if(prevRef&&prevText.trim()&&prevRef!==checkDraft.reference)recordBibleHistory(draft,captureBibleSnapshot(draft));placePassageLast(draft);applyPastedNKJV(draft,text,ref);if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,draft.reference);summaryCache=new WeakMap();++lookupId;lookupBusy=false;remember();render();toast('Pasted NKJV loaded in preview.');}catch(err){toast(err.message);}});
- $('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
-}
 document.addEventListener('click',ev=>{if(ev.target.closest('[data-action="nkjv-import"]'))chooseFile($('#bibleImportFile'));});
 $('#bibleImportFile')?.addEventListener('change',async ev=>{
  const file=ev.target.files[0];ev.target.value='';if(!file)return;
  try{
   if(file.size>50e6)throw new Error('Choose a Bible file up to 50 MB.');
   toast('Importing '+file.name+'…');
-  installedBibles=(await nkjvRequest('/api/bibles/import?'+new URLSearchParams({id:'nkjv',name:file.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await file.arrayBuffer()})).bibles;
+  setInstalledBibles((await nkjvRequest('/api/bibles/import?'+new URLSearchParams({id:'nkjv',name:file.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:await file.arrayBuffer()})).bibles);
   const b=installedBibles.find(x=>x.id==='nkjv');paintNKJV();$('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
   toast('NKJV imported: '+(b?.verses||0).toLocaleString()+' verses. Lookups now work offline.');
  }catch(err){toast(err.message||'That file could not be imported.');}
@@ -1653,64 +1593,16 @@ document.addEventListener('click',async ev=>{
  try{
   if(connect&&status)status.textContent='Checking the key with API.Bible…';
   const key=connect?$('#nkjvKey')?.value||'':'';if(connect&&$('#nkjvKey'))$('#nkjvKey').value='';
-  nkjvState=await nkjvRequest(connect?'/api/bible/connect':'/api/bible/disconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(connect?{key}:{})});
+  setNkjvState(await nkjvRequest(connect?'/api/bible/connect':'/api/bible/disconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(connect?{key}:{})}));
   paintNKJV();toast(connect?'NKJV connected. Look up any reference as usual.':'NKJV disconnected. The key was removed from this computer.');
  }catch(err){if(status){status.textContent=err.message;status.className='small-note status-error';}else toast(err.message);}
 });
-// Installed Bibles: read from the companion's data folder, so lookups need no internet. The list is read once when
-// the Bible panel opens and polled only while an install is running.
-let installedBibles=null,bibleInstallTimer=0;
-const installedBible=tr=>companionReady()&&!!installedBibles?.find(b=>b.id===tr&&b.installed);
-// Versions that can also be looked up online when the paired companion is not reachable.
-const ONLINE_VERSIONS=new Set(['kjv','web','asv','bbe','darby','oeb-us','oycb','nkjv']);
-async function refreshInstalledBibles(){
- if(!companionReady())return;
- try{installedBibles=(await nkjvRequest('/api/bibles')).bibles;}catch{installedBibles=null;}
- paintNKJV();
- clearTimeout(bibleInstallTimer);if(installedBibles?.some(b=>b.job?.state==='running'))bibleInstallTimer=setTimeout(refreshInstalledBibles,1000);
- $('#lookupTranslation')?.dispatchEvent(new Event('nkjv-state'));
-}
-async function lookupInstalled(tr,query){
- const p=parseReference(query),params=new URLSearchParams({translation:tr,book:p.book.id,chapter:p.chapter,verse:p.verse??'',endChapter:p.endChapter,endVerse:p.endVerse??''});
- if(p.verses?.length)params.set('verses',p.verses.join(','));
- const data=await nkjvRequest('/api/bibles/passage?'+params);
- return {...data,reference:p.reference,text:data.verses.map(v=>v.text).join('\n'),translation_id:tr};
-}
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('[data-action="bible-install"],[data-action="bible-remove"]');if(!t)return;
- try{const install=t.dataset.action==='bible-install';installedBibles=(await nkjvRequest('/api/bibles/'+(install?'install':'remove'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:t.dataset.bible})})).bibles;refreshInstalledBibles();}
+ try{const install=t.dataset.action==='bible-install';setInstalledBibles((await nkjvRequest('/api/bibles/'+(install?'install':'remove'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:t.dataset.bible})})).bibles);refreshInstalledBibles();}
  catch(err){toast(err.message);}
 });
-// Version and build of the local companion, shown in OBS & screens. A review copy (WORDLIGHT_PREVIEW=1) also says so
-// in the header and window title.
-async function showAppInfo(){
- try{appInfo=await (await bgFetch('/api/health',{cache:'no-store'},10000)).json();}catch{return;}
- const build=$('#appBuild');if(build)build.textContent='Wordlight '+appInfo.version+' · build '+appInfo.build+(appInfo.preview?' · preview copy':'');
- if(appInfo.preview){document.title=APP_NAME+' (preview)';const label=$('.logo span');if(label&&!/PREVIEW/.test(label.textContent))label.textContent+=' · PREVIEW';}
-}
-// Version selector: pinned versions first, then the other built-in ones; the current version if it is neither.
-const BUILT_IN=[['kjv','King James Version (KJV)'],['web','World English Bible (WEB)'],['asv','American Standard Version (ASV)'],['bbe','Bible in Basic English (BBE)'],['darby','Darby Bible'],['oeb-us','Open English Bible (US)'],['oycb','Yorùbá · Open Yoruba Contemporary Bible (OYCB)'],['nkjv','New King James Version (NKJV)']];
-let catalogCache=null,catalogShown=50,catalogQuery='';const usedVersions=new Map();
-// The version being looked up: the key saved with the passage, or (older shows) the on-screen version label.
-const currentKey=()=>draft.verseRange?.translation||draft.translation.toLowerCase();
-function versionInfo(key){
- const pinned=readPinned(localStorage).find(p=>p.key===key),row=usedVersions.get(key)||catalogCache?.find(r=>r.key===key);
- if(row)return {label:row.label,name:row.name,credit:aoCredit(row)};
- if(pinned)return {label:pinned.label,name:pinned.name,credit:pinned.credit};
- // An AO version from a saved show: its label and credit are already in the show.
- return {label:draft.translation||key.slice(3),name:draft.translation||key.slice(3),credit:draft.scriptureAttribution||''};
-}
-function translationOptions(current){
- const pinned=readPinned(localStorage),pinnedKeys=new Set(pinned.map(p=>p.key));
- const opt=(key,text)=>'<option value="'+e(key)+'" '+(key===current?'selected':'')+'>'+e(text)+'</option>';
- const known=BUILT_IN.some(([k])=>k===current)||pinnedKeys.has(current);
- return '<optgroup label="Pinned">'+pinned.map(p=>opt(p.key,p.name+' ('+p.label+')')).join('')+'</optgroup>'+
-  (current&&!known&&isLookupKey(current)?'<optgroup label="This passage">'+opt(current,versionInfo(current).name)+'</optgroup>':'')+
-  '<optgroup label="Other versions">'+BUILT_IN.filter(([k])=>!pinnedKeys.has(k)).map(([k,t])=>opt(k,t)).join('')+'</optgroup>';
-}
-// quiet: the list is only brought in step here, and the caller does the lookup.
-const quietChange=()=>new CustomEvent('change',{detail:{quiet:true}});
-function setTranslationSelect(key){const s=$('#lookupTranslation');if(!s)return;s.innerHTML=translationOptions(key);s.value=key;s.dispatchEvent(quietChange());}
+
 // Choosing another version loads the open passage in it, in the preview only. Each choice has its own number, so quick
 // changes drop the ones still loading. versionFailed is a version that could not be loaded: the preview then still holds
 // the old one, and nothing is sent in its place.
@@ -1841,36 +1733,12 @@ function cycleVersion(dir){
  setBoxAside();if(!reloadVersion(next,want))toast(versionSaid());
  return true;
 }
-// Versions dialog: the AO catalogue (metadata only) is fetched when the dialog first opens and kept for a day.
-async function loadCatalog(){
- if(catalogCache)return catalogCache;
- try{const saved=JSON.parse(localStorage.getItem('wordlight-version-catalog')||'null');if(saved&&Date.now()-saved.at<864e5&&Array.isArray(saved.rows)){catalogCache=saved.rows;return catalogCache;}}catch{}
- const response=await fetch(AO_CATALOG_URL,{signal:AbortSignal.timeout(20000)});
- if(!response.ok)throw new Error('The version list could not be loaded ('+response.status+').');
- catalogCache=catalogRows(await readLimitedJSON(response,5e6,'The version list'));
- try{localStorage.setItem('wordlight-version-catalog',JSON.stringify({at:Date.now(),rows:catalogCache}));}catch{}
- return catalogCache;
-}
-function paintVersions(){
- const list=$('#versionsList');if(!list)return;
- const rows=filterRows(catalogCache||[],catalogQuery),pinned=new Set(readPinned(localStorage).map(p=>p.key));
- list.innerHTML=rows.slice(0,catalogShown).map(r=>'<div class="version-row"><div><strong>'+e(r.name)+'</strong><span class="small-note">'+e(r.label)+' · '+e(r.language)+' · '+e(coverage(r))+' · '+(r.publicDomain?'public domain':r.licenseUrl?'<a href="'+e(r.licenseUrl)+'" target="_blank" rel="noopener">licence</a>':'licence not stated')+'</span></div><button class="button" data-action="version-use" data-key="'+e(r.key)+'">Use</button><button class="button" data-action="version-pin" data-key="'+e(r.key)+'">'+(pinned.has(r.key)?'Unpin':'Pin')+'</button></div>').join('')+
-  (rows.length>catalogShown?button('Show more ('+(rows.length-catalogShown)+' more)','versions-more'):'');
- $('#versionsCount').textContent=rows.length+' of '+(catalogCache||[]).length+' versions';
-}
-async function openVersions(){
- const d=$('#versionsDialog');catalogShown=50;
- d.innerHTML=dialogHead('More Bible versions','versionsTitle','versions-close')+'<p class="small-note">Open translations listed by bible.helloao.org, looked up online one chapter at a time. Pin the ones you use to keep them at the top of the Bible panel.</p>'+input('versionsSearch',catalogQuery,'placeholder="Search by name, language or abbreviation" autocomplete="off" aria-label="Search versions"')+'<p id="versionsCount" class="small-note" aria-live="polite">Loading the version list…</p><div id="versionsList" class="versions-list"></div>';
- if(!d.open)d.showModal();
- $('#versionsSearch').addEventListener('input',ev=>{catalogQuery=ev.target.value;catalogShown=50;paintVersions();});
- try{await loadCatalog();paintVersions();}catch(err){$('#versionsCount').textContent=(err.message||'The version list could not be loaded.')+' Check the internet connection.';}
-}
 document.addEventListener('click',ev=>{
  const t=ev.target.closest('[data-action="versions-open"],[data-action="versions-close"],[data-action="versions-more"],[data-action="version-use"],[data-action="version-pin"]');if(!t)return;
  const action=t.dataset.action;
  if(action==='versions-open'){openVersions();return;}
  if(action==='versions-close'){$('#versionsDialog').close();return;}
- if(action==='versions-more'){catalogShown+=50;paintVersions();return;}
+ if(action==='versions-more'){setCatalogShown(catalogShown+50);paintVersions();return;}
  const row=(catalogCache||[]).find(r=>r.key===t.dataset.key);if(!row)return;
  usedVersions.set(row.key,row);
  if(action==='version-pin'){
@@ -3418,7 +3286,7 @@ function showCompanion(result){
  const viewers=$('#pairingViewers');if(viewers&&isLocal)viewers.textContent=companion.state==='connected'?describeViewers(companion.viewers):'';
 }
 function forgetCompanionSongs(){songPreviewCache.clear();Object.assign(songState,{categories:null,items:[],total:0,error:'',selected:null,native:undefined,freeshow:undefined,highlight:0,highlightId:'',highlightMoved:false,shownFor:'',catalogPending:false,catalogBusy:false,catalogError:''});}
-function forgetCompanionData(){installedBibles=null;nkjvState=null;designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
+function forgetCompanionData(){setInstalledBibles(null);setNkjvState(null);designAssets=false;graphicsAssets=[];forgetCompanionSongs();if(tab==='songs')renderSongs();}
 // The companion's screen as it is, so the next Send is made from it.
 function showCompanionLive(remote){live=remote;bridge.saw(remote.updated);cacheLive();tellOtherTabs();renderLive();paintTimers();}
 async function mirrorCompanionLive(){
@@ -3887,7 +3755,9 @@ export function setSummaryCache(value){return summaryCache=value;}
 export function setLastRundownHtml(value){return lastRundownHtml=value;}
 export function setTab(value){return tab=value;}
 export function setDictionary(value){return dictionary=value;}
+export function setLookupId(value){return lookupId=value;}
 export function setWordLookupId(value){return wordLookupId=value;}
 export function setSendAsked(value){return sendAsked=value;}
 export function setLastSettingsStandbyKey(value){return lastSettingsStandbyKey=value;}
-export {$,e,clone,icon,draft,library,live,deckSelecting,dblIntent,resetIntent,graphicsAssets,designAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,FINDING_PASSAGE,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,sayDropped,dropSong,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,itemUndo,summaryCache,lastRundownHtml,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,wordLookupId,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,toSend,sendFound,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,getNote,render,bibleHistoryKey,captureBibleSnapshot,recordBibleHistory,applyTokenStyle,activeTextSlide,getStudyText,renderPreview,renderDeck,kindLabel,hideBefore,selectStandby,paintStandbyControl,currentStandbyStateKey,syncStandbySection,mountStage,companionReady,bgFetch,localFetch,currentKey,quietChange,versionLoad,wantedLookup,drawArrival,pickedSlide,hasPassage,previewsPassage,guessInBox,showGuess,sendVersion,refreshSecondVersion,lookupPassage,openVerseResult,verseMark,verseRows,markVerse,ROW_GONE,sendVerseResult,sendItem,adaptedCredit,searchDictionary,airState,airWord,shortcutsNote,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,movesTurn,holdMoves,isWaiting,waitOnce,sendPreview,sendFromKeys,armSearchArrows,lookupBusy,paintTimers,noteClock,forgetCompanionSongs,showLiveCard,chooseFile,paintLiveObsBar,sendQuickText};
+export function setLookupBusy(value){return lookupBusy=value;}
+export {$,e,clone,icon,draft,library,live,deckSelecting,dblIntent,resetIntent,companion,graphicsAssets,designAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,FINDING_PASSAGE,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,sayDropped,dropSong,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,itemUndo,summaryCache,lastRundownHtml,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,APP_NAME,deckKey,tab,isLocal,lookupId,wordLookupId,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,toSend,sendFound,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,getNote,render,bibleHistoryKey,captureBibleSnapshot,recordBibleHistory,applyTokenStyle,activeTextSlide,getStudyText,renderPreview,renderDeck,kindLabel,hideBefore,selectStandby,paintStandbyControl,currentStandbyStateKey,syncStandbySection,mountStage,companionReady,STOPPED,bgFetch,localFetch,versionLoad,wantedLookup,drawArrival,pickedSlide,hasPassage,previewsPassage,guessInBox,showGuess,sendVersion,refreshSecondVersion,lookupPassage,openVerseResult,verseMark,verseRows,markVerse,ROW_GONE,sendVerseResult,sendItem,adaptedCredit,searchDictionary,airState,airWord,shortcutsNote,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,movesTurn,holdMoves,isWaiting,waitOnce,sendPreview,sendFromKeys,armSearchArrows,lookupBusy,paintTimers,noteClock,forgetCompanionSongs,showLiveCard,chooseFile,paintLiveObsBar,sendQuickText};

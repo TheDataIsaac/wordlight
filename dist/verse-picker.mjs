@@ -1,7 +1,8 @@
 // Choosing a passage without typing it all: the book, chapter and verse picker, and completing a book name.
 import {suggestBooks,withBook,matchingBooks,completeBook} from './reference.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent} from './picker.mjs';
-import {$,e,icon,draft,dblIntent,previewDraft,wordSearch,FINDING_PASSAGE,sayDropped,dropSong,tab,setTab,toast,toSend,sendFound,sendInfo,screenNow,sendScreen,button,dialogHead,render,currentKey,quietChange,wantedLookup,hasPassage,previewsPassage,guessInBox,showGuess,sendVersion,lookupPassage,openVerseResult,verseMark,verseRows,markVerse,sendVerseResult,currentSnapshot,sendFromKeys,armSearchArrows} from './app.js';
+import {currentKey,quietChange} from './bible-versions.mjs';
+import {$,e,icon,draft,dblIntent,previewDraft,wordSearch,FINDING_PASSAGE,sayDropped,dropSong,tab,setTab,toast,toSend,sendFound,sendInfo,screenNow,sendScreen,button,dialogHead,render,wantedLookup,hasPassage,previewsPassage,guessInBox,showGuess,sendVersion,lookupPassage,openVerseResult,verseMark,verseRows,markVerse,sendVerseResult,currentSnapshot,sendFromKeys,armSearchArrows} from './app.js';
 
 // Book suggestions for the reference field. Local only; the chapter and verse typed so far are kept.
 export function setupBookAutocomplete(field){
