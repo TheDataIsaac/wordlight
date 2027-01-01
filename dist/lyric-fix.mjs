@@ -2,7 +2,8 @@
 import {MAIN_SCENE,sceneDraft} from './library.mjs';
 import {storedWords,tidyWords,fixWords,fixLive} from './live-lyric.mjs';
 import {songApi,searchSongLibrary,findSongEntry} from './songs-panel.mjs';
-import {$,e,library,live,songScratch,refreshScratchLook,setSummaryCache,lastSongChipClickAt,tab,toast,remember,publish,button,dialogHead,render,companionReady,localFetch,forgetCompanionSongs,sectionKey} from './app.js';
+import {sectionKey} from './settings-panel.mjs';
+import {$,e,library,live,songScratch,refreshScratchLook,setSummaryCache,lastSongChipClickAt,tab,toast,remember,publish,button,dialogHead,render,companionReady,localFetch,forgetCompanionSongs} from './app.js';
 
 let lastLiveSongHtml='',lastLiveSongActive='';
 // Keeps the active chip visible inside single-row horizontally scrollable live bars, using the smallest scroll needed.

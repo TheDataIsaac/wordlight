@@ -4,7 +4,8 @@ import {backgroundAssetIds} from './library.mjs';
 import {cleanGraphics,graphicsMarkup,dropPlace,startTickers,tickerShowing,GRAPHICS_KINDS,GRAPHICS_POSITIONS,GRAPHICS_LIMITS} from './graphics.mjs';
 import {MAX_SAVED_GRAPHICS,KIND_NAMES,cleanSavedGraphics,savedIsOn,hasWords,switchSaved,savedGraphicsMarkup,savedFromTile,paintSavedStates,tickerRuns} from './saved-graphics.mjs';
 import {settings} from './songs.mjs';
-import {$,e,library,live,setGraphicsAssets,graphicsAssets,setGraphicsUpload,serverNow,isLocal,toast,publishChange,button,tip,dialogHead,mountStage,bgFetch,localFetch,paintTimers,changeSettings,chooseFile} from './app.js';
+import {changeSettings} from './settings-panel.mjs';
+import {$,e,library,live,setGraphicsAssets,graphicsAssets,setGraphicsUpload,serverNow,isLocal,toast,publishChange,button,tip,dialogHead,mountStage,bgFetch,localFetch,paintTimers,chooseFile} from './app.js';
 
 let graphicsDraft=null,previewBackground=false;
 // The saved graphic being changed in the Graphics window, the name typed for it, and whether the set-up part is open.

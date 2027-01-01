@@ -12,7 +12,7 @@ import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
-import {editSong,settings,applySettings,cleanSettings,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
+import {editSong,settings,applySettings,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
@@ -22,10 +22,10 @@ import {openStageDisplay} from './stage-setup.mjs';
 import {setupListening,openListening,paintBar as paintListenBar} from './listen-panel.mjs';
 import {setupServiceLog,openServiceLog,markCurrentMoment} from './service-log-panel.mjs';
 import {loadNotices,paintNotices} from './notices-bar.mjs';
-import {setupGettingStarted,paintGettingStarted,reopenGettingStarted} from './getting-started.mjs';
-import {showUpdates,refreshUpdates} from './update-setup.mjs';
+import {setupGettingStarted,paintGettingStarted} from './getting-started.mjs';
+import {refreshUpdates} from './update-setup.mjs';
 import {createRecentScenes,groupScenes,quickScenes,sceneButton,scenePanelMarkup} from './obs-scenes.mjs';
-import {mountSettingsExtras,updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
+import {updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
 import {createUndoStack,undoHome,restoreDeleted} from './undo.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
@@ -35,8 +35,9 @@ import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive
 // Panels and dialogs in files of their own. They only declare things: everything that runs at start is in this file,
 // in order. They import what they share back from here, which works because they use it only when called.
 import {graphicsDraft,readGraphicsForm,graphicsForm,graphicsAssetError,loadGraphicsAssets,openGraphics,renderGraphicsPanel,paintSavedGraphics,paintSavedGraphicStates,savedWithWords,switchSavedGraphic,setSavedEdits,savedEdits,storeImage,handleGraphicsAction} from './graphics-panel.mjs';
-import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,songCatalogChanged,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
+import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
 import {timerFormAppearance,applyTimerAppearance,timerOnCanvas,timerOnlyTag,timerPlaces,clockNote,paintClockNote,handleTimerAction} from './timer-panel.mjs';
+import {openSettings,changeSettings,handleSettingsAction,receiveSettings} from './settings-panel.mjs';
 import {paintLiveSongBar,openLyricFix} from './lyric-fix.mjs';
 import {setPendingNewSong,pendingNewSong,songSaving,setSongSaving,setLibraryEdit,libraryEdit,outsideBox,setPressedOutside,pressedOutside,setSongEdited,lastDiscardedSongDraft,isEditor,editorSave,editorSaving,editorDirty,closeEditor,setEditorField,keepEditing,discardEditor,reopenDiscarded,openImportGuide,addSongEntry,readImportedSong,notInLibrary,catalogSong,importLibraryFile,isLibraryFile} from './song-editor.mjs';
 const $=s=>document.querySelector(s);
@@ -4246,61 +4247,6 @@ function handlePickerAction(action,t,ev){
 
 function showLiveCard(ok){if(ok&&stripMode()!=='live')$('.slide-card .live-pin')?.closest('.slide-card')?.scrollIntoView({block:'nearest',inline:'nearest'});}
 
-function sectionKey(s){return s.kind==='verse'&&s.number>=1&&s.number<=9?String(s.number):{chorus:'C','pre-chorus':'P',bridge:'G',tag:'T',ending:'E',outro:'E'}[s.kind]||'';}
-// Settings, shared with the phone and kept by the companion.
-function settingRow(id,text,checked){return '<label><input type="checkbox" id="'+id+'" '+(checked?'checked':'')+'> '+text+'</label>';}
-function renderSettings(){
- const s=settings(),field=(text,id,options)=>'<label class="settings-field"><span>'+text+'</span><select id="'+id+'">'+options+'</select></label>';
- $('#settingsDialog').innerHTML=dialogHead('Settings','settingsTitle','settings-close','Close settings')+'<p class="small-note">Shared with the phone remote. Saved on this computer as soon as you change them.</p><div class="settings-grid">'+
- '<section class="settings-group settings-wide settings-screens"><h3>Screens</h3>'+settingRow('setFade','Fade between slides on the projector and OBS (0.4 s)',s.fadeSlides)+'<div id="projectorSection"></div></section>'+
- '<section class="settings-group"><h3>Sending</h3>'+field('One click on a search result','setResultClick','<option value="preview" '+(s.resultClick==='preview'?'selected':'')+'>Shows it in the preview</option><option value="send" '+(s.resultClick==='send'?'selected':'')+'>Sends it to the screen</option>')+field('One tap on the phone','setPhoneTap','<option value="select" '+(s.phoneTap==='select'?'selected':'')+'>Selects it</option><option value="send" '+(s.phoneTap==='send'?'selected':'')+'>Sends it to the screen</option>')+settingRow('setCheckFirst','Songs marked Check first always stop at the preview',s.checkFirst)+settingRow('setReserve','Include Check first songs in song search',s.searchReserve)+(songState.freeshow==null?'':settingRow('setFreeShow','Include FreeShow songs in song search, by title',s.searchFreeShow))+'</section>'+
- '<section class="settings-group"><h3>Songs on screen</h3>'+field('Lines per slide','setLines',LINES_PER_SLIDE.map(n=>'<option value="'+n+'" '+(n===s.linesPerSlide?'selected':'')+'>'+(n||'As typed')+'</option>').join(''))+settingRow('setRepeat','Hide repeat marks like (2x)',s.hideRepeatMarks)+settingRow('setCaps','All capitals',s.allCaps)+settingRow('setFooter','Show song name and section at the bottom',s.songFooter)+'<p class="small-note">The saved words never change. A song already on screen changes when it is sent again.</p></section>'+
- '<section class="settings-group settings-wide" id="songCatalogSection"></section>'+
- '<section class="settings-group settings-wide" id="standbySection"></section><section class="settings-group settings-wide" id="quickTextsSection"></section><section class="settings-group settings-wide" id="obsWsSection"></section><section class="settings-group settings-wide" id="backupsSection"></section><section class="settings-group settings-wide" id="diagnosticsSection"></section>'+
- '<section class="settings-group" id="updateSection"></section><section class="settings-group"><h3>Help</h3><p class="small-note">The setup steps for this computer, each with a button that does it.</p>'+button('Show Getting started again','settings-getting-started')+'</section><section class="settings-group settings-wide"><h3>Keys</h3>'+shortcutsNote()+'</section></div><p id="settingsError" class="small-note status-error" aria-live="polite"></p>'+button('Reset song and sending settings','settings-reset');
- const send=change=>changeSettings(change);
- $('#setLines').addEventListener('change',ev=>send({linesPerSlide:Number(ev.target.value)}));
- $('#setResultClick').addEventListener('change',ev=>send({resultClick:ev.target.value}));
- $('#setPhoneTap').addEventListener('change',ev=>send({phoneTap:ev.target.value}));
- for(const [id,key] of [['setRepeat','hideRepeatMarks'],['setCaps','allCaps'],['setFooter','songFooter'],['setCheckFirst','checkFirst'],['setFreeShow','searchFreeShow'],['setReserve','searchReserve'],['setFade','fadeSlides']])$('#'+id)?.addEventListener('change',ev=>send({[key]:ev.target.checked}));
- showUpdates();
- lastSettingsStandbyKey=currentStandbyStateKey();
- mountSettingsExtras({settings,changeSettings,toast,onCatalogChange:songCatalogChanged,sendQuickText,onObsStatus:paintLiveObsBar,getAssets:()=>graphicsAssets,getLiveStandby:()=>cleanStandby(live.standby),isStandbyShowing:()=>!!((live.blank||!live.slides[live.index])&&!live.blankBlack),selectStandby,syncStandbySection,uploadStandbyImage:()=>{graphicsUpload='standby-preset';chooseFile($('#graphicsFile'));}});
-}
-function openSettings(){if(!isLocal)return;if(!$('#settingsDialog').open){resetStandbyEdit();renderSettings();$('#settingsDialog').showModal();}else renderSettings();
- loadGraphicsAssets().then(()=>{if($('#settingsDialog').open)paintStandbySection();});
- // Whether FreeShow is on this computer is known after the first song search; ask once if it has not run yet.
- if(songState.native===undefined)searchSongLibrary(false).then(()=>{if($('#settingsDialog').open&&songState.freeshow!=null)renderSettings();}).catch(()=>{});}
-async function changeSettings(change){
- try{
-  const r=await bgFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change)},5000),data=await r.json();
-  if(!r.ok)throw new Error(data.error);
-  receiveSettings(data);
-  return true;
- }catch(err){const el=$('#settingsError');if(el)el.textContent=err.message||'The setting was not saved.';renderSettingsSoon();return false;}
-}
-const renderSettingsSoon=()=>setTimeout(()=>{if($('#settingsDialog').open)renderSettings();},1500);
-function handleSettingsAction(a){
- if(a==='settings-open')openSettings();
- else if(a==='settings-obs'){openSettings();requestAnimationFrame(()=>$('#obsWsSection')?.scrollIntoView({block:'start'}));}
- else if(a==='settings-getting-started'){$('#settingsDialog').close();reopenGettingStarted();window.scrollTo({top:0});}
- else if(a==='settings-close')$('#settingsDialog').close();
- else if(a==='settings-reset')changeSettings(cleanSettings({standbyPresets:settings().standbyPresets,savedGraphics:settings().savedGraphics,sundayOrder:settings().sundayOrder}));
-}
-// Settings can change from the phone too. Slide numbers depend on them, so a preview that no longer exists moves to a slide that does.
-function receiveSettings(next){
- const before=JSON.stringify(settings()),secondBefore=settings().secondVersion,shown=deckFor(draft).find(s=>s.id===draft.previewId);applySettings(next);
- if(before===JSON.stringify(settings()))return;
- paintSavedGraphics();
- if(settings().secondVersion!==secondBefore){const select=$('#secondVersion');if(select)select.value=settings().secondVersion;refreshSecondVersion();}
- // The preview stays on the same words when a song is split differently.
- if(!deckFor(draft).some(s=>s.id===draft.previewId)){
-  const part=shown?.song?deckFor(draft).filter(s=>s.song?.entryId===shown.song.entryId&&s.song.position===shown.song.position):[];
-  draft.previewId=(matchedSlide(part,shown?.text.split('\n')[0])||part[0]||deckFor(draft)[0])?.id||'';
- }
- renderPreview();renderDeck();paintStandbyControl();if($('#settingsDialog').open)renderSettings();
- if(tab==='songs'){forgetCompanionSongs();renderSongs();}
-}
 
 
 document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open){setPendingNewSong(null);setLibraryEdit(null);}else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();else if(ev.target?.id==='timerDialog'&&$('#graphicsDialog')?.open)renderGraphicsPanel();},true);
@@ -4703,4 +4649,5 @@ export function setSongScratch(value){return songScratch=value;}
 export function setSongSearch(value){return songSearch=value;}
 export function setSummaryCache(value){return summaryCache=value;}
 export function setSendAsked(value){return sendAsked=value;}
-export {$,e,clone,draft,library,live,dblIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,renderPreview,renderDeck,hideBefore,mountStage,companionReady,bgFetch,localFetch,drawArrival,pickedSlide,ROW_GONE,downloadJSON,currentSnapshot,movesTurn,holdMoves,isWaiting,waitOnce,sendFromKeys,armSearchArrows,deleteFromItem,undoAction,undoDeleted,lookupBusy,paintTimers,noteClock,sendSlideToScreen,liveItemId,changeScene,forgetCompanionSongs,showLiveCard,sectionKey,settingRow,changeSettings,chooseFile};
+export function setLastSettingsStandbyKey(value){return lastSettingsStandbyKey=value;}
+export {$,e,clone,draft,library,live,dblIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,renderPreview,renderDeck,hideBefore,selectStandby,paintStandbyControl,currentStandbyStateKey,syncStandbySection,mountStage,companionReady,bgFetch,localFetch,drawArrival,pickedSlide,refreshSecondVersion,ROW_GONE,shortcutsNote,downloadJSON,currentSnapshot,movesTurn,holdMoves,isWaiting,waitOnce,sendFromKeys,armSearchArrows,deleteFromItem,undoAction,undoDeleted,lookupBusy,paintTimers,noteClock,sendSlideToScreen,liveItemId,changeScene,forgetCompanionSongs,showLiveCard,chooseFile,paintLiveObsBar,sendQuickText};

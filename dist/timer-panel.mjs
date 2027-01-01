@@ -1,8 +1,9 @@
 // The Timer panel and dialog: its form, its look, where it shows, and the warning about a wrong clock.
 import {cleanTimer,timerValue,changeTimer,nextOccurrence,cleanTimerAppearance,timerAppearanceStyle} from './timer.mjs';
 import {cleanGraphics,graphicsTimerShown} from './graphics.mjs';
+import {settingRow} from './settings-panel.mjs';
 import {renderGraphicsPanel,paintSavedGraphics} from './graphics-panel.mjs';
-import {$,live,retiredSessions,clockOffset,serverNow,isLocal,isOutput,isObsOutput,toast,publishChange,button,dialogHead,label,input,bgFetch,paintTimers,noteClock,settingRow} from './app.js';
+import {$,live,retiredSessions,clockOffset,serverNow,isLocal,isOutput,isObsOutput,toast,publishChange,button,dialogHead,label,input,bgFetch,paintTimers,noteClock} from './app.js';
 
 const timerAppearanceFields={fontSize:'timerFontSize',textColor:'timerTextColor',backgroundColor:'timerBackgroundColor',backgroundOpacity:'timerBackgroundOpacity',padding:'timerPadding',radius:'timerRadius',offsetX:'timerOffsetX',offsetY:'timerOffsetY'};
 export function timerFormAppearance(){
