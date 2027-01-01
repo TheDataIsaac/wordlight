@@ -3,8 +3,9 @@ import {createShow,activeShow,slideGroups,moveGroups,removeGroups,copyGroups,MAX
 import {settings} from './songs.mjs';
 import {TRANSLATIONS} from './scripture.mjs';
 import {cleanDraft,deckFor} from './core.mjs';
+import {setSelectedTextPhrase,deleteFromItem} from './slides-panel.mjs';
 import {changeSettings} from './settings-panel.mjs';
-import {$,e,clone,icon,setDraft,draft,library,live,setDeckSelecting,deckSelecting,setLastCardClick,dblIntent,resetIntent,songState,songScratch,previewDraft,clearSongScratch,newChoice,deletions,itemUndo,setItemUndo,setSummaryCache,summaryCache,lastRundownHtml,setLastRundownHtml,setTab,isLocal,setDictionary,setWordLookupId,wordLookupId,toast,keepingFocus,remember,sendInfo,screenNow,sendScreen,button,dialogHead,label,input,render,renderPreview,renderDeck,kindLabel,versionLoad,pickedSlide,ROW_GONE,sendItem,airState,airWord,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,isWaiting,sendPreview,setSelectedTextPhrase,deleteFromItem,lookupBusy} from './app.js';
+import {$,e,clone,icon,setDraft,draft,library,live,setDeckSelecting,deckSelecting,setLastCardClick,dblIntent,resetIntent,songState,songScratch,previewDraft,clearSongScratch,newChoice,deletions,itemUndo,setItemUndo,setSummaryCache,summaryCache,lastRundownHtml,setLastRundownHtml,setTab,isLocal,setDictionary,setWordLookupId,wordLookupId,toast,keepingFocus,remember,sendInfo,screenNow,sendScreen,button,dialogHead,label,input,render,renderPreview,renderDeck,kindLabel,versionLoad,pickedSlide,ROW_GONE,sendItem,airState,airWord,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,isWaiting,sendPreview,lookupBusy} from './app.js';
 
 let deckSelection=new Set(),removedScene=null;
 let itemMenuOpen=false;

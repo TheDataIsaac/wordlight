@@ -3,7 +3,7 @@ import {fitStage} from './fit.mjs';
 import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
 import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,clockDifference} from './timer.mjs';
-import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,activeShow,mergeShows,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,switchScene,renameScene,copyShow,itemSummary,isEmptyDraft,backgroundAssetIds,placePassageLast,addContent,blankPresentation,showMarks,mergeShow,autoItemName as autoName} from './library.mjs';
+import {applyPastedNKJV,applyBiblePassage,applySecondVersion,cleanLibrary,activeShow,mergeShows,removeGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,renameScene,copyShow,itemSummary,isEmptyDraft,backgroundAssetIds,placePassageLast,addContent,showMarks,mergeShow,autoItemName as autoName} from './library.mjs';
 import {parseReference,suggestBooks,withBook,filterSelectedVerses} from './reference.mjs';
 import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,startTickers,liftedLowerThird,tickerEndsAt,GRAPHICS_LIMITS} from './graphics.mjs';
@@ -27,16 +27,17 @@ import {refreshUpdates} from './update-setup.mjs';
 import {createRecentScenes,groupScenes,quickScenes,sceneButton,scenePanelMarkup} from './obs-scenes.mjs';
 import {updateObsStatus,getObsStatus,switchObsScene,paintStandbySection,setStandbyFormAsset,resetStandbyEdit} from './settings-extras.mjs';
 import {setupPalette,openPalette,togglePalette} from './palette.mjs';
-import {createUndoStack,undoHome,restoreDeleted} from './undo.mjs';
+import {createUndoStack} from './undo.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
-import {slidesPanelMarkup,applyMarkdownFormat} from './studio-slides.mjs';
-import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sameDeck,cleanStandby,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
+import {applyMarkdownFormat} from './studio-slides.mjs';
+import {THEMES,DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sameDeck,cleanStandby,occurrences,matchRegex,safeColor,getHighlights,nextHighlightColor,highlightPalette,highlightSegments,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,FIT_PADDING,assetId,referenceSize,lowerReferenceSize,REFERENCE_SIZE,LOWER_REFERENCE_SIZE} from './core.mjs';
 // Panels and dialogs in files of their own. They only declare things: everything that runs at start is in this file,
 // in order. They import what they share back from here, which works because they use it only when called.
-import {deckSelection,switchShow,drawnNavs,liveVerseIsHere,renderVerseNavigation,startSunday,renderShows,renderOrganizer,handleShowAction,toggleDeckSelection,forgetPages,sendSlideToScreen,renderBulkBar,lastSlidesItem,openItemForSlides,forgetItemEdits,summaryOf,updatePreviewCaption,renderSceneBar,revealCurrentItem,handleItemAction,changeScene,handleDeckAction} from './shows-panel.mjs';
+import {deckSelection,switchShow,drawnNavs,liveVerseIsHere,renderVerseNavigation,startSunday,renderShows,handleShowAction,toggleDeckSelection,forgetPages,sendSlideToScreen,renderBulkBar,lastSlidesItem,openItemForSlides,forgetItemEdits,summaryOf,updatePreviewCaption,renderSceneBar,revealCurrentItem,handleItemAction,changeScene,handleDeckAction} from './shows-panel.mjs';
 import {graphicsDraft,readGraphicsForm,graphicsForm,graphicsAssetError,loadGraphicsAssets,openGraphics,renderGraphicsPanel,paintSavedGraphics,paintSavedGraphicStates,savedWithWords,switchSavedGraphic,setSavedEdits,savedEdits,storeImage,handleGraphicsAction} from './graphics-panel.mjs';
 import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
+import {fontOptions,restoreBibleHistory,applySlidePreset,renderSlides,addTextSlide,duplicateTextSlide,duplicatePreviewSlide,deleteFromItem,undoAction,deleteTextSlide,undoDeleted,movePreparedSlide,markSelectedText} from './slides-panel.mjs';
 import {timerFormAppearance,applyTimerAppearance,timerOnCanvas,timerOnlyTag,timerPlaces,clockNote,paintClockNote,handleTimerAction} from './timer-panel.mjs';
 import {openSettings,changeSettings,handleSettingsAction,receiveSettings} from './settings-panel.mjs';
 import {paintLiveSongBar,openLyricFix} from './lyric-fix.mjs';
@@ -3168,135 +3169,8 @@ document.addEventListener('keydown',ev=>{
  if(ev.key==='ArrowRight'||ev.key==='PageDown'){ev.preventDefault();moveLive(1,true);}else if(ev.key==='ArrowLeft'||ev.key==='PageUp'){ev.preventDefault();moveLive(-1,true);}else if(ev.key.toLowerCase()==='b'){ev.preventDefault();if(ev.shiftKey)toggleBlackout();else toggleBlank();}
 });
 
-function fontOptions(value,follow=false){return (follow?'<option value="">Follow slide font</option>':'')+Object.entries(FONTS).map(([id,f])=>'<option value="'+id+'" '+(value===id?'selected':'')+'>'+f.name+'</option>').join('');}
-let selectedTextPhrase='';
-function restoreBibleHistory(index){
- const hist=draft.bibleHistory||[],entry=hist[index];if(!entry)return;
- clearSongScratch();
- const prevRef=draft.reference,prevKey=bibleHistoryKey(draft),nextKey=bibleHistoryKey(entry);
- // Preserve the current passage in history without removing or reordering the clicked chip, so double-clicking hits the same passage.
- if(prevRef&&draft.passage.trim()&&prevKey!==nextKey)recordBibleHistory(draft,captureBibleSnapshot(draft),false);
- draft.reference=entry.reference;draft.translation=entry.translation||'';draft.passage=entry.passage;
- draft.verseRange=entry.verseRange?clone(entry.verseRange):null;
- draft.bibleVerses=Array.isArray(entry.bibleVerses)?clone(entry.bibleVerses):[];
- draft.scriptureAttribution=entry.scriptureAttribution||'';
- draft.scriptureSource=entry.scriptureSource?clone(entry.scriptureSource):null;
- const slideNotes=(draft.notes||[]).filter(n=>n.slideId);
- const restoredNotes=(entry.notes||[]).map(clone);
- draft.notes=[...slideNotes,...restoredNotes];
- draft.selectedNoteId=restoredNotes[0]?.id||slideNotes[0]?.id||'';
- draft.includePassage=true;draft.previewId=deckFor(draft).find(s=>s.type==='passage')?.id||'passage-0';
- const show=activeShow(library),scene=activeScene(show);
- if(autoName(scene.name)||scene.name===prevRef)renameScene(show,scene.id,entry.reference);
- remember();render();
-}
-function applySlidePreset(presetId){
- const preset=SLIDE_PRESETS.find(p=>p.id===presetId);if(!preset)return;
- const s=activeTextSlide();
- if(!s){addTextSlide(preset.patch.layout||'content',{...preset.patch,preset:preset.id,markdown:true});return;}
- Object.assign(s,preset.patch,{preset:preset.id});
- remember();renderSlides();renderPreview();renderDeck();
-}
-function renderSlides(){
- const s=activeTextSlide();
- $('#panel').innerHTML=slidesPanelMarkup({slide:s,draft,canUndo:!!deletions.last('textSlides'),companionReady:companionReady(),tip,button});
- $('#includePassage').addEventListener('change',ev=>{draft.includePassage=ev.target.checked;remember();renderPreview();renderDeck();});
- if(!s)return;
- $('#textImageFit')?.addEventListener('change',ev=>{s.imageFit=ev.target.value==='cover'?'cover':'contain';remember();renderPreview();renderDeck();});
- $('#textMarkdown')?.addEventListener('change',ev=>{s.markdown=ev.target.checked;remember();renderSlides();renderPreview();renderDeck();});
- $('#textScrim')?.addEventListener('change',ev=>{s.scrim=ev.target.value;s.preset='';remember();renderSlides();renderPreview();renderDeck();});
- const bindings=[
-  ['headingFont','headingFont'],['headingBold','headingBold'],['headingItalic','headingItalic'],
-  ['subtitleFont','subtitleFont'],['subtitleBold','subtitleBold'],['subtitleItalic','subtitleItalic'],
-  ['textKicker','kicker'],['textHeading','heading'],['textSubtitle','subtitle'],['textBody','body'],['textFooter','footer'],
-  ['textLayout','layout'],['textDisplay','display'],['textHeaderColor','headerColor'],['textAlign','align'],['textValign','valign'],
-  ['textHeadingSize','headingSize'],['textSubtitleSize','subtitleSize'],['textBodySize','bodySize'],
-  ['textLineHeight','lineHeight'],['textTracking','tracking'],
-  ['textShadow','shadow'],['textScrimColor','scrimColor'],['textScrimOpacity','scrimOpacity'],
-  ['textTheme','theme'],['textFont','font'],['textHeadingColor','headingColor'],['textSubtitleColor','subtitleColor'],['textBodyColor','bodyColor'],['textBackground','background'],
-  ['textBold','bold'],['textItalic','italic'],['textBullets','bullets'],['textFit','fit'],['textFitPadding','fitPadding']
- ];
- for(const [id,key] of bindings){
-  const el=$('#'+id);if(!el)continue;
-  el.addEventListener('input',()=>{
-   s[key]=el.type==='checkbox'?el.checked:(el.type==='number'||el.type==='range')?Number(el.value):el.value;
-   if(key==='fitPadding')s.fitPadding=fitPadding(el.value);
-   if(key==='lineHeight'){const lab=$('label[for=textLineHeight]');if(lab)lab.textContent='Line height · '+s.lineHeight;}
-   if(key==='tracking'){const lab=$('label[for=textTracking]');if(lab)lab.textContent='Letter spacing · '+s.tracking+'em';}
-   if(key==='scrimOpacity'){const lab=$('label[for=textScrimOpacity]');if(lab)lab.textContent='Scrim opacity · '+s.scrimOpacity+'%';}
-   if(['layout','display','align','valign','shadow'].includes(key))s.preset='';
-   if(key==='body')forgetPages('text-'+s.id+'-page-');
-   if(s.attribution&&['heading','subtitle','body'].includes(key))s.attribution=adaptedCredit(s.attribution);
-   remember();renderPreview();renderDeck();
-  });
-  if(['textHeading','textSubtitle','textBody','textKicker'].includes(id))el.addEventListener('select',()=>{selectedTextPhrase=el.value.slice(el.selectionStart,el.selectionEnd).trim();});
- }
-}
-function addTextSlide(layout,fields={}){
- newChoice();clearSongScratch();
- const s=cleanTextSlide({id:crypto.randomUUID(),layout,markdown:fields.markdown!==undefined?fields.markdown:!fields.image,align:layout==='title'||layout==='quote'||layout==='statement'||layout==='announce'?'center':'left',...fields});
- // A text slide goes into the open item. From a Song item, a blank Presentation already in the show is used first, then
- // the item slides last went into (see itemForSlides). The screen is unchanged.
- const show=activeShow(library),blank=itemSummary(draft,deckFor(draft)).kind==='Song'?blankPresentation(show):null;
- if(blank){switchScene(show,blank.id);forgetItemEdits();draft=show.draft;draft.textSlides=[s];}
- else{
-  try{openItemForSlides('Presentation');}catch(err){return toast(err.message);}
-  draft.textSlides||=[];if(draft.textSlides.length>=200){render();return toast('This deck has reached 200 text slides.');}
-  const scene=activeScene(show);if(isEmptyDraft(draft)&&autoName(scene.name))renameScene(show,scene.id,'Presentation');
-  draft.textSlides.push(s);
- }
- summaryCache=new WeakMap();lastSlidesItem.set(show.id,show.activeSceneId);
- draft.previewId='text-'+s.id;tab='slides';selectedTextPhrase='';remember();render();
- if(fields.image)return true;
- // Ready to type: letters typed on the page itself would be shortcuts.
- $('#textHeading')?.focus();
-}
-function duplicateTextSlide(){duplicatePreviewSlide();}
 
-function duplicatePreviewSlide(){
- const selected=deckFor(draft).find(s=>s.id===draft.previewId);if(!selected)return;
- try{
-  const key=groupKey(selected),ids=copyGroups(draft,draft,[key]);
-  const order=slideGroups(draft).map(g=>g.id).filter(id=>!ids.includes(id));order.splice(order.indexOf(key)+1,0,...ids);draft.slideOrder=order;
-  newChoice();draft.previewId=ids[0];tab='slides';remember();render();toast('Slide duplicated. You can edit the copy independently.');
- }catch(err){toast(err.message);}
-}
 
-// Everything deleted from an item goes through here, so one Undo delete button brings back the last ten, one press at a
-// time, whichever item is open by then.
-function deleteFromItem(work){
- const show=activeShow(library),before=clone(draft);
- work();deletions.add({showId:show.id,sceneId:show.activeSceneId,before,after:draft});
- remember();render();
-}
-const undoAction=()=>({action:{label:'Undo',run:()=>undoDeleted()}});
-function deleteTextSlide(){
- const s=activeTextSlide();if(!s)return;
- deleteFromItem(()=>removeGroups(draft,['text-'+s.id]));toast('Slide deleted.',undoAction());
-}
-// Undo opens the item the deletion came from and puts it back there. If that item is gone, it goes into the open one.
-function undoDeleted(kind=''){
- for(let entry=deletions.last(kind);entry;entry=deletions.last(kind)){
-  const home=undoHome(library,entry);
-  try{
-   if(home){
-    if(home.show.id!==library.activeShowId)switchShow(home.show.id);
-    if(home.sceneId!==home.show.activeSceneId)changeScene(home.sceneId,{quiet:true});
-   }
-   clearSongScratch();
-   const next=cleanDraft(clone(draft)),restored=restoreDeleted(entry,next,!!home);
-   deletions.remove(entry);
-   // Already there, put back another way (Undo move, or added again): the one before it is what the press is for.
-   if(!restored)continue;
-   Object.assign(draft,next);summaryCache=new WeakMap();remember();render();if($('#organizeDialog').open)renderOrganizer();
-   toast('“'+entry.label+'” is back in '+activeScene(activeShow(library)).name+'. The screen is unchanged.');
-  }catch(err){toast(err.message);}
-  return;
- }
- render();toast('Nothing left to undo.');
-}
-function movePreparedSlide(delta){const s=deckFor(draft).find(x=>x.id===draft.previewId);if(!s)return;moveGroups(draft,[groupKey(s)],delta);remember();renderDeck();}
-function markSelectedText(){if(!selectedTextPhrase)return toast('Select a word or phrase in the heading, subheading, or body first.');if(selectedTextPhrase.length>200)return toast('Select up to 200 characters for one phrase.');addWord(selectedTextPhrase);}
 
 let lookupBusy=false;
 
@@ -4312,5 +4186,4 @@ export function setDictionary(value){return dictionary=value;}
 export function setWordLookupId(value){return wordLookupId=value;}
 export function setSendAsked(value){return sendAsked=value;}
 export function setLastSettingsStandbyKey(value){return lastSettingsStandbyKey=value;}
-export function setSelectedTextPhrase(value){return selectedTextPhrase=value;}
-export {$,e,clone,icon,draft,library,live,deckSelecting,dblIntent,resetIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,itemUndo,summaryCache,lastRundownHtml,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,wordLookupId,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,renderPreview,renderDeck,kindLabel,hideBefore,selectStandby,paintStandbyControl,currentStandbyStateKey,syncStandbySection,mountStage,companionReady,bgFetch,localFetch,versionLoad,drawArrival,pickedSlide,refreshSecondVersion,ROW_GONE,sendItem,airState,airWord,shortcutsNote,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,movesTurn,holdMoves,isWaiting,waitOnce,sendPreview,sendFromKeys,armSearchArrows,deleteFromItem,undoAction,undoDeleted,lookupBusy,paintTimers,noteClock,forgetCompanionSongs,showLiveCard,chooseFile,paintLiveObsBar,sendQuickText};
+export {$,e,clone,icon,draft,library,live,deckSelecting,dblIntent,resetIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,refreshScratchLook,capture,deletions,itemUndo,summaryCache,lastRundownHtml,lastSongChipClickAt,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,wordLookupId,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,SCREEN_CHANGED,sameScreen,publish,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,bibleHistoryKey,captureBibleSnapshot,recordBibleHistory,addWord,activeTextSlide,renderPreview,renderDeck,kindLabel,hideBefore,selectStandby,paintStandbyControl,currentStandbyStateKey,syncStandbySection,mountStage,companionReady,bgFetch,localFetch,versionLoad,drawArrival,pickedSlide,refreshSecondVersion,ROW_GONE,sendItem,adaptedCredit,airState,airWord,shortcutsNote,downloadJSON,withImages,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,movesTurn,holdMoves,isWaiting,waitOnce,sendPreview,sendFromKeys,armSearchArrows,lookupBusy,paintTimers,noteClock,forgetCompanionSongs,showLiveCard,chooseFile,paintLiveObsBar,sendQuickText};
