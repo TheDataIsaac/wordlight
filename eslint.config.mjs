@@ -4,7 +4,8 @@ import globals from 'globals';
 const rules={
  'no-undef':'error','no-unused-vars':['error',{args:'none',caughtErrors:'none',varsIgnorePattern:'^_',destructuredArrayIgnorePattern:'^_',ignoreRestSiblings:true}],
  'no-unreachable':'error','no-dupe-keys':'error','no-dupe-else-if':'error','no-self-compare':'error','no-self-assign':'error',
- 'no-unsafe-finally':'error','no-cond-assign':['error','except-parens'],'use-isnan':'error','valid-typeof':'error','no-constant-binary-expression':'error'
+ 'no-unsafe-finally':'error','no-cond-assign':['error','except-parens'],'use-isnan':'error','valid-typeof':'error','no-constant-binary-expression':'error',
+ 'no-import-assign':'error','no-const-assign':'error'
 };
 export default [
  {ignores:['node_modules/','build/','deploy/','qa/','.wordlight-data/']},
