@@ -4,7 +4,8 @@ import {newSong,songToText,arrangementText,readSongFile} from './songs.mjs';
 import {songFromImportedFile,decodeSongFile} from './song-import.mjs';
 import {deckFor} from './core.mjs';
 import {searchSongLibrary,showMatch} from './songs-panel.mjs';
-import {$,e,draft,setDraft,library,clearSongScratch,newChoice,setSummaryCache,toast,DIALOG_FOCUS,remember,button,tip,dialogHead,label,input,render,companionReady,bgFetch,drawArrival,liveItemId,changeScene,forgetCompanionSongs,lyricFix,setLyricFix,showLyricFix} from './app.js';
+import {lyricFix,setLyricFix,showLyricFix} from './lyric-fix.mjs';
+import {$,e,draft,setDraft,library,clearSongScratch,newChoice,setSummaryCache,toast,DIALOG_FOCUS,remember,button,tip,dialogHead,label,input,render,companionReady,bgFetch,drawArrival,liveItemId,changeScene,forgetCompanionSongs} from './app.js';
 
 // A song started with New song stays out of the rundown until saved, so cancelling leaves nothing behind.
 let pendingNewSong=null,songSaving=false;
