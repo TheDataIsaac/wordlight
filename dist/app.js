@@ -12,13 +12,12 @@ import {bollsPassage,bollsChapter} from './bolls.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
 import {pickerBooks,pickVerse,selectionReference,chapterReference,versesIn,readRecent,rememberRecent} from './picker.mjs';
 import {matchingBooks,completeBook} from './reference.mjs';
-import {newSong,editSong,songToText,arrangementText,readSongFile,settings,applySettings,cleanSettings,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
+import {editSong,settings,applySettings,cleanSettings,matchedSlide,LINES_PER_SLIDE,MAX_STANDBY_PRESETS,templateBlanks,fillTemplate,QUICK_TEXT_TARGETS} from './songs.mjs';
 import {adjacentVerse,adjacentByChapter,rangeFromResponse,TRANSLATIONS,isLookupKey,versesReference} from './scripture.mjs';
 import {readLimitedJSON} from './readlimit.mjs';
 import {looksLikeWords,verseResultsMarkup} from './verse-search.mjs';
 import {AO_KEY,AO_CATALOG_URL,catalogRows,filterRows,coverage,aoCredit,aoChapter,lookupAO,readPinned,savePinned,PINNED_KEY} from './versions.mjs';
 import {openPhoneRemote} from './remote-setup.mjs';
-import {songFromImportedFile,decodeSongFile} from './song-import.mjs';
 import {openStageDisplay} from './stage-setup.mjs';
 import {setupListening,openListening,paintBar as paintListenBar} from './listen-panel.mjs';
 import {setupServiceLog,openServiceLog,markCurrentMoment} from './service-log-panel.mjs';
@@ -37,8 +36,9 @@ import {FONTS,THEMES,DEFAULT,SLIDE_PRESETS,cleanDraft,deckFor,snapshot,validLive
 // Panels and dialogs in files of their own. They only declare things: everything that runs at start is in this file,
 // in order. They import what they share back from here, which works because they use it only when called.
 import {graphicsDraft,readGraphicsForm,graphicsForm,graphicsAssetError,loadGraphicsAssets,openGraphics,renderGraphicsPanel,paintSavedGraphics,paintSavedGraphicStates,savedWithWords,switchSavedGraphic,setSavedEdits,savedEdits,storeImage,handleGraphicsAction} from './graphics-panel.mjs';
-import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,songCatalogChanged,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,showMatch,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,findSongEntry,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
+import {songAsked,songAdding,songApi,renderSongs,searchSongLibrary,songCatalogChanged,markSong,syncSongResultsSelection,paintSongSplit,markSongUsed,peekSong,songWentLive,CHECK_FIRST,guarded,songInPreview,sendSong,findSongEntry,loadSongReviewCount,openSongReview,handleSongAction,jumpToSongSection} from './songs-panel.mjs';
 import {timerFormAppearance,applyTimerAppearance,timerOnCanvas,timerOnlyTag,timerPlaces,clockNote,paintClockNote,handleTimerAction} from './timer-panel.mjs';
+import {setPendingNewSong,pendingNewSong,songSaving,setSongSaving,setLibraryEdit,libraryEdit,outsideBox,setPressedOutside,pressedOutside,setSongEdited,lastDiscardedSongDraft,isEditor,editorSave,editorSaving,editorDirty,closeEditor,setEditorField,keepEditing,discardEditor,reopenDiscarded,openImportGuide,addSongEntry,readImportedSong,notInLibrary,catalogSong,importLibraryFile,isLibraryFile} from './song-editor.mjs';
 const $=s=>document.querySelector(s);
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone=v=>JSON.parse(JSON.stringify(v));
@@ -4418,80 +4418,14 @@ function fixLyricInShow(fix,words,saved){
  if(saved.after){forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);}
 }
 
-// A song started with New song stays out of the rundown until saved, so cancelling leaves nothing behind.
-let pendingNewSong=null,songSaving=false;
-// A library song opened on its own (Review sung songs): saving it changes the library and nothing in the show.
-let libraryEdit=null;
-document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open){pendingNewSong=null;libraryEdit=null;}else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();else if(ev.target?.id==='timerDialog'&&$('#graphicsDialog')?.open)renderGraphicsPanel();},true);
-// A click outside an open box closes it, as its × does. The press and the release must both be outside, so selecting text
-// and letting go past the edge closes nothing. Lyrics typed in the song editor are kept until Save or ×.
-const outsideBox=ev=>{
- const d=ev.target;if(d?.nodeName!=='DIALOG'||!d.open)return null;
- const r=d.getBoundingClientRect();
- return ev.clientX<r.left||ev.clientX>r.right||ev.clientY<r.top||ev.clientY>r.bottom?d:null;
-};
-let pressedOutside=null,songEdited=false;
-document.addEventListener('input',ev=>{if(ev.target.closest?.('#songDialog'))songEdited=true;});
-document.addEventListener('pointerdown',ev=>{pressedOutside=outsideBox(ev);},true);
+document.addEventListener('close',ev=>{if(ev.target?.id==='songDialog'&&!ev.target.open){setPendingNewSong(null);setLibraryEdit(null);}else if(ev.target?.id==='settingsDialog'&&!ev.target.open)resetStandbyEdit();else if(ev.target?.id==='timerDialog'&&$('#graphicsDialog')?.open)renderGraphicsPanel();},true);
+document.addEventListener('input',ev=>{if(ev.target.closest?.('#songDialog'))setSongEdited(true);});
+document.addEventListener('pointerdown',ev=>{setPressedOutside(outsideBox(ev));},true);
 document.addEventListener('click',ev=>{
  const d=outsideBox(ev);if(!d||d!==pressedOutside)return;
  if(isEditor(d))closeEditor(d);else d.close();
 });
-// Words typed in the song editor or Fix live lyric are never lost by Esc, × or a click outside: the window asks first,
-// with Keep editing already chosen, and nothing closes it while a save is on its way. What is thrown away on purpose can
-// be opened again from the message, or from Quick jump, until the next one is thrown away.
-let lastDiscardedSongDraft=null;
-const EDITOR_FIELDS=['songTitle','songAuthor','songCopyright','songCcli','songAliases','songStatus','songLyrics','songArrangementText','lyricWords'];
-const isEditor=d=>d?.id==='songDialog'||d?.id==='lyricDialog';
-const editorSave=d=>d.querySelector('[data-action=song-editor-save],[data-action=song-fix-save]');
-const editorSaving=d=>d.id==='songDialog'?songSaving:!!editorSave(d)?.disabled;
-const editorDirty=d=>{if(d.id==='songDialog')return songEdited;const words=d.querySelector('#lyricWords');return !!words&&words.value!==words.defaultValue;};
-// again: a second press of × with the question already showing means it.
-function closeEditor(d,again=false){
- if(!d?.open)return;
- if(editorSaving(d)){toast('Still saving. Wait a moment.');return;}
- if(!editorDirty(d)){d.close();return;}
- if(again&&d.querySelector('.unsaved-bar'))discardEditor(d);else askUnsaved(d);
-}
-let editorField=null;
-document.addEventListener('focusin',ev=>{if(isEditor(ev.target.closest?.('dialog'))&&ev.target.matches('input,textarea,select'))editorField=ev.target;});
-function askUnsaved(d){
- let bar=d.querySelector('.unsaved-bar');
- if(!bar){
-  bar=document.createElement('div');bar.className='unsaved-bar';bar.setAttribute('role','alertdialog');bar.setAttribute('aria-label','Changes not saved');
-  bar.innerHTML='<p class="dialog-feedback">Your changes are not saved yet.</p><button type="button" class="button primary" data-unsaved="keep">Keep editing</button><button type="button" class="button" data-unsaved="save">Save</button><button type="button" class="button danger" data-unsaved="discard">Discard</button>';
-  d.querySelector('.dialog-top').after(bar);
- }
- bar.querySelector('[data-unsaved=keep]').focus();
-}
-function keepEditing(d){d.querySelector('.unsaved-bar')?.remove();(d.contains(editorField)?editorField:d.querySelector(DIALOG_FOCUS[d.id]))?.focus();}
-function discardEditor(d){
- const values={},show=activeShow(library);for(const id of EDITOR_FIELDS){const el=d.querySelector('#'+id);if(el)values[id]=el.value;}
- lastDiscardedSongDraft=d.id==='lyricDialog'?{fix:lyricFix,values,name:'The fix for '+lyricFix.title}:
-  {values,name:values.songTitle.trim()?'“'+values.songTitle.trim()+'”':'The new song',entryId:editorSave(d).dataset.songEntry,pending:pendingNewSong,library:libraryEdit,showId:show.id,sceneId:show.activeSceneId};
- songEdited=false;d.close();
- toast(lastDiscardedSongDraft.name+' was closed without saving.',{ms:12000,action:{label:'Reopen draft',run:reopenDiscarded}});
-}
-function reopenDiscarded(){
- const was=lastDiscardedSongDraft;if(!was)return;
- if($('#songDialog').open||$('#lyricDialog')?.open){toast('Finish the words open here first.');return;}
- lastDiscardedSongDraft=null;let d,note='';
- if(was.fix){lyricFix=was.fix;showLyricFix();d=$('#lyricDialog');}
- else{
-  let entryId=was.entryId;
-  if(entryId==='__library__')libraryEdit=was.library;
-  else if(entryId==='__new__')pendingNewSong=was.pending;
-  else{
-   // The song may be in another item, or gone from the show since.
-   const show=activeShow(library),here=()=>(draft.songs||[]).some(x=>x.entryId===entryId);
-   if(!here()&&show.id===was.showId&&show.scenes.some(s=>s.id===was.sceneId))changeScene(was.sceneId,{quiet:true});
-   if(!here()){entryId='__new__';pendingNewSong={song:newSong('New song')};note='That song is no longer in this show, so its words are here as a new song.';}
-  }
-  openSongEditor(entryId);d=$('#songDialog');songEdited=true;
- }
- for(const [id,value] of Object.entries(was.values)){const el=d.querySelector('#'+id);if(el)el.value=value;}
- if(note)toast(note);
-}
+document.addEventListener('focusin',ev=>{if(isEditor(ev.target.closest?.('dialog'))&&ev.target.matches('input,textarea,select'))setEditorField(ev.target);});
 document.addEventListener('click',ev=>{
  const choice=ev.target.closest?.('[data-unsaved]')?.dataset.unsaved;if(!choice)return;
  const d=ev.target.closest('dialog');
@@ -4508,42 +4442,6 @@ document.addEventListener('keydown',ev=>{
  if(d.querySelector('.unsaved-bar'))keepEditing(d);else closeEditor(d);
 },true);
 document.addEventListener('cancel',ev=>{const d=ev.target;if(isEditor(d)&&(editorDirty(d)||editorSaving(d))){ev.preventDefault();closeEditor(d);}},true);
-// Import songs: where each program keeps its songs, then the file picker. EasyWorship needs two files chosen together.
-function openImportGuide(){
- let d=$('#importDialog');if(!d){d=document.createElement('dialog');d.id='importDialog';d.setAttribute('aria-labelledby','importTitle');document.body.append(d);}
- const row=(name,how)=>'<li><strong>'+name+'</strong> '+how+'</li>';
- d.innerHTML=dialogHead('Import songs','importTitle','song-import-close')+'<p class="small-note">Choose the files from the program you used before. You can choose many files at once (Ctrl+A selects all in a folder). The screen does not change.</p><ul class="import-sources">'+
-  row('EasyWorship 6 or 7:','close EasyWorship first. Open <code>C:\\Users\\Public\\Documents\\Softouch\\EasyWorship\\Default</code>, then the version folder (often v6.1), then Databases, then Data. (Copy the folder and paste it into the address bar at the top of the file window.) Hold Ctrl, click <b>Songs.db</b> and <b>SongWords.db</b>, then Open. <button class="link-button" data-action="copy-url" data-copied="Copied. Paste it into the address bar at the top of the file window." data-url="C:\\Users\\Public\\Documents\\Softouch\\EasyWorship\\Default">Copy folder</button>')+
-  row('ProPresenter 6:','the .pro6 files in Documents\\ProPresenter6.')+
-  row('SongSelect (CCLI):','the .usr or .txt files you downloaded, usually in Downloads.')+
-  row('OpenLP:','export the songs as OpenLyrics (.xml) in OpenLP, then choose those files.')+
-  row('ChordPro or plain text:','.cho, .pro or .txt files, one song in each.')+
-  row('A Wordlight song library file (.json):','for example one another church sent you. All its songs go into your library.')+
-  '</ul><div class="timer-actions">'+button('Choose files','song-import-choose','upload','primary')+button('Cancel','song-import-close')+'</div>';
- if(!d.open)d.showModal();
-}
-// Adds a song snapshot to the show (checked against the show's limits first) and previews it.
-// The songs whose place in an item the next song looked at takes: one put there by looking, or on screen since. Any other was
-// added on purpose, now or before the studio was last opened.
-const givesWay=new Set();
-function addSongEntry(song,edit=false,hit=null,quiet=false){
- newChoice({keepMark:!!hit});clearSongScratch();
- // Each song gets its own item (an empty current item is reused). The complete item is checked before anything
- // changes, so a song that cannot be added leaves the show as it was. The screen is unchanged.
- const show=activeShow(library),entry={entryId:crypto.randomUUID(),song};
- draft=addContent(show,song.title,d=>{d.songs=[...(d.songs||[]),entry];});summaryCache=new WeakMap();
- showMatch(draft,entry.entryId,hit);
- remember();drawArrival(render);
- if(edit)openSongEditor(entry.entryId);else if(!quiet)toast(song.title+' added as its own item. Send to screen when ready.');
-}
-// Song files: Wordlight and FreeShow files, and other programs' formats (SongSelect, OpenLyrics, ChordPro, plain text;
-// see song-import.mjs). One file goes into this show as its own item. Several go into the song library, which is how a
-// church brings the songs it already has; songs already in the library (same title and first line) are skipped.
-async function readImportedSong(file){
- if(file.size>5e6)throw new Error('the file is too large for one song');
- const text=decodeSongFile(new Uint8Array(await file.arrayBuffer()),file.name);
- return /\.(json|show)$/i.test(file.name)?readSongFile(JSON.parse(text)):songFromImportedFile(file.name,text);
-}
 $('#songFile')?.addEventListener('change',async ev=>{
  const files=[...ev.target.files];ev.target.value='';if(!files.length)return;
  // A whole library file chosen here goes into the song library, not into the show as one song.
@@ -4580,34 +4478,6 @@ $('#songFile')?.addEventListener('change',async ev=>{
   forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
  }catch(err){toast(err.message);}
 });
-// A song made here has no library copy yet. Saving it keeps it, so it can be found next time.
-const notInLibrary=song=>/^native-/.test(song.id)&&companionReady();
-// A song from the connected catalog is edited in this show only; it is never copied into the song library.
-const catalogSong=song=>song.source.app==='catalog';
-// Song editor: Save writes the library and this show. Only for this show leaves the library alone. FreeShow files are never written.
-function openSongEditor(entryId){
- const isNew=entryId==='__new__'&&!!pendingNewSong,isLibrary=entryId==='__library__'&&!!libraryEdit;
- const entry=isNew||isLibrary?null:(draft.songs||[]).find(x=>x.entryId===entryId);if(!isNew&&!isLibrary&&!entry)return;
- const song=isNew?pendingNewSong.song:isLibrary?libraryEdit:entry.song;
- const arrangement=song.arrangements.find(a=>a.id===song.arrangementId)||song.arrangements[0],hiddenPages=Object.keys(arrangement.hidden||{}).length;
- const fresh=isNew||(song.title==='New song'&&!(song.sections||[]).some(s=>(s.slides||[]).some(t=>String(t).trim())));
- const show=activeShow(library),curKind=itemSummary(draft,deckFor(draft)).kind,existingOne=curKind==='Song'&&(draft.songs||[]).length===1?draft.songs[0]:null;
- const replacesInPlace=isNew&&(curKind==='Empty'||!!existingOne),isLiveNow=liveItemId(show)===show.activeSceneId;
- const newNote=existingOne?(isLiveNow?'This item is LIVE (screen stays unchanged until you send). Save song replaces “'+e(existingOne.song.title)+'” in this item with Undo, or choose Save to library only.':'Saves to your song library and replaces “'+e(existingOne.song.title)+'” in this item (no extra item added), or choose Save to library only.'):replacesInPlace?'Saves to your song library and loads into this empty item (no extra item added).':'Saves to your song library and adds to this show, or choose Save to library only.';
- $('#songDialog').innerHTML=dialogHead(fresh?'New song':'Edit song','songDialogTitle','song-editor-close','Close song editor')+
-  '<p class="small-note">'+(song.source.app==='freeshow'?'The FreeShow file is never changed. ':'')+(isLibrary?'Fix the words and press Save. It changes your song library and marks the song as checked; songs already in a show keep their copy.':isNew&&companionReady()?newNote:notInLibrary(song)?'A new song is saved to your song library and this show.':catalogSong(song)?'This song is from the connected song catalog. Your changes are kept in this show only.':companionReady()?'Save updates your song library and this show. Use Only for this show for a one-off change, such as leaving out a verse today.':'Connect OBS to save to your song library too. For now this changes this show’s copy only.')+'</p>'+
-  '<div class="field-row"><div>'+label('Title','songTitle')+input('songTitle',fresh?'':song.title,'maxlength="200" placeholder="The song\'s title"')+'</div><div>'+label('Author','songAuthor')+input('songAuthor',song.meta.author||song.meta.artist||'','maxlength="300"')+'</div></div>'+
-  '<div class="field-row"><div>'+label('Copyright','songCopyright')+input('songCopyright',song.meta.copyright||'','maxlength="300"')+'</div><div>'+label('CCLI song number','songCcli')+input('songCcli',song.meta.ccli||'','maxlength="30"')+'</div></div>'+
-  '<div class="field-row"><div>'+label('Other names or spellings','songAliases')+input('songAliases',song.meta.aliases||'','maxlength="500"')+'</div><div>'+label('Status','songStatus')+'<select id="songStatus">'+[['','Not set'],['checked','Checked'],['book','From a songbook'],['draft','Draft'],['reserve','Check first']].map(([v,n])=>'<option value="'+v+'" '+(v===(song.meta.status||'')?'selected':'')+'>'+n+'</option>').join('')+'</select></div></div>'+
-  label('Lyrics','songLyrics')+'<textarea id="songLyrics" rows="16" spellcheck="false" placeholder="Verse 1&#10;First line of the verse&#10;Second line&#10;&#10;Chorus&#10;First line of the chorus">'+(fresh?'':e(songToText(song)))+'</textarea>'+
-  tip('Start each section with its name on its own line: Verse 1, Chorus, Bridge (or [Verse 1]). A blank line starts a new slide; a slide with only (blank) is a blank cue.')+
-  label('Arrangement'+(song.arrangements.length>1?' · '+e(arrangement.name):''),'songArrangementText')+input('songArrangementText',arrangementText(song),'maxlength="4000"')+
-  tip('Section labels in the order they are sung, separated by commas. Repeats are fine: Verse 1, Chorus, Verse 2, Chorus.')+
-  (hiddenPages?'<p class="small-note">This arrangement hides some slides for single repeats (from FreeShow). Changing the order shows all slides of each section.</p>':'')+
-  '<p id="songEditError" class="small-note status-error" aria-live="polite"></p><div class="timer-actions song-editor-actions"><button class="button primary" data-action="song-editor-save" data-song-entry="'+e(entryId)+'">'+(notInLibrary(song)?'Save song':companionReady()&&!catalogSong(song)?'Save':'Save in this show')+'</button>'+(isNew&&companionReady()?'<button class="button" data-action="song-editor-library-only" data-song-entry="'+e(entryId)+'" title="Save to your song library without changing show items">Save to library only</button>':'')+(isLibrary?'<button class="button" data-action="song-editor-library-new" data-song-entry="__library__" hidden>Save as new song</button>':companionReady()&&!notInLibrary(song)&&!catalogSong(song)?'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" title="Change this show and leave your song library as it is">Only for this show</button><button class="button" data-action="song-editor-library-new" data-song-entry="'+e(entryId)+'" hidden>Save as new song</button>':'<button class="button" data-action="song-editor-show-only" data-song-entry="'+e(entryId)+'" hidden>Only for this show</button>')+button('Cancel','song-editor-close')+'</div>';
- songEdited=false;
- if(!$('#songDialog').open)$('#songDialog').showModal();
-}
 document.addEventListener('click',async ev=>{
  const t=ev.target.closest('[data-action^="song-editor-"]');if(!t)return;
  if(t.dataset.action==='song-editor-close'){closeEditor($('#songDialog'),ev.detail<2);return;}
@@ -4615,14 +4485,14 @@ document.addEventListener('click',async ev=>{
  const isNew=t.dataset.songEntry==='__new__'&&!!pendingNewSong,isLibrary=t.dataset.songEntry==='__library__'&&!!libraryEdit;
  const entry=isNew||isLibrary?null:(draft.songs||[]).find(x=>x.entryId===t.dataset.songEntry);if(!isNew&&!isLibrary&&!entry)return;
  const baseSong=isNew?pendingNewSong.song:isLibrary?libraryEdit:entry.song;
- songSaving=true;
+ setSongSaving(true);
  try{
   if(!$('#songTitle').value.trim()){$('#songEditError').textContent='Type the song’s title first.';$('#songTitle').focus();return;}
   let song=editSong(baseSong,{title:$('#songTitle').value,meta:{author:$('#songAuthor').value,copyright:$('#songCopyright').value,ccli:$('#songCcli').value,aliases:$('#songAliases').value,status:$('#songDialog #songStatus').value},lyrics:$('#songLyrics').value,arrangement:$('#songArrangementText').value});
   if(t.dataset.action==='song-editor-library-only'&&isNew){
    const r=await localFetch('/api/songs/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:{...song,id:undefined},expectedModified:null})});
    const data=await r.json();if(!r.ok)throw new Error(data.error);
-   song=data.song;pendingNewSong=null;$('#songDialog').close();
+   song=data.song;setPendingNewSong(null);$('#songDialog').close();
    toast(song.title+' saved to your song library. Show items unchanged.');
    forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
    return;
@@ -4689,7 +4559,7 @@ document.addEventListener('click',async ev=>{
     songState.peekEntryId='';songState.selected=song;songState.arrangementId=song.arrangementId;
    }
    draft.previewId=deckFor(draft).find(x=>x.song?.entryId===newEntry.entryId)?.id||draft.previewId;
-   pendingNewSong=null;
+   setPendingNewSong(null);
   }else{
    draft.songs=draft.songs.map(x=>x===entry?{entryId:entry.entryId,song}:x);
    // Removed or moved pages are stored by place, and the edit may have changed what is at each place.
@@ -4702,18 +4572,8 @@ document.addEventListener('click',async ev=>{
   // The Songs tab's results and counts include the song just saved, with the same search and filters.
   forgetCompanionSongs();if(tab==='songs')searchSongLibrary(false);
  }catch(err){$('#songEditError').textContent=(err.message||'That could not be saved.');const showOnly=$('[data-action=song-editor-show-only]');if(showOnly&&notInLibrary(baseSong))showOnly.hidden=false;}
- finally{songSaving=false;}
+ finally{setSongSaving(false);}
 });
-// A Wordlight song library file (Export library), whichever import button chose it.
-async function importLibraryFile(file){
- try{
-  if(file.size>50e6)throw new Error('That file is too large.');
-  toast('Adding the songs from '+file.name+'…');
-  const r=await bgFetch('/api/songs/library/import',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()},120000),data=await r.json();if(!r.ok)throw new Error(data.error);
-  forgetCompanionSongs();await searchSongLibrary(false);toast(data.added+' song'+(data.added===1?'':'s')+' added to your library'+(data.skipped?', '+data.skipped+' already there':'')+(data.failed?'. '+data.failed+' not imported: '+data.errors.join('; '):'.'));
- }catch(err){toast(err.message||'That library file could not be imported.');}
-}
-const isLibraryFile=async file=>/\.json$/i.test(file.name)&&/^\s*\{\s*"format"\s*:\s*"wordlight-song-library"/.test(await file.slice(0,200).text().catch(()=>''));
 $('#songLibraryFile')?.addEventListener('change',async ev=>{
  const file=ev.target.files[0];ev.target.value='';if(!file)return;
  await importLibraryFile(file);
@@ -4958,6 +4818,5 @@ export function setSongScratch(value){return songScratch=value;}
 export function setSongSearch(value){return songSearch=value;}
 export function setSummaryCache(value){return summaryCache=value;}
 export function setSendAsked(value){return sendAsked=value;}
-export function setPendingNewSong(value){return pendingNewSong=value;}
-export function setLibraryEdit(value){return libraryEdit=value;}
-export {$,e,clone,draft,library,live,dblIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,capture,deletions,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,isOutput,isObsOutput,toast,keepingFocus,remember,publishChange,SCREEN_CHANGED,sameScreen,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,renderPreview,renderDeck,hideBefore,mountStage,companionReady,bgFetch,localFetch,drawArrival,pickedSlide,ROW_GONE,downloadJSON,currentSnapshot,movesTurn,holdMoves,isWaiting,waitOnce,sendFromKeys,armSearchArrows,deleteFromItem,undoAction,undoDeleted,lookupBusy,paintTimers,noteClock,sendSlideToScreen,forgetCompanionSongs,showLiveCard,settingRow,changeSettings,openLyricFix,saveLyricFix,closeEditor,openImportGuide,givesWay,addSongEntry,openSongEditor,chooseFile};
+export function setLyricFix(value){return lyricFix=value;}
+export {$,e,clone,draft,library,live,dblIntent,graphicsAssets,songState,CATALOG_WAIT_MS,songPreviewCache,cacheSong,songScratch,buildScratchDraft,previewDraft,clearSongScratch,leaveSong,addingSongs,choice,wordSearch,songSearch,STILL_LOADING,STILL_ADDING,STILL_UNREAD,CHOSE_ELSE,TYPED_ON,newChoice,dropMark,previewKey,newerHere,nothingSent,dropQuickSong,songSearchChanged,capture,deletions,retiredSessions,hiddenAt,clockOffset,serverNow,deckKey,tab,isLocal,isOutput,isObsOutput,toast,keepingFocus,DIALOG_FOCUS,remember,publishChange,SCREEN_CHANGED,sameScreen,sendInfo,turn,screenNow,screenFor,unchanged,putUp,jumpLive,sendingScreen,sendScreen,button,tip,dialogHead,label,input,render,renderPreview,renderDeck,hideBefore,mountStage,companionReady,bgFetch,localFetch,drawArrival,pickedSlide,ROW_GONE,downloadJSON,currentSnapshot,movesTurn,holdMoves,isWaiting,waitOnce,sendFromKeys,armSearchArrows,deleteFromItem,undoAction,undoDeleted,lookupBusy,paintTimers,noteClock,sendSlideToScreen,liveItemId,changeScene,forgetCompanionSongs,showLiveCard,settingRow,changeSettings,lyricFix,openLyricFix,showLyricFix,saveLyricFix,chooseFile};
