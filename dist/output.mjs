@@ -1,3 +1,4 @@
+// @ts-check
 // Lightweight audience output page for OBS Browser sources, projector kiosk and presentation windows.
 // Loads only slide, lower-third, graphics and timer rendering — no studio editor, song importer, or web fonts.
 import {DEFAULT,snapshot,validLive,applyLiveOp,sameDeck} from './core.mjs';
@@ -158,7 +159,7 @@ function drawGraphics(frame){
  if(canvas&&markup===lastGraphicsHtml)return;
  lastGraphicsHtml='';
  const next=document.createElement('div');next.innerHTML=markup;
- if(!canvas){mountStage(frame,next.innerHTML);for(const el of next.querySelectorAll('[data-graphics-kind]'))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);lastGraphicsHtml=markup;return;}
+ if(!canvas){mountStage(frame,next.innerHTML);for(const el of /** @type {NodeListOf<HTMLElement>} */(next.querySelectorAll('[data-graphics-kind]')))graphicsDrawn.set(el.dataset.graphicsKind,el.outerHTML);lastGraphicsHtml=markup;return;}
  const onStage=kind=>canvas.querySelector('[data-graphics-kind="'+kind+'"]:not(.graphics-leaving)');
  for(const [i,kind] of GRAPHICS_KINDS.entries()){
   const was=onStage(kind),el=next.querySelector('[data-graphics-kind="'+kind+'"]'),html=el?.outerHTML||'';
@@ -271,6 +272,7 @@ function renderOutput(){
  drawnUpdated=Number(live.updated||0);ackSoon();
 }
 // A ticker that runs out by itself lets the lower third come back down, so the page is drawn again just after it ends.
+/** @type {any} */
 let tickerEndTimer=0;
 function whenTickerEnds(){
  clearTimeout(tickerEndTimer);
@@ -296,7 +298,7 @@ function receiveLive(next){
 }
 // With Wordlight on this computer its live stream is the one to follow. A studio tab counts only while that stream is
 // down, and only if it follows the same run of Wordlight; the browser's stored copy does not say which run it is from.
-if(channel)channel.onmessage=ev=>{
+if(channel)channel.onmessage=(/** @type {MessageEvent<WL.TabMessage>} */ev)=>{
  if(ev.data?.type!=='live'||streamOpen()||localHost&&(!ev.data.sessionId||ev.data.sessionId!==lastServerSessionId))return;
  receiveLive(ev.data.live);
 };
@@ -350,7 +352,7 @@ async function sendOp(op){
 }
 
 document.addEventListener('click',async ev=>{
- const t=ev.target.closest('button');if(!t)return;
+ const t=/** @type {HTMLElement} */(ev.target).closest('button');if(!t)return;
  if(t.dataset.action==='fullscreen'){
   try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
   catch{toast('Use your browser’s full-screen shortcut instead.');}
@@ -441,6 +443,7 @@ async function connectLocal(){
   stream.onmessage=ev=>{
    if(events!==stream)return;heardStream();
    try{
+    /** @type {WL.AnyStudioData} */
     const data=JSON.parse(ev.data);if(!noteServerSession(data.sessionId))return;
     if(data.cid){clientId=data.cid;sendAck();}
     if(data.settings)applySettings(data.settings);

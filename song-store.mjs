@@ -256,10 +256,11 @@ export function createSongStore({dataDir,limit=20000,maxExportBytes=50_000_000})
  const legacyIndexFile=path.join(songDir,'index.json');
  const legacyUsageFile=path.join(songDir,'usage.json');
 
- let db=null,stmts=null,opening=null,openFailed=null,queue=Promise.resolve();
+ let db=null,stmts=null,opening=null,openFailed=null,queue=/** @type {Promise<any>} */(Promise.resolve());
  let version=0,fuzzy=null,phFuzzy=null,list=null;
  const queryCache=new Map();
 
+ /** @type {<T>(task:()=>T|Promise<T>)=>Promise<T>} */
  const inQueue=task=>{const run=queue.then(task,task);queue=run.catch(()=>{});return run;};
  // One write in a transaction. If another program holds the library (a second Wordlight, a database browser, an
  // import), it tries again for about 2 s without blocking the server, then answers 503 busy. Never marks it damaged.

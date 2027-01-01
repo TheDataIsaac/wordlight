@@ -1,3 +1,4 @@
+// @ts-check
 // Phone remote page. It is a controller: it sends what was typed or tapped, and Wordlight on the laptop finds the text,
 // builds the screen and sends it out. Live updates arrive over one event stream that reconnects on its own; closing the
 // phone or losing Wi-Fi never changes the screen. Browsing never changes the screen; only Send, a tap in Slides and
@@ -5,6 +6,8 @@
 // previews (picks) and a double tap sends at once: verses, song parts, show items and slides, and saved texts.
 import {timerSigned,timerState,formatTimer} from './remote/timer.mjs';
 import {highlightRanges} from './remote/phonetic.mjs';
+// Every id asked for is in remote.html, each with the kind of element its caller expects.
+/** @type {(id:string)=>any} */
 const $=id=>document.getElementById(id);
 // True only while the live stream is delivering: set by a screen that arrives on it, or a ping that names the screen shown
 // here, and cleared as soon as it drops or is replaced. Without it the phone shows the last screen it heard of, and never says that screen is on air.
@@ -65,10 +68,12 @@ $('themeToggle').addEventListener('click',()=>{
 // Every request gives up after 6 s, so a stalled Wi-Fi connection never leaves the buttons waiting forever. A Bible
 // preview waits longer, because an online version has its own limit of about 10 s.
 async function request(path,body,waitMs=6000){
+ /** @type {RequestInit} */
  const options=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),waitMs);
  try{
   const response=await fetch(path,{...options,credentials:'same-origin',signal:controller.signal});
+  /** @type {any} */
   let data={};try{data=await response.json();}catch{}
   if(response.status===401&&path!=='/remote/api/login')showLogin();
   return {status:response.status,data};
@@ -114,7 +119,7 @@ function showTab(name){
  if(name==='songs'){paintRecentSongs();if(!$('songResults').children.length)searchSongs();}
  if(name==='more')loadSettings();
 }
-for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>showTab(b.dataset.tab));
+for(const b of /** @type {NodeListOf<HTMLElement>} */(document.querySelectorAll('[data-tab]')))b.addEventListener('click',()=>showTab(b.dataset.tab));
 
 // ---- Live slide ----
 // What the audience can see now. Only 'live' is red, and only when the laptop has just said an open output shows the slide.
@@ -197,6 +202,7 @@ async function askLive(waitMs){
 const showsNow=s=>!!live&&s.updated===live.updated&&!!s.blank===!!live.blank&&!!s.blankBlack===!!live.blankBlack&&!!s.clearText===!!live.clearText&&s.outputsRev===lastOutputsRev;
 // Never touches streamConnected: only the live stream itself can say it is delivering. False when the summary came from a
 // run of Wordlight that is over.
+/** @param {WL.PhoneScreen} summary */
 function applyLive(summary,turn=++turns){
  const merged=mergeLive({live,sessionId:lastSessionId,retiredSessions,outputsRev:lastOutputsRev,stageRev:lastStageRev,cameraOnlyRev:lastCameraOnlyRev},summary);
  if(merged.dropped)return false;
@@ -258,7 +264,7 @@ function updateButtons(){
  $('clearText').disabled=none||!!live.blank;
  $('lowerThird').disabled=!live;$('cameraOnly').disabled=!live;$('standbyPick').disabled=!live;$('blackout').disabled=!live;
  $('markBtn').disabled=!live;
- for(const [group,buttons] of Object.entries(GROUP_BUTTONS))for(const b of document.querySelectorAll(buttons))b.disabled=working.has(group)||!live;
+ for(const [group,buttons] of Object.entries(GROUP_BUTTONS))for(const b of /** @type {NodeListOf<HTMLButtonElement>} */(document.querySelectorAll(buttons)))b.disabled=working.has(group)||!live;
 }
 let standbySig='';
 function paintStandby(){
@@ -332,6 +338,7 @@ const working=new Set();
 // The laptop answers a control in milliseconds, so silence soon means a stalled Wi-Fi. A verse or a song may have to come
 // from the internet first.
 const LOCAL_WAIT_MS=3500,LOOKUP_WAIT_MS=12000;
+/** @param {WL.PhoneCommand} body */
 async function command(body){
  const group=GROUPS[body.action],lookup=body.action==='bible'||body.action==='song';
  if(working.has(group)){say('Still working on the last command. Try again in a moment.');return false;}
@@ -428,6 +435,7 @@ $('send').addEventListener('click',async()=>{
 
 // ---- Bible ----
 // context is the verse on this phone's screen, so "16" means that chapter even if the screen has just moved on.
+/** @returns {WL.PhoneCommand} */
 function bibleCommand(){return {action:'bible',reference:$('reference').value,version:$('version').value,context:live?.versePoint||null};}
 async function loadBible(){
  if(versionsLoaded)return;
@@ -650,6 +658,7 @@ function songSendButton(s){
 async function sendSongNow(s){
  if(s.status==='reserve'&&songSettings.checkFirst){say('Read the words first, then tap Send to live.');openSong(s);return;}
  rememberSong({id:s.id,name:s.name,category:s.category||'',status:s.status||''});
+ /** @type {WL.PhoneCommand} */
  const send={action:'song',songId:s.id,position:Number.isInteger(s.position)?s.position:0,...(s.section?{section:s.section}:{}),...(s.fullLine?{line:s.fullLine}:{})};
  if(await command(send)){say('Sent: '+s.name+(s.section?' · '+s.section:''));clearPicked();}
 }
@@ -918,10 +927,10 @@ $('markForm').addEventListener('submit',async ev=>{
 });
 $('stageToggle').addEventListener('click',()=>{const m=live?.stageMessage;if(m)stageCommand({hidden:!m.hidden},m.hidden?'Shown on the stage screen.':'Hidden from the stage screen.');});
 $('stageClear').addEventListener('click',()=>stageCommand({message:''},'Stage message cleared.'));
-for(const b of document.querySelectorAll('[data-timer]'))b.addEventListener('click',()=>command({action:'timer',timer:b.dataset.timer}));
+for(const b of /** @type {NodeListOf<HTMLElement>} */(document.querySelectorAll('[data-timer]')))b.addEventListener('click',()=>command({action:'timer',timer:b.dataset.timer}));
 $('timerShow').addEventListener('click',()=>live&&command({action:'timer',timer:live.timer.visible?'hide':'show'}));
 $('timerForm').addEventListener('submit',ev=>{ev.preventDefault();command({action:'timer-set',minutes:$('timerMinutes').value,until:$('timerUntil').value,mode:$('timerMode').value});});
-for(const b of document.querySelectorAll('[data-graphics]'))b.addEventListener('click',()=>{
+for(const b of /** @type {NodeListOf<HTMLElement>} */(document.querySelectorAll('[data-graphics]')))b.addEventListener('click',()=>{
  const element=b.dataset.graphics,shown=!!live?.graphics[element].visible;
  command({action:'graphics',element,visible:!shown,title:$('cardTitle').value,subtitle:$('cardSubtitle').value});
 });
@@ -936,7 +945,7 @@ $('tickerForm').addEventListener('submit',async ev=>{
 $('tickerStop').addEventListener('click',async()=>{if(await command({action:'graphics',element:'ticker',visible:false}))say('Ticker stopped.');});
 const runs=passes=>!passes?'until you stop it':passes===1?'once':passes===2?'twice':passes+' times';
 // The phone's own clock may differ from the laptop's, so the end is counted from when the news arrived.
-let tickerSeen=null,tickerEnds=0,tickerTimer=0;
+let tickerSeen=null,tickerEnds=0,tickerTimer=/** @type {any} */(0);
 function paintTicker(){
  let t=live.graphics.ticker;if(!t)return;
  if(t!==tickerSeen){tickerSeen=t;tickerEnds=t.leftMs==null?0:Date.now()+t.leftMs;clearTimeout(tickerTimer);if(tickerEnds)tickerTimer=setTimeout(()=>{paintTicker();paintSavedGraphics();},t.leftMs+300);}
@@ -967,7 +976,7 @@ function paintGraphics(){
  // The ticker first: whether a saved ticker is on depends on when the ticker now on air ends.
  paintTicker();
  paintSavedGraphics();
- for(const b of document.querySelectorAll('[data-graphics]')){
+ for(const b of /** @type {NodeListOf<HTMLElement>} */(document.querySelectorAll('[data-graphics]'))){
   // A graphics timer switched on while the laptop's Timer keeps the timer out of OBS is not on air: say why instead.
   const shown=live.graphics[b.dataset.graphics].visible,blocked=b.dataset.graphics==='timer'&&!!live.graphics.timer.offObs;
   b.classList.toggle('on',shown&&!blocked);b.classList.toggle('blocked',blocked);

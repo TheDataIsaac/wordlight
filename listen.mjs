@@ -69,7 +69,7 @@ async function renameRetry(from,to){
 // workerFile and workerArgs let tests stand in for the speech process.
 // restartDelays, restartWaitMs, quietMs and freeMemory let tests run restarts and the quiet stop quickly, and pretend
 // memory is short.
-export function createListener({dataDir,search,notify=()=>{},onSuggest=null,request=fetch,downloads=LISTEN_DOWNLOADS,workerFile=fileURLToPath(new URL('./listen-worker.mjs',import.meta.url)),workerArgs=null,
+export function createListener({dataDir,search,notify=/** @type {(state:any)=>void} */(()=>{}),onSuggest=null,request=fetch,downloads=LISTEN_DOWNLOADS,workerFile=fileURLToPath(new URL('./listen-worker.mjs',import.meta.url)),workerArgs=null,
  restartDelays=RESTART_DELAYS,restartWaitMs=RESTART_WAIT_MS,quietMs=QUIET_STOP_MS,freeMemory=os.freemem,
  partialSettleMs=PARTIAL_SETTLE_MS,partialQuoteIntervalMs=PARTIAL_QUOTE_INTERVAL_MS,
  contextTimeoutMs=CONTEXT_TIMEOUT_MS,quietWarnMs=QUIET_WARN_MS,noWordsWarnMs=NO_WORDS_WARN_MS,now=()=>Date.now()}){

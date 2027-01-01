@@ -1,3 +1,4 @@
+// @ts-check
 import {cleanVerseRange,cleanBibleVerses,cleanScriptureSource} from './scripture.mjs';
 import {cleanSong,songSlides,songCredit,songTextLength,expandedSize,SONG_LIMITS,settings,songSlideId} from './songs.mjs';
 import {stripMarkdown} from './markdown.mjs';
@@ -81,14 +82,17 @@ export function matchRegex(word){
  return new RegExp('(^|[^\\p{L}\\p{N}\\p{M}])('+escaped+')(?=$|[^\\p{L}\\p{N}\\p{M}])','giu');
 }
 export function occurrences(text,word){if(!word.trim())return 0;return [...text.matchAll(matchRegex(word.trim()))].length;}
+/** @returns {WL.Slide[]} */
 export function makeDeck(d){
  const excluded=new Set(d.excludedSlides||[]);
  const verses=d.includePassage===false?[]:cleanBibleVerses(d.bibleVerses).filter(v=>!excluded.has('passage-'+v.bookId+'-'+v.chapter+'-'+v.verse));
  const passage=(d.bibleVerses||[]).length?verses.map(v=>v.text).join('\n'):d.passage;
  const pages=d.includePassage===false?[]:(d.bibleVerses||[]).length?paginate(passage,d.wordsPerSlide):paginateSections(passage,d.wordsPerSlide);
  // The second version goes with one verse per slide only: flowing text has no verse boundaries to line it up with.
+ /** @type {Map<string,string>} */
  const second=new Map(cleanBibleVerses(d.secondVerses).map(v=>[v.bookId+'-'+v.chapter+'-'+v.verse,v.text]));
  const secondFor=v=>second.has(v.bookId+'-'+v.chapter+'-'+v.verse)?{second:{text:second.get(v.bookId+'-'+v.chapter+'-'+v.verse),translation:d.secondTranslation}}:{};
+ /** @type {WL.Slide[]} */
  const slides=verses.length&&d.passageLayout!=='flow'?verses.map((v,i)=>({id:'passage-'+v.bookId+'-'+v.chapter+'-'+v.verse,type:'passage',text:v.text,reference:v.reference,translation:d.translation,versePoint:{bookId:v.bookId,chapter:v.chapter,verse:v.verse},page:i+1,pages:verses.length,title:v.reference,...secondFor(v)})):pages.map((text,i)=>({id:'passage-'+i,type:'passage',text,reference:d.reference,translation:d.translation,page:i+1,pages:pages.length,title:pages.length>1?'Passage '+(i+1):'Passage'}));
  for(const n of d.includePassage===false?[]:d.notes){
   if(n.slideId)continue;
@@ -186,11 +190,13 @@ function deckFingerprint(d){
  hashAny(d.fitPadding);hashAny(d.bold);hashAny(d.italic);hashAny(settings());
  return (H.a>>>0).toString(36)+'-'+(H.b>>>0).toString(36);
 }
+/** @returns {WL.Slide[]} */
 export function deckFor(d){
  const key=deckFingerprint(d);
  const hit=deckCache.get(d);if(hit&&hit.key===key)return hit.deck;
  const deck=makeDeck(d);deckCache.set(d,{key,deck});return deck;
 }
+/** @returns {WL.Standby} */
 export function cleanStandby(v){
  const s=v&&typeof v==='object'?v:{};
  const id=typeof s.id==='string'&&/^[A-Za-z0-9_-]{1,40}$/.test(s.id.trim())?s.id.trim():'';
@@ -203,7 +209,9 @@ const sameStandby=(a,b)=>{const x=cleanStandby(a),y=cleanStandby(b);return x.id=
 // the screen is still good while the parts it touches have not changed since that copy. After a restart nothing is
 // known about the parts, so all of them count as changed at `updated`, which is the strict answer.
 const sameValue=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
+/** @type {(a:WL.LiveState,b:WL.LiveState)=>boolean} */
 export const sameDeck=(a,b)=>a.slides.length===b.slides.length&&sameValue(a.slides,b.slides)&&(a.showId||'')===(b.showId||'')&&(a.sceneId||'')===(b.sceneId||'');
+/** @type {Record<WL.LivePart,(a:WL.LiveState,b:WL.LiveState)=>boolean>} */
 const SAME_PART={
  // What the audience reads: the slides, which one is up, and whether it is hidden or has its words cleared.
  screen:(a,b)=>a.index===b.index&&!!a.blank===!!b.blank&&!!a.blankBlack===!!b.blankBlack&&!!a.clearText===!!b.clearText&&sameDeck(a,b),
@@ -218,18 +226,29 @@ const changedAt=(live,part)=>partTimes.get(live)?.[part]??Number(live?.updated||
 export const screenChangedAt=live=>changedAt(live,'screen');
 // Call for every new live screen, with the one it replaces, and the op that made it if there is one. A Hide counts as a change
 // of the screen even when it was hidden already, so a Show pressed before it and only here now is refused.
+/** @type {<T extends WL.LiveState>(prev:WL.LiveState,next:T,op?:WL.LiveOp|null)=>T} */
 export function noteLive(prev,next,op=null){
  const hides=op?.blank===true||op?.clearText===true;
  if(next!==prev)partTimes.set(next,Object.fromEntries(Object.entries(SAME_PART).map(([part,same])=>[part,same(prev,next)&&!(hides&&part==='screen')?changedAt(prev,part):Number(next.updated||0)])));
  return next;
 }
 // Whether these parts are still as they were on the copy of the screen numbered `base`.
+/**
+ * @param {WL.LiveState} live
+ * @param {any} base
+ * @param {WL.LivePart[]} [parts]
+ */
 export function freshSince(live,base,parts=['screen']){
  return Number(base)<=Number(live?.updated||0)&&parts.every(part=>Number(base)>=changedAt(live,part));
 }
 // The parts a small change touches. Lit words belong to the slide they were lit on.
+/**
+ * @param {WL.LiveOp} op
+ * @returns {WL.LivePart[]}
+ */
 export function liveOpParts(op){
- const parts=['timer','lowerThird','graphics','standby'].filter(part=>op[part]!==undefined);
+ /** @type {WL.LivePart[]} */
+ const parts=/** @type {const} */(['timer','lowerThird','graphics','standby']).filter(part=>op[part]!==undefined);
  if(op.highlights!==undefined)parts.push('look');
  if(op.highlights!==undefined||['index','blank','blankBlack','clearText'].some(key=>op[key]!==undefined))parts.push('screen');
  return parts;
@@ -238,15 +257,27 @@ export function liveOpParts(op){
 // it is now: only the hiding, with any other part nobody has touched since. A blackout stays black. Null means the
 // change does not hide, so it can be refused. Clear words is taken late in the same way, on a screen that is showing. It
 // never lifts a Hide or a Blackout.
+/**
+ * @param {WL.LiveState} live
+ * @param {WL.LiveOp} op
+ * @param {any} base
+ * @returns {WL.LiveOp|null}
+ */
 export function lateHide(live,op,base){
  if(op&&op.clearText===true&&op.blank!==true&&op.blank!==false&&op.blankBlack!==true&&op.index===undefined&&op.slides===undefined)return live.blank?null:{clearText:true,updated:op.updated};
  if(op.index!==undefined||op.blank===false||(op.blank!==true&&op.blankBlack!==true))return null;
+ /** @type {WL.LiveOp} */
  const hide={blank:true,blankBlack:op.blankBlack===true||!!(live.blank&&live.blankBlack),clearText:false};
- for(const part of ['timer','lowerThird','graphics','standby'])if(op[part]!==undefined&&freshSince(live,base,[part]))hide[part]=op[part];
+ for(const part of /** @type {const} */(['timer','lowerThird','graphics','standby']))if(op[part]!==undefined&&freshSince(live,base,[part]))hide[part]=op[part];
  return hide;
 }
 // Applies a small live screen delta (next slide, hide/show, clearText, standby, timer, lower third, graphics, lit words)
 // without cloning or resending the whole slide deck. Returns a new live object sharing unchanged slides.
+/**
+ * @param {WL.LiveState} live
+ * @param {WL.LiveOp} op
+ * @returns {WL.LiveState|null}
+ */
 export function applyLiveOp(live,op){
  if(!live||!Array.isArray(live.slides)||!op||typeof op!=='object')return null;
  const next={...live};
@@ -274,6 +305,11 @@ export function applyLiveOp(live,op){
 }
 // Builds a compact liveOp when two live snapshots share the exact same deck and core styling.
 // Returns null if slides or non-highlight style fields changed (requiring a full live broadcast).
+/**
+ * @param {WL.LiveState} prev
+ * @param {WL.LiveState} next
+ * @returns {WL.LiveOp|null}
+ */
 export function diffLiveOp(prev,next){
  if(!prev||!next||prev.slides!==next.slides||prev.showTitle!==next.showTitle||prev.sceneName!==next.sceneName)return null;
  const sameStyle=prev.style===next.style;
@@ -284,6 +320,7 @@ export function diffLiveOp(prev,next){
   for(const k of Object.keys(prev.style)){if(k!=='highlights'&&k!=='highlightWords'&&prev.style[k]!==next.style[k])return null;}
   highlights={highlights:next.style.highlights||[],highlightWords:next.style.highlightWords||[]};
  }
+ /** @type {WL.LiveOp} */
  const op={base:Number(prev.updated||0),updated:Number(next.updated||Date.now())};
  if(next.index!==prev.index)op.index=next.index;
  if(next.blank!==prev.blank)op.blank=!!next.blank;
@@ -296,10 +333,12 @@ export function diffLiveOp(prev,next){
  if(highlights)op.highlights=highlights;
  return op;
 }
+/** @returns {WL.LiveState} */
 export function snapshot(d,id=d.previewId){
  const slides=makeDeck(d);const index=Math.max(0,slides.findIndex(s=>s.id===id));
  return {schema:1,slides,index,blank:false,style:{scriptureAttribution:d.scriptureAttribution,secondAttribution:slides.some(s=>s.second)?d.secondAttribution:'',fit:!!d.fit,fitPadding:fitPadding(d.fitPadding),theme:d.theme,font:d.font,fontSize:d.fontSize,brand:d.brand,accent:d.accent,backgroundAssetId:assetId(d.backgroundAssetId),backgroundDim:d.backgroundDim??45,referenceSize:referenceSize(d.referenceSize),lowerReferenceSize:lowerReferenceSize(d.lowerReferenceSize),referenceColor:safeColor(d.referenceColor)||'',bold:!!d.bold,italic:!!d.italic,highlightWords:d.notes.map(n=>n.word),highlights:getHighlights(d)},updated:Date.now()};
 }
+/** @returns {v is WL.LiveState} */
 export function validLive(v){
  return !!v&&v.schema===1&&Array.isArray(v.slides)&&v.slides.length<=25000&&
  Number.isInteger(v.index)&&v.index>=0&&(v.slides.length===0||v.index<v.slides.length)&&

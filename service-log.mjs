@@ -220,7 +220,7 @@ export function summarizeServiceDay(entries,date){
  return {date,totalEvents:list.length,firstAt,lastAt,spanMinutes,songs,scriptures,markers,timeline,youtubeChapters,plainSummary:lines.join('\n')};
 }
 
-export function createServiceLog({dataDir,getStreamMs=()=>Promise.resolve(null),now=()=>Date.now()}={}){
+export function createServiceLog({dataDir,getStreamMs=()=>Promise.resolve(null),now=()=>Date.now()}=/** @type {any} */({})){
  const logsDir=path.join(dataDir,'logs');
  let writes=Promise.resolve(),pending=Promise.resolve();
  let lastLiveKey='',prunedDate='';

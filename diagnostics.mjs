@@ -197,7 +197,7 @@ function reportText(d){
  return redactSecrets(lines.join('\n'));
 }
 
-export async function buildDiagnostics({version,build,preview,dataDir,port,viewers,stageScreens,remoteStatus,obsStatus,bibles,songCount,listenState,updateStatus,live,library,uptimeSeconds,serviceLogToday=0,interfaces}={}){
+export async function buildDiagnostics({version,build,preview,dataDir,port,viewers,stageScreens,remoteStatus,obsStatus,bibles,songCount,listenState,updateStatus,live,library,uptimeSeconds,serviceLogToday=0,interfaces}=/** @type {any} */({})){
  const memory=process.memoryUsage();
  const [disk,backupList,logs]=await Promise.all([diskSpace(dataDir),listBackups(dataDir),readRecentLogs(dataDir)]);
  const app={version:text(version,40),build:text(build,80),preview:!!preview,port:Number(port)||0,uptimeSeconds:Math.round(Number(uptimeSeconds)||0)};

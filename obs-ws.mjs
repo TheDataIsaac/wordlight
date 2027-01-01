@@ -1,3 +1,4 @@
+// @ts-check
 // Optional link to OBS through its built-in WebSocket server (OBS 28 and newer, protocol v5). When it is on, OBS
 // switches scene by itself as the live screen changes: one scene for scripture, one for songs, one for text slides
 // and one for a blank screen. The operator names the scenes; an empty name means "leave OBS alone" for that kind.
@@ -50,6 +51,7 @@ export function cleanObsConfig(raw){
 
 // Which scene the live screen belongs in. An empty string means no rule applies, so OBS is left as it is. A rule or a
 // standby screen that names a scene which must not go live counts as no rule.
+/** @type {(live:WL.LiveState|null,rules:Record<string,string>)=>string} */
 export function sceneForLive(live,rules){
  const allowed=name=>isBlockedScene(name)?'':name;
  const pick=kind=>allowed(str(rules?.[kind],120));
@@ -78,10 +80,19 @@ function closeMessage(code,{identified,authNeeded,password,timedOut}){
 
 // One connection to OBS: says hello, signs in, then carries requests and events. `ready` settles when OBS has
 // accepted the sign-in, or rejects with a plain message. Used both by the lasting link and by the Test button.
+/**
+ * @param {object} options
+ * @param {string} options.url
+ * @param {string} options.password
+ * @param {any} options.WebSocketImpl
+ * @param {number} [options.requestMs]
+ * @param {(type:string,data:any)=>void} [options.onEvent]
+ * @param {(why:{code:number,message:string,closedByUs:boolean})=>void} [options.onClose]
+ */
 function openObs({url,password,WebSocketImpl,requestMs=REQUEST_MS,onEvent=()=>{},onClose=()=>{}}){
  const ws=new WebSocketImpl(url,'obswebsocket.json'),pending=new Map();
  const flags={identified:false,authNeeded:false,password,timedOut:false};
- let nextId=0,closedByUs=false,ended=false,missed=0,settle;
+ let nextId=0,closedByUs=false,ended=false,missed=0,/** @type {{resolve:(value?:any)=>void,reject:(err:Error)=>void}} */settle;
  const ready=new Promise((resolve,reject)=>{settle={resolve,reject};});
  ready.catch(()=>{});
  // Something that answers but is not OBS would otherwise leave the link "connecting" for ever.
@@ -97,6 +108,7 @@ function openObs({url,password,WebSocketImpl,requestMs=REQUEST_MS,onEvent=()=>{}
  }
  // A frozen OBS never finishes the closing handshake, so its close event may not come for minutes: the link ends here.
  function giveUp(message){end(0,message);try{ws.close();}catch{}}
+ /** @type {(message:WL.ObsMessage)=>void} */
  const send=message=>ws.send(JSON.stringify(message));
  ws.onmessage=event=>{
   if(ended||typeof event.data!=='string'||event.data.length>MAX_MESSAGE)return;
@@ -104,6 +116,7 @@ function openObs({url,password,WebSocketImpl,requestMs=REQUEST_MS,onEvent=()=>{}
   let message;try{message=JSON.parse(event.data);}catch{return;}
   const d=message?.d||{};
   if(message.op===0){
+   /** @type {Extract<WL.ObsMessage,{op:1}>['d']} */
    const identify={rpcVersion:1,eventSubscriptions:SCENE_EVENTS};
    if(d.authentication){flags.authNeeded=true;identify.authentication=obsAuth(password,String(d.authentication.salt),String(d.authentication.challenge));}
    send({op:1,d:identify});
@@ -145,7 +158,7 @@ function openObs({url,password,WebSocketImpl,requestMs=REQUEST_MS,onEvent=()=>{}
 const sceneNames=data=>(Array.isArray(data?.scenes)?data.scenes:[]).slice(0,MAX_SCENES).map(s=>str(s?.sceneName,200)).filter(Boolean).reverse();
 
 // onNotice(text) tells the operator something that happened at start. Tests pass shorter times.
-export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatusChange=()=>{},onNotice=()=>{},keepaliveMs=KEEPALIVE_MS,requestMs=REQUEST_MS,reconnectMs=2000,saveRetryMs=5000}){
+export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatusChange=/** @type {(status:WL.ObsStatus)=>void} */(()=>{}),onNotice=/** @type {(text:string)=>any} */(()=>{}),keepaliveMs=KEEPALIVE_MS,requestMs=REQUEST_MS,reconnectMs=2000,saveRetryMs=5000}){
  const file=path.join(dataDir,CONFIG_FILE),prevFile=path.join(dataDir,CONFIG_PREV_FILE),pauseFile=path.join(dataDir,PAUSE_FILE);
  let config=cleanObsConfig(null),loaded=null,writes=Promise.resolve();
  let session=null,connected=false,connecting=false,synced=false,currentScene='',scenes=[],lastError='',switchingTo='';
@@ -178,6 +191,7 @@ export function createObsWs({dataDir,WebSocketImpl=globalThis.WebSocket,onStatus
   const expected=sceneForLive(lastLive,config.rules);
   return expected&&expected!==currentScene?{current:currentScene,expected}:null;
  }
+ /** @returns {WL.ObsStatus} */
  function status(){return {enabled:config.enabled,autoPaused,pauseRestored,sceneMismatch:sceneMismatch(),url:config.url,hasPassword:!!config.password,connected,connecting,synced,currentScene,scenes:[...scenes],rules:{...config.rules},lastError};}
  function changed(){
   const now=status();shownMismatch=JSON.stringify(now.sceneMismatch);

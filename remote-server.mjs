@@ -1,3 +1,4 @@
+// @ts-check
 // Phone remote: a second, opt-in web server for phones on the same Wi-Fi or Ethernet network.
 // It is off until the operator sets a password and turns it on in the local studio. It serves only the remote page
 // and the remote APIs: read the live screen, browse shows, look up Bibles and songs, and change the screen through
@@ -89,7 +90,8 @@ export function lanAddresses(interfaces=os.networkInterfaces()){
  const list=[];
  for(const [name,addresses] of Object.entries(interfaces||{})){
   if(VIRTUAL.test(name))continue;
-  for(const a of addresses||[])if(!a.internal&&(a.family==='IPv4'||a.family===4)&&privateIPv4(a.address))list.push({name,address:a.address});
+  // Node 18.0 to 18.3 give the family as the number 4.
+  for(const a of /** @type {any[]} */(addresses||[]))if(!a.internal&&(a.family==='IPv4'||a.family===4)&&privateIPv4(a.address))list.push({name,address:a.address});
  }
  const rank=name=>/wi-?fi|wlan|wireless/i.test(name)?0:/ethernet|^en|^eth/i.test(name)?1:2;
  return list.sort((a,b)=>rank(a.name)-rank(b.name));
@@ -191,6 +193,7 @@ function verseIndex(live,delta){
  for(let i=(Number.isInteger(live?.index)?live.index:0)+delta;i>=0&&i<slides.length;i+=delta)if(slides[i]?.versePoint)return i;
  return -1;
 }
+/** @param {WL.LiveState} live */
 export function liveSummary(live){
  const slides=Array.isArray(live?.slides)?live.slides:[],index=Number.isInteger(live?.index)?live.index:0,t=cleanTimer(live?.timer);
  const slide=slides[index],version=slide?.versePoint?slideVersion(live,slide):'';
@@ -245,7 +248,7 @@ const URGENT=new Set(['next','previous','verse','goto','blank','blackout','clear
 // Answered as soon as every output has the change, without waiting for the disk.
 const SAFETY=new Set(['blank','blackout','clear-text']);
 const PHONE_SETTINGS=['linesPerSlide','hideRepeatMarks','allCaps','songFooter','phoneTap','secondVersion'],STREAM_UNREAD_BYTES=1e6;
-export function createRemote({getState,getViewers=null,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,getRevs=null,onStageConnect=null,onNotice=()=>{},heartbeatMs=3000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
+export function createRemote({getState,getViewers=null,commitLive,dataDir,root,localOrigins,bible,findSongs,readSong,settings,stage=()=>null,stageControl=null,cameraOnly=null,markMoment=null,getRevs=null,onStageConnect=null,onNotice=/** @type {(text:string)=>any} */(()=>{}),heartbeatMs=3000,port=Number(process.env.WORDLIGHT_REMOTE_PORT)||REMOTE_PORT,bind=process.env.WORDLIGHT_REMOTE_BIND==='127.0.0.1'?'127.0.0.1':'0.0.0.0'}){
  const configFile=path.join(dataDir,'remote.json'),configPrevFile=path.join(dataDir,'remote.prev.json'),sessionFile=path.join(dataDir,'remote-sessions.json');
  let config={version:1,enabled:false,password:null};
  // configGood: remote.json is known to hold usable settings, so it is worth keeping when it is replaced.
@@ -545,6 +548,11 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  const hidden=live=>({blank:true,blankBlack:!!(live.blank&&live.blankBlack)});
  const hides=body=>body.action==='blank'&&body.blank===true||body.action==='blackout'&&body.black===true||body.action==='clear-text'&&body.clear===true;
  // The next screen for a command, as {next}, or the answer that refuses it. Runs inside commitLive.
+ /**
+  * @param {WL.PhoneCommand} body
+  * @param {WL.ServerState} state
+  * @param {any} ready what prepare() found for a command that needs a lookup
+  */
  function decide(body,state,ready){
   const live=state.live,now=Date.now();let next,remember=false;
   // Anything put on or taken off the screen while the text was loading wins, such as Hide or a send from the studio,
@@ -872,13 +880,13 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
  function start(){
   if(server||!config.enabled||!config.password)return Promise.resolve();
   error='';
-  return new Promise(resolve=>{
+  return new Promise((/** @type {(value?:any)=>void} */resolve)=>{
    const s=http.createServer((req,res)=>{
     // A phone that goes away in the middle of an answer is an everyday event, not an error.
     req.on('error',()=>{});res.on('error',()=>{});
     handle(req,res).catch(()=>{if(!res.headersSent)send(res,500,{error:'The remote hit an error. Try again.'});else res.end();});});
-   s.on('clientError',(err,socket)=>{if(socket.writable&&err.code!=='ECONNRESET')socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');else socket.destroy();});
-   s.on('error',err=>{error=err.code==='EADDRINUSE'?'Port '+port+' is already in use, so the phone remote could not start.':'The phone remote could not start: '+err.message;if(server===s)server=null;resolve();});
+   s.on('clientError',(/** @type {WL.CodedError} */err,socket)=>{if(socket.writable&&err.code!=='ECONNRESET')socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');else socket.destroy();});
+   s.on('error',(/** @type {WL.CodedError} */err)=>{error=err.code==='EADDRINUSE'?'Port '+port+' is already in use, so the phone remote could not start.':'The phone remote could not start: '+err.message;if(server===s)server=null;resolve();});
    s.listen(port,bind,()=>{server=s;console.log('Phone remote is on, port '+port+'.');resolve();});
   });
  }
@@ -888,7 +896,7 @@ export function createRemote({getState,getViewers=null,commitLive,dataDir,root,l
   generation++;for(const s of [...streams,...stageStreams])s.res.end();streams.clear();stageStreams.clear();
   if(!server)return Promise.resolve();
   const s=server;server=null;
-  return new Promise(resolve=>{s.close(()=>resolve());s.closeAllConnections?.();});
+  return new Promise((/** @type {(value?:any)=>void} */resolve)=>{s.close(()=>resolve());s.closeAllConnections?.();});
  }
  // Turning the remote off signs every phone out as well.
  function stop(){revokeAll();return close();}

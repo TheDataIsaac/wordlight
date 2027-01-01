@@ -1,0 +1,18 @@
+{
+  // Type checking only (npm run typecheck): nothing is built and the app never reads this file.
+  // checkJs is off, so only files that start with // @ts-check are checked. Types are in JSDoc comments and types.d.ts.
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": false,
+    "strict": false,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["types.d.ts", "*.mjs", "dist/*.mjs", "dist/*.js"],
+  "exclude": ["*.test.mjs", "tests.mjs", "node_modules", "build", "deploy"]
+}

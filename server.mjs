@@ -1,3 +1,4 @@
+// @ts-check
 import http from 'node:http';
 import {brotliCompressSync,gzip,gzipSync,constants as zlibConstants} from 'node:zlib';
 import {promisify} from 'node:util';
@@ -40,6 +41,7 @@ const APP_VERSION=JSON.parse(await readFile(path.join(root,'package.json'),'utf8
 const APP_PREVIEW=process.env.WORDLIGHT_PREVIEW==='1';
 const APP_BUILD=await readFile(path.join(root,'build.json'),'utf8').then(t=>String(JSON.parse(t).build||'dev')).catch(()=>'dev');
 const initialLibrary=cleanLibrary(null,DEFAULT);initialLibrary.shows.forEach(s=>s.updated=0);initialLibrary.savedAt=0;
+/** @type {WL.ServerState} */
 let state={app:'wordlight',library:initialLibrary,draft:activeShow(initialLibrary).draft,live:{...snapshot(DEFAULT),slides:[],index:0,blank:true}};
 // A new install starts with nothing on screen (not a hidden sample verse), so the studio says "Nothing sent yet".
 let liveFromDisk=false;
@@ -178,6 +180,7 @@ if(!bridge){bridge={code:newCode()};await saveBridge(bridge).catch(()=>{});}
 const sameCode=value=>{const a=Buffer.from(String(value||'')),b=Buffer.from(bridge.code);return a.length===b.length&&timingSafeEqual(a,b);};
 // Output pages that currently hold the live event stream open, by view. This counts connections to the
 // companion only; it cannot tell whether OBS or a TV is actually showing them.
+/** @type {WL.Viewers} */
 const viewers={output:0,lower:0,graphics:0,studio:0,projector:0,window:0};
 const clients=new Set(),deltaClients=new Set(),studioClients=new Set();
 let viewerTimer=null;
@@ -195,6 +198,7 @@ function scheduleViewersPush(){
 // late answer about the stage message or Camera only is never taken over a newer one.
 const serverSessionId=randomBytes(8).toString('hex');
 let stageRev=0,cameraOnlyRev=0;
+/** @type {()=>WL.Revs} */
 const revs=()=>({sessionId:serverSessionId,stageRev,cameraOnlyRev});
 let writes=Promise.resolve();
 // Before replacing session.json, keep a copy at most every 10 minutes in backups/. Kept: the newest 20, and the newest
@@ -213,6 +217,7 @@ async function backup(force=false){
  for(const f of names)if(!keep.has(f))await unlink(path.join(dir,f)).catch(()=>{});
 }
 // Changes to the state run one at a time and only in memory, so a Hide never waits for the disk.
+/** @type {Promise<any>} */
 let stateQueue=Promise.resolve();
 // Saves of the shows (studio saves and a restored backup) wait for the disk in a line of their own, and enter the state
 // queue only once they are written. A locked session.json then holds up neither the screen nor its own save, and a save
@@ -225,6 +230,7 @@ const inLibraryQueue=task=>{const run=libraryQueue.then(task,task);libraryQueue=
 let bridgeSaw=liveFromDisk?-1:Number(state.live.updated||0);
 // The id of the last library save, so a tab whose answer was lost can tell that save was its own.
 let lastWriteId='';
+/** @type {<T>(task:()=>T|Promise<T>)=>Promise<T>} */
 const inStateQueue=task=>{const run=stateQueue.then(task,task);stateQueue=run.catch(()=>{});return run;};
 // A screen change (the next slide, a verse from the phone) saves only the screen, in live.json, so it never rewrites
 // every show. Library saves still write the whole session to session.json. At start the newer screen of the two wins.
@@ -368,6 +374,7 @@ async function rescueSettings(){
  }
  settingsUnread=false;
 }
+/** @type {Promise<any>} */
 let settingsQueue=Promise.resolve();
 function changeSettings(change){
  const run=settingsQueue.then(async()=>{
@@ -410,7 +417,9 @@ export function imageInfo(buf){
  }
  return null;
 }
+/** @type {Promise<any>} */
 let assetQueue=Promise.resolve();
+/** @type {<T>(task:()=>T|Promise<T>)=>Promise<T>} */
 const inAssetQueue=task=>{const run=assetQueue.then(task,task);assetQueue=run.catch(()=>{});return run;};
 const writeAssetIndex=list=>writeAtomic(assetIndexFile,JSON.stringify(list));
 // A missing index is an empty store. A damaged one is kept as assets.json.damaged and reported, never replaced by
@@ -461,7 +470,7 @@ async function handleAssetsInner(req,res,url,trusted=false){
   res.writeHead(200,{'Content-Type':ASSET_TYPES[asset.type],'Content-Length':body.length,'Cache-Control':'public, max-age=31536000, immutable','X-Content-Type-Options':'nosniff'});res.end(req.method==='HEAD'?undefined:body);return;
  }
  if(req.method==='DELETE'){
-  const g=state.live.graphics||{};
+  const g=state.live.graphics||/** @type {Partial<WL.Graphics>} */({});
   if(g.logo?.assetId===id||g.background?.assetId===id||(settings().savedGraphics||[]).some(s=>s.look.assetId===id)){json(res,409,{error:'This image is used by the graphics output. Choose another image first.'});return;}
   // Slide backgrounds: the screen on air and every item saved in the local studio. Shows kept only in a web
   // studio's browser are not known here; their exports carry the images.
@@ -781,7 +790,7 @@ async function handleBridge(req,res,url){
    else{
     // A timer or lower third changed since the base stays as it is now. Graphics and standby belong to the local studio
     // (they refer to images/scenes here), so a web studio screen keeps them.
-    const kept=based?Object.fromEntries(['timer','lowerThird'].filter(part=>!freshSince(prev,update.base,[part])).map(part=>[part,prev[part]])):{};
+    const kept=based?Object.fromEntries(/** @type {WL.LivePart[]} */(['timer','lowerThird']).filter(part=>!freshSince(prev,update.base,[part])).map(part=>[part,prev[part]])):{};
     incoming=prepareLive(prev,{...next,...kept,updated:stamp,graphics:prev.graphics,standby:cleanStandby(prev.standby),blankBlack:!!(next.blank&&next.blankBlack),clearText:!!(!next.blank&&next.clearText)},false);
    }
    state={...state,live:noteLive(prev,incoming,hideOnly?next:null)};
@@ -869,10 +878,15 @@ async function handleLocalAdmin(req,res,url){
   json(res,200,answer);
  }catch(err){if(!res.headersSent)json(res,err.status>=400&&err.status<600?err.status:500,{error:err.message||'That did not work.'});}
 }
+/** @type {[string,RegExp][]} */
 const BRIDGE_ROUTES=[['GET',/^\/api\/songs(\/categories|\/item)?$/],['POST',/^\/api\/songs\/library(\/used)?$/],['GET',/^\/api\/bibles(\/passage|\/search)?$/],['GET',/^\/api\/bible\/(status|nkjv)$/],['GET',/^\/api\/assets(\/[a-f0-9]{16})?$/],['POST',/^\/api\/assets$/]];
 // A page that stopped reading its live stream (a frozen OBS, a sleeping computer) would make every screen pile up in
 // memory here. Past 16 MB unread, its stream is closed; the browser reconnects and gets the latest screen.
 const STUDIO_UNREAD_BYTES=16e6;
+/**
+ * @param {WL.LiveOp|null} [liveOp] the small change that makes this screen from the last, or null to send the whole screen
+ * @param {WL.LiveState|null} [prevLive]
+ */
 function broadcast(liveOp=null,prevLive=null){
  for(const page of outputPages.values())page.behindMono||=performance.now();
  let fullMessage=null;
@@ -1027,6 +1041,7 @@ function announceShowsSaved(){
  for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);
 }
 // OBS scene sync status for open studios (connected, current scene, last error). Never includes the password.
+/** @param {WL.ObsStatus} status */
 function broadcastObsStatus(status){if(!studioClients.size)return;const message='data: '+JSON.stringify({obs:status})+'\n\n';for(const client of studioClients)sendEvent(client,message,STUDIO_UNREAD_BYTES);}
 // One message to one open stream. A stream that has already ended is skipped, and one with more than limit bytes still
 // unread is closed so its page reconnects and gets the latest state.
@@ -1041,7 +1056,11 @@ function sendEvent(client,message,limit){
 // connects with ack=1 promises to answer, so it is checked from the start; any other counts for as long as it is connected.
 // Times are from performance.now(), so a change of the computer's clock never drops a page. A browser may run the timers of a
 // hidden tab only once a minute, so a hidden page has longer.
-const HEARTBEAT_MS=3000,ACK_LOST_MS=10_000,ACK_LOST_HIDDEN_MS=75_000,outputPages=new Map();
+const HEARTBEAT_MS=3000,ACK_LOST_MS=10_000,ACK_LOST_HIDDEN_MS=75_000,outputPages=/** @type {Map<string,WL.OutputPage>} */(new Map());
+/**
+ * @param {WL.OutputPage} page
+ * @param {boolean} on
+ */
 function countPage(page,on){
  if(page.counted===on)return;
  page.counted=on;const n=on?1:-1;
@@ -1051,7 +1070,12 @@ function countPage(page,on){
 // behindMono is when the page last got nearer to the screen that is up (0: it has drawn it). It is kept for each page, so a
 // frozen page is noticed even while the slides keep changing, and a slow one that still draws is not.
 // A page that says it is hidden (ackHidden) is never stuck while hidden: only ACK_LOST_HIDDEN_MS (75 s) of silence drops it.
+/** @type {(page:WL.OutputPage,now:number)=>boolean} */
 const stuck=(page,now)=>!page.ackHidden&&!!page.behindMono&&now-page.behindMono>ACK_LOST_MS;
+/**
+ * @param {WL.OutputPage} page
+ * @param {WL.OutputAck} ack
+ */
 function noteAck(page,{updated,hidden}){
  const now=performance.now(),drawn=Number(updated),wasHidden=page.ackHidden,current=Number(state.live.updated||0);
  page.acked=true;page.lastAckMono=now;page.ackHidden=!!hidden;
@@ -1187,7 +1211,7 @@ async function refreshStageNextVerse(live){
   broadcastStage();(remote.stageScreensChanged||remote.stageChanged)();
  }catch{}
 }
-const allowed=new Map([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/service-log-panel.mjs','service-log-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/fonts.css','fonts.css'],...FONT_FILES.map(name=>['/'+name,name]),['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]);
+const allowed=new Map(/** @type {[string,string][]} */([['/','index.html'],['/index.html','index.html'],['/output.html','output.html'],['/output.mjs','output.mjs'],['/markdown.mjs','markdown.mjs'],['/slide-render.mjs','slide-render.mjs'],['/studio-slides.mjs','studio-slides.mjs'],['/studio-songs.mjs','studio-songs.mjs'],['/undo.mjs','undo.mjs'],['/live-lyric.mjs','live-lyric.mjs'],['/phonetic.mjs','phonetic.mjs'],['/app.js','app.js'],['/refresh.mjs','refresh.mjs'],['/fit.mjs','fit.mjs'],['/reference.mjs','reference.mjs'],['/lowerthird.mjs','lowerthird.mjs'],['/versification.mjs','versification.mjs'],['/picker.mjs','picker.mjs'],['/bridge.mjs','bridge.mjs'],['/songs.mjs','songs.mjs'],['/versions.mjs','versions.mjs'],['/bolls.mjs','bolls.mjs'],['/readlimit.mjs','readlimit.mjs'],['/graphics.mjs','graphics.mjs'],['/core.mjs','core.mjs'],['/storage.mjs','storage.mjs'],['/yoruba.mjs','yoruba.mjs'],['/timer.mjs','timer.mjs'],['/library.mjs','library.mjs'],['/scripture.mjs','scripture.mjs'],['/verse-search.mjs','verse-search.mjs'],['/stage','stage.html'],['/stage.mjs','stage.mjs'],['/stage-page.mjs','stage-page.mjs'],['/stage.css','stage.css'],['/stage-setup.mjs','stage-setup.mjs'],['/listen-panel.mjs','listen-panel.mjs'],['/service-log-panel.mjs','service-log-panel.mjs'],['/notices-bar.mjs','notices-bar.mjs'],['/song-import.mjs','song-import.mjs'],['/getting-started.mjs','getting-started.mjs'],['/listen-worklet.js','listen-worklet.js'],['/update-setup.mjs','update-setup.mjs'],['/styles.css','styles.css'],['/fonts.css','fonts.css'],...FONT_FILES.map(name=>['/'+name,name]),['/palette.mjs','palette.mjs'],['/settings-extras.mjs','settings-extras.mjs'],['/obs-scenes.mjs','obs-scenes.mjs'],['/saved-graphics.mjs','saved-graphics.mjs'],['/wordlight-obs-companion.zip','wordlight-obs-companion.zip']]));
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.zip':'application/zip','.woff2':'font/woff2'};
 // Pre-compressed static asset cache (ETag + br/gzip + 304). Packaged builds stay cached in RAM;
 // dev checkouts re-stat files at most once per second so edits appear immediately.
@@ -1426,6 +1450,7 @@ function liveFromUpdate(update){
  // base only its own time can be compared. Hide and Blackout are never refused: they go on top of the newer screen.
  const base=Number(state.live?.updated||0),based=update.base!==undefined,change=update.live||update.liveOp;
  let op=update.live?null:update.liveOp;
+ /** @type {WL.LivePart[]} */
  const parts=update.live?(Array.isArray(update.live.slides)&&sameDeck(update.live,state.live)?['screen','look']:['screen']):liveOpParts(change);
  if(based?!freshSince(state.live,update.base,parts):Number.isFinite(Number(change.updated))&&Number(change.updated)<=base){
   op=update.live?null:lateHide(state.live,change,update.base);
@@ -1439,7 +1464,7 @@ function liveFromUpdate(update){
   const live={...update.live,graphics:cleanGraphics(update.live.graphics),standby:cleanStandby(update.live.standby),blankBlack:!!(update.live.blank&&update.live.blankBlack),clearText:!!(!update.live.blank&&update.live.clearText),updated:stamp};
   if(live.timer!==undefined)live.timer=settleTimer(state.live.timer,live.timer,update.clientNow);
   // A timer, lower third, graphic or standby screen changed since the base stays as it is now.
-  if(based)for(const part of ['timer','lowerThird','graphics','standby'])if(!freshSince(state.live,update.base,[part]))live[part]=state.live[part];
+  if(based)for(const part of /** @type {const} */(['timer','lowerThird','graphics','standby']))if(!freshSince(state.live,update.base,[part]))live[part]=state.live[part];
   return {live:prepareLive(state.live,live,false),liveOp:null,base};
  }
  const clean={...op,base,updated:stamp};
@@ -1521,7 +1546,7 @@ async function saveShows(update){
   return {ok:true};
  });
  await guard;
- if(saved){const {saveFailed,...rest}=saveAnswer(await saved);return {...answer,...(saveFailed?{saveFailed}:{}),...rest};}
+ if(saved){const {saveFailed,...rest}=saveAnswer(await saved);return {.../** @type {any} */(answer),...(saveFailed?{saveFailed}:{}),...rest};}
  return answer;
 }
 // The phone remote's screen changes: change(state) decides the new screen inside the state queue (or returns nothing
@@ -1568,6 +1593,7 @@ function keepScreen(){
  return Promise.race([saved,new Promise(resolve=>setTimeout(resolve,SAVE_WAIT_MS,{saved:false,timedOut:true}))]);
 }
 const SAVED=Promise.resolve({saved:true});
+/** @type {(result:any)=>any} */
 const saveAnswer=result=>({saveFailed:!result.saved&&!result.timedOut&&!result.retrying,...(result.timedOut?{timedOut:true}:{}),saveState:result.saved?'saved':result.timedOut?'timed_out':result.retrying?'retrying':'failed'});
 // The answer to a change whose save is not waited for.
 const pendingSave=()=>({saveFailed:false,saveState:saveProblem?'retrying':'pending'});
@@ -1591,7 +1617,7 @@ async function savesDone(){
   while((saving||saveAgain)&&!late)await(saving||saveNewest());
   await Promise.allSettled([writes,runtimeWrites]);
  };
- await Promise.race([drain(),new Promise(resolve=>{timer=setTimeout(()=>{late=true;console.error('Some saves had not finished when Wordlight stopped.');resolve();},CLOSE_WAIT_MS);})]);
+ await Promise.race([drain(),new Promise((/** @type {(value?:any)=>void} */resolve)=>{timer=setTimeout(()=>{late=true;console.error('Some saves had not finished when Wordlight stopped.');resolve();},CLOSE_WAIT_MS);})]);
  clearTimeout(timer);
  await dropIfUnsaved();
 }
@@ -1618,16 +1644,16 @@ const server=http.createServer((req,res)=>{
  // A page that goes away in the middle of an answer is an everyday event, not an error.
  req.on('error',()=>{});res.on('error',()=>{});
  handle(req,res).catch(err=>{console.error(err?.message||err);if(!res.headersSent)json(res,500,{error:'The companion hit an error. Try again.'});else res.end();});});
-server.on('clientError',(err,socket)=>{if(socket.writable&&err.code!=='ECONNRESET')socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');else socket.destroy();});
+server.on('clientError',(/** @type {WL.CodedError} */err,socket)=>{if(socket.writable&&err.code!=='ECONNRESET')socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');else socket.destroy();});
 // Last resort, only when this file is the program that was started (never inside a test that loads it): a lost connection
 // or a forgotten promise is written to the log and the service goes on. Any other crash still ends the process, so the
 // supervisor starts a clean one.
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const LOST_CONNECTION=new Set(['ECONNRESET','ECONNABORTED','EPIPE','ERR_STREAM_WRITE_AFTER_END','ERR_STREAM_DESTROYED']);
- process.on('unhandledRejection',err=>console.error('Unhandled: '+(err?.stack||err)));
- process.on('uncaughtException',err=>{console.error('Uncaught: '+(err?.stack||err));if(!LOST_CONNECTION.has(err?.code))process.exit(1);});
+ process.on('unhandledRejection',(/** @type {any} */err)=>console.error('Unhandled: '+(err?.stack||err)));
+ process.on('uncaughtException',(/** @type {WL.CodedError} */err)=>{console.error('Uncaught: '+(err?.stack||err));if(!LOST_CONNECTION.has(err?.code))process.exit(1);});
 }
-server.on('error',err=>{if(err.code==='EADDRINUSE')console.error('Wordlight is already running, or port '+port+' is in use. Open http://127.0.0.1:'+port);else console.error(err.message);process.exitCode=1;});
+server.on('error',(/** @type {WL.CodedError} */err)=>{if(err.code==='EADDRINUSE')console.error('Wordlight is already running, or port '+port+' is in use. Open http://127.0.0.1:'+port);else console.error(err.message);process.exitCode=1;});
 await loadSettings();
 await loadRuntime();
 // The screen that replaced a damaged or unfinished live.json is saved, so the next start does not report it again.
