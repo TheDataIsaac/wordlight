@@ -4,7 +4,7 @@
 // Then the same for the companion source ZIP the web studio offers (build/wordlight-obs-companion.zip): unpacked and
 // started with node, so a module left out of it shows here instead of on a church's computer.
 //   node tools/smoke-package.mjs
-import {execFileSync,spawnSync,spawn} from 'node:child_process';
+import {spawnSync,spawn} from 'node:child_process';
 import {mkdtemp,readFile,rm,writeFile,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';

@@ -4,7 +4,7 @@ import {brotliCompressSync,gzip,gzipSync,constants as zlibConstants} from 'node:
 import {promisify} from 'node:util';
 import {readFile,writeFile,mkdir,rename,copyFile,readdir,unlink,stat,rm,open} from 'node:fs/promises';
 import os from 'node:os';
-import {freeShowToSong,searchSongs,foldText,cleanSong,songToText,asksCatalog,settings,applySettings,cleanSettings} from './dist/songs.mjs';
+import {freeShowToSong,searchSongs,foldText,songToText,asksCatalog,settings,applySettings,cleanSettings} from './dist/songs.mjs';
 import {createSongStore,nativeId} from './song-store.mjs';
 import {createSongSearch} from './song-search-worker.mjs';
 import {createHash} from 'node:crypto';

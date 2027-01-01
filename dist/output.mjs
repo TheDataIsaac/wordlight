@@ -10,7 +10,6 @@ import {freshPresentationFiles} from './refresh.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 
 const $=s=>document.querySelector(s);
-const e=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const params=new URLSearchParams(location.search);
 const outputView=params.get('view')||'output';
 const isLower=outputView==='lower',isGraphics=outputView==='graphics';

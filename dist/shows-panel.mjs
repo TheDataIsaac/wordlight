@@ -6,7 +6,7 @@ import {cleanDraft,deckFor} from './core.mjs';
 import {downloadJSON,withImages} from './show-files.mjs';
 import {setSelectedTextPhrase,deleteFromItem} from './slides-panel.mjs';
 import {changeSettings} from './settings-panel.mjs';
-import {$,e,clone,icon,setDraft,draft,library,live,setDeckSelecting,deckSelecting,setLastCardClick,dblIntent,resetIntent,songState,songScratch,previewDraft,clearSongScratch,newChoice,deletions,itemUndo,setItemUndo,setSummaryCache,summaryCache,lastRundownHtml,setLastRundownHtml,setTab,isLocal,setDictionary,setWordLookupId,wordLookupId,toast,keepingFocus,remember,sendInfo,screenNow,sendScreen,button,dialogHead,label,input,render,renderPreview,renderDeck,kindLabel,versionLoad,pickedSlide,ROW_GONE,sendItem,airState,airWord,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,isWaiting,sendPreview,lookupBusy} from './app.js';
+import {$,e,clone,icon,setDraft,draft,library,live,setDeckSelecting,deckSelecting,dblIntent,resetIntent,songState,songScratch,previewDraft,clearSongScratch,newChoice,deletions,itemUndo,setItemUndo,setSummaryCache,summaryCache,lastRundownHtml,setLastRundownHtml,setTab,isLocal,setDictionary,setWordLookupId,wordLookupId,toast,keepingFocus,remember,sendInfo,screenNow,sendScreen,button,dialogHead,label,input,render,renderPreview,renderDeck,kindLabel,versionLoad,pickedSlide,ROW_GONE,sendItem,airState,airWord,currentSnapshot,liveInCurrentScene,sameLiveVisual,verseIsLive,canMoveLiveVerse,isWaiting,sendPreview,lookupBusy} from './app.js';
 
 let deckSelection=new Set(),removedScene=null;
 let itemMenuOpen=false;
@@ -41,11 +41,6 @@ export function renderVerseNavigation(){
   if(panel)panel.hidden=!bar.hidden;
  }
  const lookup=$('#lookupButton');if(lookup)lookup.disabled=lookupBusy;
-}
-function keepPassage(){
- if(!draft.passage.trim())return toast('Look up or paste a passage first.');
- const source=cleanDraft(clone(draft));source.includePassage=true;
- try{const ids=copyGroups(source,draft,slideGroups(source).filter(g=>g.slides[0].type!=='text').map(g=>g.id));draft.previewId=ids[0]||draft.previewId;setTab('slides');remember();render();toast('Passage kept as editable slides. You can now look up another passage.');}catch(err){toast(err.message);}
 }
 // Start Sunday: one click for a clean show with this Sunday's date. The show that was open stays in Shows as it is.
 export function startSunday(){
@@ -142,7 +137,7 @@ export function handleShowAction(action,t){
    if(before){removeGroups(draft,selected);organizerSelection.clear();organizerUndo=before;notice=selected.length+' item'+(selected.length===1?'':'s')+' moved to '+target.label+'. Undo move puts them back.';}
    else{organizerUndo=null;notice=ids.length+' slide'+(ids.length===1?'':'s')+' copied to '+target.label+'.';}
   }
-  setLastCardClick(null);remember();render();if($('#organizeDialog').open)renderOrganizer();if(notice)toast(notice);
+  remember();render();if($('#organizeDialog').open)renderOrganizer();if(notice)toast(notice);
  }
  }catch(err){toast(err.message);}
  return true;
@@ -150,7 +145,7 @@ export function handleShowAction(action,t){
 // Deck selection, bulk bar, double-click send and scenes.
 export function toggleDeckSelection(slideId){
  if(!deckFor(draft).some(s=>s.id===slideId))return;
- setDeckSelecting(true);setLastCardClick(null);
+ setDeckSelecting(true);
  if(deckSelection.has(slideId))deckSelection.delete(slideId);else deckSelection.add(slideId);
  renderDeck();
 }
@@ -213,7 +208,7 @@ export function openItemForSlides(kind){
 }
 // Undo and selections belong to the item they were made in, so leaving it drops them.
 export function forgetItemEdits(){
- organizerSelection.clear();deckSelection.clear();organizerUndo=null;setDeckSelecting(false);setLastCardClick(null);
+ organizerSelection.clear();deckSelection.clear();organizerUndo=null;setDeckSelecting(false);
 }
 export function summaryOf(show,scene){
  if(scene.id===show.activeSceneId)return itemSummary(draft,deckFor(draft));
@@ -317,13 +312,12 @@ export function changeScene(id,opts={}){
  if(id===show.activeSceneId){if(wasScratch)render();return;}
  setWordLookupId(wordLookupId+1);switchScene(show,id);setDraft(show.draft);
  if(!['Song','Empty'].includes(itemSummary(draft,deckFor(draft)).kind))lastSlidesItem.set(show.id,show.activeSceneId);
- setSelectedTextPhrase('');setDictionary([]);organizerSelection.clear();deckSelection.clear();organizerUndo=null;setDeckSelecting(false);setLastCardClick(null);
+ setSelectedTextPhrase('');setDictionary([]);organizerSelection.clear();deckSelection.clear();organizerUndo=null;setDeckSelecting(false);
  remember();render();
  if(!opts.quiet)toast(activeScene(show).name+' is in the preview.');
 }
 export function handleDeckAction(action,t){
  if(!['deck-select','deck-all','deck-clear','page-earlier','page-later','page-duplicate','page-remove','page-copy','page-move','scene-new','scene-duplicate','scene-remove','scene-undo'].includes(action))return false;
- setLastCardClick(null);
  try{
   const show=activeShow(library),selected=[...deckSelection];
   if(action==='deck-select'){setDeckSelecting(!deckSelecting);if(!deckSelecting)deckSelection.clear();renderDeck();}

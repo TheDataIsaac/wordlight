@@ -88,7 +88,7 @@ const decode=s=>s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi,(_,e)=>e[
 // closing tag after it, the scan stops: none of the later ones could be closed either.
 function elements(xml,tag,limit=Infinity){
  const open=new RegExp('<'+tag+'(?=[\\s>/])','gi'),close=new RegExp('</'+tag+'\\s*>','gi'),found=[];
- for(let m;found.length<limit&&(m=open.exec(xml));){
+ while(found.length<limit&&open.exec(xml)){
   const end=xml.indexOf('>',open.lastIndex);if(end<0)break;
   const attrs=xml.slice(open.lastIndex,end);
   if(attrs.endsWith('/')){found.push({attrs:attrs.slice(0,-1),inner:'',empty:true});open.lastIndex=end+1;continue;}

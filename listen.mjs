@@ -9,7 +9,7 @@
 import {spawn,fork} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createWriteStream,existsSync} from 'node:fs';
-import {mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises';
+import {mkdir,rename,rm,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import {Readable,Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
@@ -74,9 +74,9 @@ export function createListener({dataDir,search,notify=/** @type {(state:any)=>vo
  partialSettleMs=PARTIAL_SETTLE_MS,partialQuoteIntervalMs=PARTIAL_QUOTE_INTERVAL_MS,
  contextTimeoutMs=CONTEXT_TIMEOUT_MS,quietWarnMs=QUIET_WARN_MS,noWordsWarnMs=NO_WORDS_WARN_MS,now=()=>Date.now()}){
  const folder=path.join(dataDir,'listen'),marker=path.join(folder,'installed.json');
- let installing=null,progress=null,error='',worker=null,ready=false,behind=0,skipped=false,quietTimer=null,startedAt=0;
+ let installing=null,progress=null,error='',worker=null,ready=false,behind=0,skipped=false,quietTimer=null;
  let restartTimer=null,restarts=[],ranOnce=false,waitingForMemory=false;
- let phrases=[],partial='',suggestions=[],context={},contextAt=0,heard=0;
+ let phrases=[],partial='',suggestions=[],context={},contextAt=0;
  // Audio health: flags a very quiet mic or sustained audible speech with no words recognised.
  let readyAt=0,lastAudibleAt=0,lastWordAt=0,speechWithoutWordsMs=0,lastAudioAt=0,health={status:'ok',message:''};
  function resetHealth(){readyAt=0;lastAudibleAt=0;lastWordAt=0;speechWithoutWordsMs=0;lastAudioAt=0;health={status:'ok',message:''};}
@@ -181,7 +181,7 @@ export function createListener({dataDir,search,notify=/** @type {(state:any)=>vo
  function launch(){
   const args=workerArgs||[path.join(folder,'engine'),path.join(folder,'model'),'1'];
   worker=fork(workerFile,args,{serialization:'advanced',stdio:['ignore','ignore','pipe','ipc'],windowsHide:true});
-  ready=false;behind=0;skipped=false;partial='';startedAt=Date.now();
+  ready=false;behind=0;skipped=false;partial='';
   // Below normal, so OBS and the screen always come first; when the computer is busy the words arrive a little later.
   try{os.setPriority(worker.pid,os.constants.priority.PRIORITY_BELOW_NORMAL);}catch{}
   const mine=worker;
@@ -352,7 +352,7 @@ export function createListener({dataDir,search,notify=/** @type {(state:any)=>vo
  // A finished phrase: references said in it, then verses quoted in it (with the phrase before, for long verses).
  async function hear(text){
   resetPartialState();
-  const at=now();heard++;
+  const at=now();
   if(String(text||'').trim()){lastWordAt=at;speechWithoutWordsMs=0;if(health.status!=='ok')health={status:'ok',message:''};}
   const ctx=activeContext(at);
   const previous=recentPrevious(at);

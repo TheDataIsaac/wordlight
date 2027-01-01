@@ -2,7 +2,7 @@
 // suggestions under the preview. The companion does the listening (listen.mjs); this page only sends it the audio and
 // shows what it found. A click puts a suggestion in the preview; a double-click sends it to the screen.
 const e=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const CHUNK=4000,MAX_WAITING=8,DEVICE_KEY='wordlight-listen-device';
+const MAX_WAITING=8,DEVICE_KEY='wordlight-listen-device';
 let state=null,events=null,following=false,heard=Date.now(),retryTimer=null,reviveTimer=null,hooks={},capture=null,level=0,lastClick=null,dialogNote='',dialogLook='',dialogRenderId=0;
 
 async function call(path,body){

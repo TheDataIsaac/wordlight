@@ -1,11 +1,11 @@
 import {freshPresentationFiles,refreshedOutputURL} from './refresh.mjs';
 import {fitStage} from './fit.mjs';
-import {readLibrary,saveLibrary,chooseLocalLibrary,libraryTime} from './storage.mjs';
-import {lookupYoruba,YORUBA_CREDIT} from './yoruba.mjs';
+import {readLibrary,saveLibrary} from './storage.mjs';
+import {lookupYoruba} from './yoruba.mjs';
 import {cleanTimer,timerValue,timerSigned,timerState,formatTimer,cleanTimerAppearance,clockDifference} from './timer.mjs';
 import {applyBiblePassage,applySecondVersion,cleanLibrary,activeShow,mergeShows,removeGroups,groupKey,MAX_SHOWS,MAIN_SCENE,activeScene,sceneDraft,renameScene,copyShow,itemSummary,isEmptyDraft,backgroundAssetIds,placePassageLast,addContent,showMarks,mergeShow,autoItemName as autoName} from './library.mjs';
 import {parseReference,filterSelectedVerses} from './reference.mjs';
-import {lowerThirdFlow,cleanLowerThird,lowerThirdBandStyle,lowerThirdContent} from './lowerthird.mjs';
+import {cleanLowerThird} from './lowerthird.mjs';
 import {cleanGraphics,graphicsFor,graphicsMarkup,graphicsTimerShown,screenGraphics,startTickers,liftedLowerThird,tickerEndsAt} from './graphics.mjs';
 import {KIND_NAMES,savedIsOn,hasWords} from './saved-graphics.mjs';
 import {readPairing,savePairing,forgetPairing,companionStatus,sendToCompanion,needsResend,nextPending,isOlderSend,companionLive,createBridgeQueue,describeViewers,COMPANION_URL} from './bridge.mjs';
@@ -29,7 +29,7 @@ import {createUndoStack} from './undo.mjs';
 import {stageMarkup,lowerThirdMarkup} from './slide-render.mjs';
 import {stripMarkdown} from './markdown.mjs';
 import {applyMarkdownFormat} from './studio-slides.mjs';
-import {DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sameDeck,cleanStandby,matchRegex,safeColor,getHighlights,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,assetId,referenceSize,lowerReferenceSize} from './core.mjs';
+import {DEFAULT,cleanDraft,deckFor,snapshot,validLive,applyLiveOp,diffLiveOp,sameDeck,cleanStandby,safeColor,getHighlights,safeEmphasis,contrastInk,cleanTextSlide,fitPadding,assetId,referenceSize,lowerReferenceSize} from './core.mjs';
 // Panels and dialogs in files of their own. They only declare things: everything that runs at start is in this file,
 // in order. They import what they share back from here, which works because they use it only when called.
 import {deckSelection,switchShow,drawnNavs,liveVerseIsHere,renderVerseNavigation,startSunday,renderShows,handleShowAction,toggleDeckSelection,forgetPages,sendSlideToScreen,renderBulkBar,lastSlidesItem,openItemForSlides,forgetItemEdits,summaryOf,updatePreviewCaption,renderSceneBar,revealCurrentItem,handleItemAction,changeScene,handleDeckAction} from './shows-panel.mjs';
@@ -58,7 +58,7 @@ let library,libraryError='',recoveredLibrary=false;try{if(outputPage)throw null;
 let saveStatusText=libraryError?'Saved data needs recovery':recoveredLibrary?'Recovered previous save':'Saved in this browser';
 const cachedLive=load('wordlight-live');let live=validLive(cachedLive)?cachedLive:{...snapshot(draft),blank:true};
 // Deck selection mode, universal double-click detector, and the last removed scene.
-let deckSelecting=false,lastCardClick=null;
+let deckSelecting=false;
 // presses: every click and key. A click, something else, and the same click again is not a double-click, however quick.
 let lastIntent={key:'',time:0,x:0,y:0},presses=0;
 for(const type of ['click','keydown'])document.addEventListener(type,()=>{presses++;},true);
@@ -69,7 +69,7 @@ function dblIntent(key,ev){
  lastIntent=hit?{key:'',time:0,x:0,y:0}:{key,time:ev.timeStamp,x:ev.clientX,y:ev.clientY,presses};
  return hit;
 }
-function resetIntent(){lastIntent={key:'',time:0,x:0,y:0};lastCardClick=null;}
+function resetIntent(){lastIntent={key:'',time:0,x:0,y:0};}
 let uiTheme='dark';try{if(localStorage.getItem('wordlight-ui-theme')==='light')uiTheme='light';}catch{}
 function applyUiTheme(){
  if(isOutput)return;
@@ -1078,7 +1078,7 @@ function setDeckMode(mode){
 // Before the strip changes what it shows: the item's strip keeps its own scroll for when it comes back (the On screen
 // strip never writes into it), and anything selected in it is let go.
 function leaveStrip(){
- if(stripMode()==='item'){const el=$('#deck');if(el&&deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);deckScrollItem='';deckSelecting=false;deckSelection.clear();lastCardClick=null;renderBulkBar();}
+ if(stripMode()==='item'){const el=$('#deck');if(el&&deckScrollItem)deckScrolls.set(deckScrollItem,el.scrollLeft);deckScrollItem='';deckSelecting=false;deckSelection.clear();renderBulkBar();}
  liveDeckDrawn=null;liveDeckShown='';
 }
 // A card in the On screen strip puts that slide on screen, as the song section buttons and the phone do. It never
@@ -1877,7 +1877,6 @@ async function lookupPassage(delta=0,options={}){
  lookupBusy=true;renderVerseNavigation();const status=$('#lookupStatus');if(status)status.textContent='Finding your passage…';
  {const old=$('#verseResults .lookup-error');if(old)old.remove();}
  try{
-  const path='/'+encodeURIComponent(delta?draft.reference:normalized)+'?translation='+tr+'&single_chapter_book_matching=indifferent';
   // The installed list may still be loading just after a reload; a verse must not go online for that reason.
   if(isLocal&&!installedBibles)await refreshInstalledBibles();
   const online=ONLINE_VERSIONS.has(tr),offline=installedBible(tr)&&(isLocal||companion.state==='connected'||!online);
@@ -1941,7 +1940,7 @@ async function lookupPassage(delta=0,options={}){
 // the preview in the version chosen for lookups; the screen does not change. Returns true only when that best match is
 // the one verse with the typed words exactly, so Shift+Enter sends a sure match straight away and stops at the preview
 // for a guess or for a short quote found word for word in several verses ("fear not"). False only when it was dropped.
-let verseSearch=null,verseSearchId=0,lastVerseClick=null;
+let verseSearch=null,verseSearchId=0;
 // The result a click or Enter is loading, so a double-click or Shift+Enter on that same one waits for it.
 let verseLoading=null;
 function openVerseResult(index){
@@ -2048,20 +2047,20 @@ async function sendFocused(target,base=screenNow()){
   return sendPreview(base);
  }
  if(at('#lookupTranslation'))return sendVersion(base);
- if(row=at('[data-action=verse-result]'))return sendVerseResult(Number(row.dataset.resultIndex),base);
- if(row=at('[data-action=bible-history-open]'))return sendHistory(Number(row.dataset.historyIndex),base);
- if(row=at('[data-listen=pick]'))return sendReference(row.dataset.reference,base);
- if(row=at('[data-action=live-deck-jump]')){await jumpToLiveCard(row);return false;}
- if(row=at('[data-action=song-live-jump]')){await handleSongAction('song-live-jump',row);return false;}
- if(row=at('[data-slide]'))return sendSlideToScreen(row.dataset.slide,base);
- if(row=at('[data-action=item-open]'))return sendItem(row.dataset.item,base);
- if(row=at('[data-action=song-jump-position],[data-action=song-preview]')){
+ if((row=at('[data-action=verse-result]')))return sendVerseResult(Number(row.dataset.resultIndex),base);
+ if((row=at('[data-action=bible-history-open]')))return sendHistory(Number(row.dataset.historyIndex),base);
+ if((row=at('[data-listen=pick]')))return sendReference(row.dataset.reference,base);
+ if((row=at('[data-action=live-deck-jump]'))){await jumpToLiveCard(row);return false;}
+ if((row=at('[data-action=song-live-jump]'))){await handleSongAction('song-live-jump',row);return false;}
+ if((row=at('[data-slide]')))return sendSlideToScreen(row.dataset.slide,base);
+ if((row=at('[data-action=item-open]')))return sendItem(row.dataset.item,base);
+ if((row=at('[data-action=song-jump-position],[data-action=song-preview]'))){
   const entryId=row.dataset.songEntry;if(entryId)clearSongScratch();
   const slide=deckFor(previewDraft()).find(x=>entryId?x.song?.entryId===entryId:x.song?.position===Number(row.dataset.position));
   if(!slide){toast(ROW_GONE);return false;}
   return sendSlideToScreen(slide.id,base);
  }
- if(row=at('.song-hit')){
+ if((row=at('.song-hit'))){
   const hit=songState.items[Number(row.querySelector('[data-song-index]')?.dataset.songIndex)],id=row.dataset.songId||row.querySelector('[data-song-id]')?.dataset.songId;
   if(!hit||id&&hit.id!==id){toast(ROW_GONE);return false;}
   return sendSong(hit,{section:at('[data-action=song-peek-section]')?.dataset.section||''},base);
@@ -3499,7 +3498,6 @@ if(!isOutput)setupPalette({
 // What the panels share with this file. A variable declared here can only be assigned here, so they set it through these.
 export function setDraft(value){return draft=value;}
 export function setDeckSelecting(value){return deckSelecting=value;}
-export function setLastCardClick(value){return lastCardClick=value;}
 export function setGraphicsAssets(value){return graphicsAssets=value;}
 export function setGraphicsUpload(value){return graphicsUpload=value;}
 export function setDesignAssets(value){return designAssets=value;}

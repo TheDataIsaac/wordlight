@@ -46,7 +46,7 @@ const files={};
 files[top+'app/build.json']=Buffer.from(JSON.stringify({version,build,builtAt:new Date().toISOString(),node:NODE_VERSION}));
 // Seed packs: the official single-file archives, unchanged (each keeps its own notice inside).
 const seedLines=[];
-for(const [id,info] of Object.entries(CATALOG)){
+for(const info of Object.values(CATALOG)){
  if(info.importOnly)continue; // NKJV: only from the user's own file, never shipped
  const pack=await cached(info.file,'https://ebible.org/Scriptures/'+info.file);
  const entries=zipEntries(pack);if(!entries.some(e=>/_vpl\.txt$/.test(e.name)))throw new Error(info.file+' has no verse text.');
