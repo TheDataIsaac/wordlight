@@ -4,9 +4,10 @@ import {reopenGettingStarted} from './getting-started.mjs';
 import {showUpdates} from './update-setup.mjs';
 import {mountSettingsExtras,paintStandbySection,resetStandbyEdit} from './settings-extras.mjs';
 import {deckFor,cleanStandby} from './core.mjs';
+import {shortcutsNote,paintLiveObsBar,sendQuickText} from './studio-dialogs.mjs';
 import {renderSongs,searchSongLibrary,songCatalogChanged} from './songs-panel.mjs';
 import {loadGraphicsAssets,paintSavedGraphics} from './graphics-panel.mjs';
-import {$,draft,live,graphicsAssets,setGraphicsUpload,songState,tab,isLocal,toast,button,dialogHead,renderPreview,renderDeck,selectStandby,paintStandbyControl,setLastSettingsStandbyKey,currentStandbyStateKey,syncStandbySection,bgFetch,refreshSecondVersion,shortcutsNote,forgetCompanionSongs,chooseFile,paintLiveObsBar,sendQuickText} from './app.js';
+import {$,draft,live,graphicsAssets,setGraphicsUpload,songState,tab,isLocal,toast,button,dialogHead,renderPreview,renderDeck,selectStandby,paintStandbyControl,setLastSettingsStandbyKey,currentStandbyStateKey,syncStandbySection,bgFetch,refreshSecondVersion,forgetCompanionSongs,chooseFile} from './app.js';
 
 export function sectionKey(s){return s.kind==='verse'&&s.number>=1&&s.number<=9?String(s.number):{chorus:'C','pre-chorus':'P',bridge:'G',tag:'T',ending:'E',outro:'E'}[s.kind]||'';}
 // Settings, shared with the phone and kept by the companion.
