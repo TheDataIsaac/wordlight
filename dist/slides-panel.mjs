@@ -3,8 +3,9 @@ import {activeShow,slideGroups,moveGroups,removeGroups,copyGroups,groupKey,activ
 import {undoHome,restoreDeleted} from './undo.mjs';
 import {slidesPanelMarkup} from './studio-slides.mjs';
 import {FONTS,SLIDE_PRESETS,cleanDraft,deckFor,cleanTextSlide,fitPadding} from './core.mjs';
+import {addWord} from './design-panel.mjs';
 import {switchShow,renderOrganizer,forgetPages,lastSlidesItem,openItemForSlides,forgetItemEdits,changeScene} from './shows-panel.mjs';
-import {$,clone,draft,setDraft,library,clearSongScratch,newChoice,deletions,setSummaryCache,setTab,toast,remember,button,tip,render,bibleHistoryKey,captureBibleSnapshot,recordBibleHistory,addWord,activeTextSlide,renderPreview,renderDeck,companionReady,adaptedCredit} from './app.js';
+import {$,clone,draft,setDraft,library,clearSongScratch,newChoice,deletions,setSummaryCache,setTab,toast,remember,button,tip,render,bibleHistoryKey,captureBibleSnapshot,recordBibleHistory,activeTextSlide,renderPreview,renderDeck,companionReady,adaptedCredit} from './app.js';
 
 export function fontOptions(value,follow=false){return (follow?'<option value="">Follow slide font</option>':'')+Object.entries(FONTS).map(([id,f])=>'<option value="'+id+'" '+(value===id?'selected':'')+'>'+f.name+'</option>').join('');}
 let selectedTextPhrase='';
